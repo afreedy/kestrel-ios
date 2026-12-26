@@ -1,0 +1,143 @@
+import CoreGraphics
+import Foundation
+
+/// One line of a plan for a Mac. Targets and checks are the iPhone's own.
+struct MacStep: Equatable, Sendable {
+    typealias Target = PlanStep.Target
+    typealias Check = PlanStep.Check
+    typealias Refused = PlanStep.Refused
+    enum Click: String, Sendable { case left, right, double }
+    enum Way: String, Sendable { case up, down, left, right }
+    enum Far: String, Sendable { case little, half, page, end }
+    enum Act: Equatable, Sendable {
+        case open(String)
+        case url(URL)
+        case click(Target, Click)
+        /// A checkbox or switch, left alone if it is already right.
+        case set(Target, Bool)
+        /// `replace` clears what the field held first.
+        case type(String, into: Target?, submit: Bool, replace: Bool)
+        /// Such as "cmd+shift+n".
+        case keys(String, times: Int)
+        /// A menu bar path, such as ["File", "Export as PDF…"].
+        case menu([String])
+        case scroll(Way, Far, at: CGPoint?)
+        case drag(from: Target, to: Target)
+        case wait(String?, Double)
+        case look
+        case say(String)
+        // These end a request.
+        case ask(String), answer(String), done(String), ignore, hangUp(String)
+    }
+    var act: Act
+    var check: Check?
+    var line = ""
+
+    var ends: Bool { switch act { case .ask, .answer, .done, .ignore, .hangUp: true; default: false } }
+    var acts: Bool { switch act { case .open, .url, .click, .set, .type, .keys, .menu, .scroll, .drag: true; default: false } }
+
+    static func read(_ line: String) throws -> MacStep {
+        guard let body = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { throw Refused(why: "That line isn't one JSON object.") }
+        func words(_ key: String) -> String? {
+            guard let text = (body[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            return text
+        }
+        func number(_ key: String) -> Double? { (body[key] as? NSNumber)?.doubleValue }
+        func flag(_ key: String) -> Bool { body[key] as? Bool == true }
+        func spot(_ value: Any?, _ key: String) throws -> CGPoint? {
+            guard let value, !(value is NSNull) else { return nil }
+            guard let pair = value as? [NSNumber], pair.count == 2 else { throw Refused(why: "\(key) must be [x, y].") }
+            let x = pair[0].doubleValue, y = pair[1].doubleValue
+            guard x.isFinite, y.isFinite, (0...1000).contains(x), (0...1000).contains(y) else { throw Refused(why: "\(key) must be on the picture, 0 to 1000.") }
+            return CGPoint(x: min(x / 1000, 0.999), y: min(y / 1000, 0.999))
+        }
+        func target(_ key: String) throws -> Target {
+            let found = Target(words: words(key), spot: try spot(body["at"], "at"))
+            guard found.words != nil || found.spot != nil else { throw Refused(why: "Say what to use with \"\(key)\", \"at\" or both.") }
+            return found
+        }
+        /// An end of a drag: a label or a place.
+        func end(_ key: String) throws -> Target {
+            if let label = words(key) { return Target(words: label) }
+            guard let place = try spot(body[key], key) else { throw Refused(why: "drag needs from and to.") }
+            return Target(spot: place)
+        }
+        func told() throws -> String {
+            guard let text = words("text") else { throw Refused(why: "There was no text.") }
+            return String(text.prefix(4000))
+        }
+        let act: Act
+        switch words("do") ?? "" {
+        case "open":
+            guard let app = words("app"), app.count <= 120, !app.contains("/") else { throw Refused(why: "Give the app's name.") }
+            act = .open(app)
+        case "url":
+            guard let text = words("url"), let url = URL(string: text.contains("://") ? text : "https://" + text), ["http", "https"].contains(url.scheme?.lowercased()), url.host() != nil else { throw Refused(why: "url must be a web address.") }
+            act = .url(url)
+        case "click":
+            if let state = words("set") {
+                guard ["on", "off"].contains(state) else { throw Refused(why: "set is on or off.") }
+                act = .set(try target("on"), state == "on")
+            } else {
+                guard let kind = Click(rawValue: words("kind") ?? "left") else { throw Refused(why: "kind is left, right or double.") }
+                act = .click(try target("on"), kind)
+            }
+        case "type":
+            let text = body["text"] as? String ?? ""
+            guard text.count <= 20_000, !text.isEmpty || flag("submit") || flag("replace") else { throw Refused(why: "There was no text, or too much.") }
+            let into = Target(words: words("into"), spot: try spot(body["at"], "at"))
+            act = .type(text, into: into.words == nil && into.spot == nil ? nil : into, submit: flag("submit"), replace: flag("replace"))
+        case "keys":
+            guard let keys = words("keys"), keys.count <= 60 else { throw Refused(why: "Give keys, such as cmd+n.") }
+            act = .keys(keys.lowercased(), times: Int(min(max(number("times") ?? 1, 1), 60)))
+        case "menu":
+            guard let path = body["path"] as? [String], (1...5).contains(path.count), path.allSatisfy({ !$0.isEmpty }) else { throw Refused(why: "path is a list such as [\"File\",\"New\"].") }
+            act = .menu(path)
+        case "scroll":
+            guard let way = Way(rawValue: words("way") ?? "down"), let far = Far(rawValue: words("far") ?? "half") else { throw Refused(why: "way is up, down, left or right. far is little, half, page or end.") }
+            act = .scroll(way, far, at: try spot(body["at"], "at"))
+        case "drag": act = .drag(from: try end("from"), to: try end("to"))
+        case "wait": act = .wait(words("for"), min(max(number("seconds") ?? 3, 0.2), 30))
+        case "look": act = .look
+        case "say": act = .say(try told())
+        case "ask": act = .ask(try told())
+        case "answer": act = .answer(try told())
+        case "done": act = .done(String((words("text") ?? "").prefix(4000)))
+        case "ignore": act = .ignore
+        case "hangup": act = .hangUp(words("heard") ?? "")
+        default: throw Refused(why: "There is no such step.")
+        }
+        var check: Check?
+        if let expected = body["expect"], !(expected is NSNull) {
+            if let text = expected as? String { check = text.isEmpty ? nil : .shows(text) }
+            else if let fields = expected as? [String: String], fields.count == 1, let (kind, text) = fields.first, !text.isEmpty {
+                switch kind {
+                case "shows": check = .shows(text)
+                case "gone": check = .gone(text)
+                case "on": check = .on(text)
+                case "off": check = .off(text)
+                default: throw Refused(why: "expect is shows, gone, on or off.")
+                }
+            } else { throw Refused(why: "expect is text, or one of shows, gone, on and off.") }
+        }
+        return MacStep(act: act, check: check, line: line)
+    }
+
+    /// The step as its owner reads it. Nil when there is nothing to watch.
+    var told: String? {
+        func named(_ verb: String, _ t: Target) -> String { t.words.map { "\(verb) \($0)" } ?? "\(verb) here" }
+        switch act {
+        case .open(let app): return "Open \(app)"
+        case .url(let url): return "Open \(url.host() ?? "a page")"
+        case .click(let t, let kind): return named(kind == .left ? "Click" : kind == .right ? "Right-click" : "Double-click", t)
+        case .set(let t, let on): return named(on ? "Turn on" : "Turn off", t)
+        case .type(let text, _, _, _): return text.isEmpty ? "Press Return" : "Type “\(text.count > 40 ? text.prefix(38) + "…" : text)”"
+        case .keys(let keys, _): return "Press \(keys)"
+        case .menu(let path): return "Choose \(path.last ?? "")"
+        case .scroll(let way, _, _): return "Scroll \(way.rawValue)"
+        case .drag: return "Drag"
+        case .wait(let words, _): return words.map { "Wait for \($0)" }
+        case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
+        }
+    }
+}
