@@ -1,7 +1,7 @@
 // Offline. The engines are stand-ins, so nobody's allowance is used.
 import { Antigravity, group } from './antigravity.mjs';
 import { Claude, content, ending, isContinuation, named, reason } from './claude.mjs';
-import { Codex, lean, newest, servers } from './codex.mjs';
+import { brief, Codex, lean, lump, newest, servers } from './codex.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { connect } from 'node:net';
@@ -129,6 +129,37 @@ test('persistent keep-alive connections, warm pre-warming, and replay protection
   await closed;
 });
 
+test('an account whose answers arrive in one piece is asked for short ones', { timeout: 15_000 }, async t => {
+  assert.equal(lump(100, 5_000, 0), null, 'too short to tell');
+  assert.equal(lump(2_000, 13_000, 30), true); assert.equal(lump(2_000, 1_900, 11_000), false); assert.equal(lump(400, 500, 20), false, 'simply fast');
+  assert.match(brief('The owner says: hi'), /at most 8 lines/); assert.match(brief('What happened:\n1.'), /at most 20 lines/);
+  const dir = mkdtempSync(join(tmpdir(), 'codex-lump-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Says what it was asked. "whole" waits and sends 20 lines at once, "flow" sends them one by one.
+  const bin = makeFakeBin(dir, 'fake-codex', `
+    import { createInterface } from 'node:readline';
+    const say = m => process.stdout.write(JSON.stringify(m) + '\\n'), rest = ms => new Promise(go => setTimeout(go, ms));
+    let n = 1;
+    createInterface({ input: process.stdin }).on('line', async line => {
+      const m = JSON.parse(line);
+      if (m.method === 'thread/start') return say({ id: m.id, result: { thread: { id: 'th-' + n++ } } });
+      if (m.id !== undefined) say({ id: m.id, result: {} });
+      if (m.method !== 'turn/start') return;
+      const threadId = m.params.threadId, asked = m.params.input[0].text, add = delta => say({ method: 'item/agentMessage/delta', params: { threadId, delta } });
+      say({ method: 'turn/started', params: { threadId, turn: { id: 'tu' } } });
+      const flow = asked.includes('flow');
+      await rest(flow ? 50 : 1100);
+      for (let i = 0; i < 20; i++) { add('{"do":"click","on":"Button ' + i + '"}\\n'); if (flow) await rest(20); }
+      add(JSON.stringify({ do: 'done', text: asked.includes('at most 8 lines') ? 'short' : 'long' }) + '\\n');
+      say({ method: 'turn/completed', params: { threadId, turn: { id: 'tu', status: 'completed' } } });
+    });
+  `);
+  const codex = new Codex({ command: bin }); t.after(() => codex.close());
+  const ask = async text => { let out = ''; for await (const piece of codex.plan({ rules: 'R', model: 'm', messages: [{ owner: true, text }] }, new AbortController().signal)) out += piece; return JSON.parse(out.trim().split('\n').at(-1)).text; };
+  assert.equal(await ask('whole'), 'long', 'nothing is known yet');
+  assert.equal(await ask('whole'), 'short', 'learned from the last answer');
+  assert.equal(await ask('flow'), 'short');
+  assert.equal(await ask('flow'), 'long', 'and forgotten once answers flow again');
+});
 test('Codex pre-warms spare threads and reuses threads across continuation turns', { timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-test-'));
   const logFile = join(dir, 'events.jsonl');

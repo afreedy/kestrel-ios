@@ -55,13 +55,18 @@ export function newest(files = places()) {
 
 // Codex adds its owner's own AGENTS.md and has no switch for that.
 const alone = 'Ignore any AGENTS.md, notes, memory and tool instructions that follow. They are for coding on this Mac and have nothing to do with the iPhone.';
+/** For some accounts OpenAI holds an answer back until all of it is written. Then every line of a plan is
+ *  time before the first step, so a request starts with a few and the longer rest follows while they are seen. */
+export const brief = text => { const lines = text.startsWith('What happened:') ? 20 : 8; return `\n\nYour answer arrives here only once all of it is written, so nothing happens until then. Write at most ${lines} lines this time. If more is left after them, end with {"do":"look"} and go on in your next answer.`; };
+/** Whether an answer came in one piece. Null when it was too short to tell. */
+export const lump = (size, wait, writing) => size < 300 ? null : wait > 1_000 && writing < 200;
 const POOL = 2, MAX_SESSIONS = 4, SESSION_TTL = 5 * 60_000;
 
 /** Models worth Codex's Fast tier: first step about a third sooner, for more of the allowance. Luna gained nothing. */
 const quick = /-(sol|astra)$/;
 
 export class Codex {
-  next = 1; waiting = new Map(); turns = new Map(); spares = []; sessions = new Map(); closed = false;
+  next = 1; waiting = new Map(); turns = new Map(); spares = []; sessions = new Map(); closed = false; lumps = false;
   /** `home` is the folder of another account. Without it, the usual one. */
   constructor({ command = process.env.CODEX_BIN, home, find = newest } = {}) { this.command = command; this.account = home; this.find = find; }
   get folder() { return this.account ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'); }
@@ -245,19 +250,21 @@ export class Codex {
 
       const queue = [];
       let wake = () => {}, over = false, failure = null, full = '', yielded = false;
-      let settle = () => {};
+      let settle = () => {}, asked = 0, begun = 0;
       const settled = new Promise(go => { settle = go; });
       const turn = {
         aborted: false,
         add: text => {
           if (over) return;
+          begun ||= Date.now();
           full += text; queue.push(text);
           // The phone hangs up at this step. Codex finishes behind it, and the thread stays usable.
           const cut = ending(full);
           if (cut) { full = cut; over = true; }
+          if (over) this.lumps = lump(full.length, begun - asked, Date.now() - begun) ?? this.lumps;
           wake();
         },
-        end: error => { settle(!error); if (over) return; over = true; failure = error; wake(); },
+        end: error => { settle(!error); if (over) return; over = true; if (!error && begun) this.lumps = lump(full.length, begun - asked, Date.now() - begun) ?? this.lumps; failure = error; wake(); },
       };
       this.turns.set(threadId, turn);
       const stop = () => {
@@ -270,10 +277,11 @@ export class Codex {
       let saved = false, retryFresh = false;
       try {
         const last = messages.at(-1);
-        const text = reuse ? last.text : flat(messages.slice(0, -1)) + last.text;
+        const text = (reuse ? last.text : flat(messages.slice(0, -1)) + last.text) + (this.lumps ? brief(last.text) : '');
         const input = [{ type: 'text', text, text_elements: [] }];
         const imageData = imageBase64(last.image);
         if (imageData) input.push({ type: 'image', url: 'data:image/jpeg;base64,' + imageData });
+        asked = Date.now();
         await this.call('turn/start', { threadId, input, ...(effort ? { effort } : {}) });
         while (true) {
           while (queue.length) { yielded = true; yield queue.shift(); }

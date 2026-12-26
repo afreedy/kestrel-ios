@@ -405,6 +405,15 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         var runaway = Headway(at: 0)
         for turn in 0..<Headway.most { runaway.turn(moved: true, at: Double(turn)) }
         check(runaway.verdict(at: 400) != nil, "a runaway ends")
+        var circles = Headway(at: 0), been = Screens()
+        func gray(_ value: UInt8) -> [UInt8] { Array(repeating: value, count: 48 * 96) }
+        for turn in 0..<20 { circles.turn(moved: been.new(gray(turn % 2 == 0 ? 20 : 200)), at: Double(turn) * 6) }
+        check(circles.verdict(at: 120) != nil, "going round in circles ends")
+        check(been.new(gray(100)) && !been.new(gray(20)), "only a screen it hasn't been to is new")
+        var blanks = Blanks()
+        check(!blanks.another() && !blanks.another() && !blanks.another() && blanks.another(), "the fourth blank answer in a row ends it")
+        blanks.over()
+        check(!blanks.another(), "a plan in between is forgiven")
         let goal = ModelTurn.Message(owner: true, "The owner says: do all of it")
         var talk = [goal, .init(owner: false, "plan")]
         for turn in 0..<100 { talk += [.init(owner: true, "report \(turn)"), .init(owner: false, "plan \(turn)")]; talk = ModelTurn.shortened(talk, keeping: goal) }

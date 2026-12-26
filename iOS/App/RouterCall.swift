@@ -272,7 +272,7 @@ import Foundation
         func keep() { if !kept { kept = true; history.append(request) } }
         var talked = false
         var actedAt: Double?, restarts = 0
-        var turn = -1, headway = Headway(at: now)
+        var turn = -1, headway = Headway(at: now), screens = Screens()
         while true {
             turn += 1
             guard active, !Task.isCancelled else { return }
@@ -282,6 +282,7 @@ import Foundation
             if turn > 0 || now - changedAt < 0.13 { await settle(since: changedAt - 0.001, least: 0, most: restarts > 0 ? 1.5 : 0.5, rest: restarts > 0 ? 0.22 : 0.12) }
             guard let picture = await picture(after: actedAt) else { headway.blind(at: now); try? await Task.sleep(for: .milliseconds(100)); continue }
             headway.sees()
+            let unseen = shown.map { screens.new(ScreenPatch.outline($0.0)) } ?? true
             let asked = now
             var steps = [Step](), outcomes = [Outcome](), text = "", first = 0.0
             var moved = 0.0, jumped = false, patience = 0.0, over = false
@@ -371,7 +372,7 @@ import Foundation
                 await settle(since: moved, least: jumped ? 0.3 : 0.12, most: jumped ? 2.2 : 1.2)
             }
             if patience > 0 { await change(within: patience) }
-            headway.turn(moved: moved > 0 && changedAt >= asked, at: now)
+            headway.turn(moved: unseen && moved > 0 && changedAt >= asked, at: now)
             actedAt = moved > 0 ? moved : nil
         }
     }

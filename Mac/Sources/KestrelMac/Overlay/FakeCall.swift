@@ -210,7 +210,7 @@ final class FakeCall: MacCallControl {
             state.heard = ""
         case "thinking":
             state.phase = .thinking
-            state.step = "Looking at the screen"
+            state.heard = "Open Notes and start a shopping list"
         case "acting":
             state.phase = .acting
             state.step = "Click New Note"

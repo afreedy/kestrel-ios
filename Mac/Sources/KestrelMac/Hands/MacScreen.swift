@@ -1,3 +1,4 @@
+import os
 import AppKit
 import CoreGraphics
 import Foundation
@@ -129,6 +130,47 @@ enum MacScreen {
             guard let best = found.topCandidates(1).first, best.confidence > 0.25 else { return nil }
             let b = found.boundingBox
             return ScreenItem(words: best.string, box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
+        }
+    }
+}
+
+/// Apple's quick text reading, which normally takes a tenth of a second. While macOS prepares the
+/// precise one for a new copy of the app, it hangs behind that, for 23 seconds here. The picture
+/// and the controls are enough to start with, so nobody waits longer than `limit`.
+final class QuickText: @unchecked Sendable {
+    static let shared = QuickText { ScreenText.read($0, fast: true) }
+
+    private let lock = NSLock()
+    private let reader: @Sendable (CGImage) -> [ScreenItem]
+    private let limit: Double
+    private var late = 0
+
+    init(limit: Double = 0.8, reader: @escaping @Sendable (CGImage) -> [ScreenItem]) { self.limit = limit; self.reader = reader }
+
+    /// Empty when there are no words, or no time to wait for them.
+    func read(_ image: CGImage) async -> [ScreenItem] {
+        // One that hangs is enough. More would only queue up behind it.
+        guard lock.withLock({ late == 0 }) else { return [] }
+        return await withCheckedContinuation { go in
+            let answered = OSAllocatedUnfairLock(initialState: false)
+            let queue = DispatchQueue.global(qos: .userInitiated)
+            queue.async { [self] in
+                let found = reader(image)
+                let first = answered.withLock { done in
+                    if done { lock.withLock { late -= 1 } }
+                    defer { done = true }
+                    return !done
+                }
+                if first { go.resume(returning: found) }
+            }
+            queue.asyncAfter(deadline: .now() + limit) { [self] in
+                let first = answered.withLock { done in
+                    if !done { lock.withLock { late += 1 } }
+                    defer { done = true }
+                    return !done
+                }
+                if first { go.resume(returning: []) }
+            }
         }
     }
 }

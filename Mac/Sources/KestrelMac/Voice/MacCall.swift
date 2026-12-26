@@ -20,6 +20,8 @@ import os
 
     private var active = false
     private var paused = false
+    /// What it was doing when it was told to wait.
+    private var phaseHeld = CallState.Phase.thinking
     private var earsRefused = false
     private var callEpoch: UInt64 = 0
     private var pendingTyped: String?
@@ -41,8 +43,6 @@ import os
     private var ends = EndGuard()
     private var prewarmedLook: (at: Double, look: MacLook)?
     private var lookEpoch: UInt64 = 0
-    private var lastOutline: [UInt8]?
-    private var lastContext: (app: String, window: String?, focus: String?)?
 
     private var now: Double { clock() }
 
@@ -92,8 +92,6 @@ import os
         prewarmedLook = nil
         lookEpoch &+= 1
         let startEpoch = lookEpoch
-        lastOutline = nil
-        lastContext = nil
         if let macBrain = brain as? MacBrain { macBrain.resetSession() }
 
         state.phase = .starting
@@ -343,12 +341,13 @@ import os
         switch word {
         case .wait:
             voice.stop()
+            if state.phase != .paused { phaseHeld = state.phase }
             paused = true
             state.phase = .paused
         case .goOn:
             paused = false
             wakeUnheldWaiters()
-            state.phase = state.step.isEmpty ? .thinking : .acting
+            if state.phase == .paused { state.phase = phaseHeld }
         case .stop:
             voice.stop()
             early?.cancel(); early = nil
@@ -496,6 +495,7 @@ import os
         wakeUnheldWaiters()
         job = Array((unfinished + [words]).suffix(4))
 
+        state.step = ""
         work = Task { [weak self] in
             // Let any in-flight step finish cleanly before starting the next request.
             await before?.value
@@ -527,8 +527,8 @@ import os
             if request == nil { request = history.last }
         }
 
-        var strikes = 0
-        var headway = Headway(at: now)
+        var strikes = 0, blanks = Blanks()
+        var headway = Headway(at: now), trail = Trail(), lastSteps = [String]()
         var ready = await takeEarly(words)
         early?.cancel(); early = nil
 
@@ -541,8 +541,8 @@ import os
                 return
             }
 
+            // The last step stays readable until the next one.
             state.phase = .thinking
-            state.step = ""
 
             let given = ready
             ready = nil
@@ -568,16 +568,8 @@ import os
             }
             headway.sees()
 
-            let outlineBefore = await Task.detached(priority: .userInitiated) { ScreenPatch.outline(look.image) }.value
-            let contextBefore = (look.app, look.window, look.focus)
-            let screenMovedSinceLast: Bool = {
-                guard let prev = lastOutline else { return false }
-                if ScreenPatch.differs(prev, outlineBefore) { return true }
-                if let prevCtx = lastContext, prevCtx != contextBefore { return true }
-                return false
-            }()
-            lastOutline = outlineBefore
-            lastContext = contextBefore
+            let outline = await Task.detached(priority: .userInitiated) { ScreenPatch.outline(look.image) }.value
+            let somewhereNew = trail.leads(to: look, outline: outline, after: lastSteps)
 
             let asking = now
             let sentPrompt = given?.promptText ?? (text + "\n" + MacPrompt.context(look))
@@ -707,8 +699,7 @@ import os
                     return
                 }
                 text = "That wasn't a plan. Answer with one JSON object on each line."
-                strikes += 1
-                if strikes > 3 {
+                if blanks.another() {
                     answered = true
                     tell("I couldn’t work that out.")
                     return
@@ -716,11 +707,13 @@ import os
                 continue
             }
 
+            blanks.over()
             history.append(.init(owner: false, wrote.joined(separator: "\n")))
             history = ModelTurn.shortened(history, keeping: request)
 
             let actedOK = trace.contains { $0.step.acts && $0.outcome.fine }
-            headway.turn(moved: actedOK || screenMovedSinceLast, at: now)
+            lastSteps = trace.filter { $0.step.acts && $0.outcome.fine }.map(\.step.line)
+            headway.turn(moved: somewhereNew, at: now)
 
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
