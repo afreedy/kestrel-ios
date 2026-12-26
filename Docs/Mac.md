@@ -1,0 +1,62 @@
+# Kestrel on a Mac
+
+Press a shortcut, say what you want, and Kestrel clicks, types and switches apps on your Mac. It is the same bird and the same planner as on the iPhone. It lives in the menu bar and shows a small floating overlay during a call.
+
+**Early developer alpha.** You build it yourself.
+
+This is not the [Kestrel MCP tool](https://github.com/afreedy/kestrel), which lets an agent on your Mac use an iPhone.
+
+## Build it
+
+You need an Apple Silicon Mac on macOS 26 or later, Xcode, [Node.js](https://nodejs.org), and Claude Code, Codex or Antigravity signed in on the same Mac.
+
+```bash
+git clone https://github.com/afreedy/kestrel-ios.git
+cd kestrel-ios
+bash Mac/Tools/bundle.sh
+open Mac/build/Kestrel.app
+```
+
+The script signs with your Apple Development certificate if there is one. Without it macOS may ask for the permissions again after every build.
+
+After a new build macOS needs up to half a minute to prepare its precise text reading. Kestrel does that in the background and works meanwhile, but may miss small text or text in Chinese, Japanese or Korean until it's done.
+
+On first run Kestrel asks for four permissions:
+
+| Permission | Why |
+| --- | --- |
+| Microphone | To hear you during a call |
+| Speech Recognition | To turn your voice into text on this Mac |
+| Accessibility | To read controls, click and type |
+| Screen Recording | To see the screen during a call |
+
+## Use it
+
+- **Control + Option + K** starts a call. Press it again to end it. You can change it in Settings.
+- Say "wait", "continue" or "stop" at any time. These work without the AI.
+- **Press Esc twice** to end the call.
+- **Move the mouse** or click while Kestrel is working and it pauses. Choose Continue to hand the Mac back.
+- To type instead of talk, use the keyboard button in the overlay or **Type a request** in the menu bar.
+
+Choose the AI model, how hard it thinks, and spoken replies in Settings.
+
+## Before you use it
+
+- **Your AI sees the display you are working on during a call**, notifications included. Kestrel's own overlay is left out.
+- **It doesn't ask before it acts.** If you ask it to send, delete or buy something, it does so without a second confirmation.
+- It doesn't type into password fields.
+- Your voice stays on the Mac. The AI you chose gets your words as text, pictures of the screen, and what was done so far.
+
+## How it works
+
+`Mac/Sources/KestrelMac` has three parts, joined by `Contracts.swift`:
+
+| Part | Does |
+| --- | --- |
+| `Voice` | Listens, plans through the [bridge](Planner.md#the-bridge), runs the call and speaks |
+| `Hands` | Takes the picture, reads the accessibility tree and on-screen text, clicks and types |
+| `Overlay` | The bird, the floating overlay, the pointer, the shortcut, the menu bar item and Settings |
+
+`Shared` holds links to the iPhone app's own files, so a fix there reaches both. If a bridge is already running, Kestrel uses it. If not, it starts one and stops it afterwards.
+
+Run the tests with `cd Mac && swift test`. `Kestrel --demo` shows every state of the overlay without a microphone or an AI. `Kestrel --ask "open Notes"` runs one real typed request with the microphone muted and prints each step with its time. `KestrelHandsCheck` runs single steps on the real screen, and `KestrelCallCheck` checks the planner, speech and microphone.

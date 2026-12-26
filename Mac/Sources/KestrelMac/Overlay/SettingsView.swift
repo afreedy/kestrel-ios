@@ -1,0 +1,372 @@
+import AppKit
+import Carbon
+import ServiceManagement
+import SwiftUI
+
+/// Settings window: global shortcut recorder, AI model + effort, spoken replies, open at login.
+struct SettingsView: View {
+    let hotKeyManager: HotKeyManager
+    let fetchModels: @Sendable () async -> [ModelChoice]
+    let onShortcutChanged: (HotKeySpec) -> Void
+    let onOpenPermissions: () -> Void
+
+    @AppStorage("model") private var selectedModel = ""
+    @AppStorage("effort") private var selectedEffort = ""
+    @AppStorage("speak") private var speakReplies = true
+
+    @State private var shortcut: HotKeySpec
+    @State private var shortcutNotice = ""
+    @State private var models: [ModelChoice] = []
+    @State private var loadingModels = false
+    @State private var openAtLogin = false
+    @State private var loginNotice = ""
+
+    init(
+        hotKeyManager: HotKeyManager,
+        fetchModels: @escaping @Sendable () async -> [ModelChoice],
+        onShortcutChanged: @escaping (HotKeySpec) -> Void,
+        onOpenPermissions: @escaping () -> Void
+    ) {
+        self.hotKeyManager = hotKeyManager
+        self.fetchModels = fetchModels
+        self.onShortcutChanged = onShortcutChanged
+        self.onOpenPermissions = onOpenPermissions
+        _shortcut = State(initialValue: hotKeyManager.current)
+    }
+
+    private var currentChoice: ModelChoice? {
+        models.first(where: { $0.id == selectedModel }) ?? models.first
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+                Text("Settings")
+                    .font(MacFlightFont.serif(28))
+                    .foregroundStyle(MacFlightPalette.ink)
+
+                settingsCard(title: "Shortcut") {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Start or end a call")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(MacFlightPalette.ink)
+                            Text("Press once to start, again to end.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(MacFlightPalette.detail)
+                        }
+                        Spacer()
+                        HotKeyRecorderButton(
+                            spec: shortcut,
+                            onRecordingChange: { isRecording in
+                                if isRecording { hotKeyManager.beginRecording() } else { hotKeyManager.endRecording() }
+                            },
+                            onCapture: { candidate in
+                                switch hotKeyManager.update(to: candidate) {
+                                case .applied(let saved):
+                                    shortcut = saved
+                                    shortcutNotice = ""
+                                    onShortcutChanged(saved)
+                                case .refused(let reason):
+                                    shortcut = hotKeyManager.current
+                                    shortcutNotice = reason
+                                }
+                            }
+                        )
+                        if shortcut != .default {
+                            Button("Reset") {
+                                if case .applied(let saved) = hotKeyManager.update(to: .default) {
+                                    shortcut = saved
+                                    shortcutNotice = ""
+                                    onShortcutChanged(saved)
+                                }
+                            }
+                            .buttonStyle(MacQuietButtonStyle())
+                        }
+                    }
+                    if !shortcutNotice.isEmpty {
+                        Text(shortcutNotice)
+                            .font(.system(size: 12))
+                            .foregroundStyle(MacFlightPalette.danger)
+                            .padding(.top, 6)
+                    }
+                }
+
+                settingsCard(title: "AI model") {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Model")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(MacFlightPalette.ink)
+                            Text(models.isEmpty ? (loadingModels ? "Loading models…" : "No models available yet.") : "Used for planning steps on this Mac.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(MacFlightPalette.detail)
+                        }
+                        Spacer()
+                        if !models.isEmpty {
+                            Picker("Model", selection: $selectedModel) {
+                                ForEach(models) { choice in
+                                    let showsMaker = !choice.maker.isEmpty && !choice.name.localizedCaseInsensitiveContains(choice.maker)
+                                    Text(showsMaker ? "\(choice.name) · \(choice.maker)" : choice.name)
+                                        .tag(choice.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 230)
+                        } else {
+                            Button(loadingModels ? "Loading…" : "Refresh") {
+                                Task { await reloadModels() }
+                            }
+                            .buttonStyle(MacQuietButtonStyle())
+                            .disabled(loadingModels)
+                        }
+                    }
+
+                    if let choice = currentChoice, !choice.efforts.isEmpty {
+                        Rectangle()
+                            .fill(MacFlightPalette.ink.opacity(0.10))
+                            .frame(height: 1)
+                            .padding(.vertical, 10)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Thinking effort")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(MacFlightPalette.ink)
+                                Text("Lower is faster for quick actions.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(MacFlightPalette.detail)
+                            }
+                            Spacer()
+                            Picker("Thinking effort", selection: $selectedEffort) {
+                                Text(ModelChoice.level(nil)).tag("")
+                                ForEach(choice.efforts, id: \.self) { level in
+                                    Text(ModelChoice.level(level)).tag(level)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 160)
+                        }
+                    }
+                }
+
+                settingsCard(title: "Voice & startup") {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Speak replies")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(MacFlightPalette.ink)
+                            Text("Read answers aloud when Kestrel responds.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(MacFlightPalette.detail)
+                        }
+                        Spacer()
+                        Toggle("Speak replies", isOn: $speakReplies)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .tint(MacFlightPalette.good)
+                    }
+
+                    Rectangle()
+                        .fill(MacFlightPalette.ink.opacity(0.10))
+                        .frame(height: 1)
+                        .padding(.vertical, 10)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Open at login")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(MacFlightPalette.ink)
+                            Text(loginNotice.isEmpty ? "Keep Kestrel ready in the menu bar." : loginNotice)
+                                .font(.system(size: 12))
+                                .foregroundStyle(MacFlightPalette.detail)
+                        }
+                        Spacer()
+                        Toggle("Open at login", isOn: Binding(
+                            get: { openAtLogin },
+                            set: { setOpenAtLogin($0) }
+                        ))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .tint(MacFlightPalette.good)
+                    }
+                }
+
+                HStack {
+                    Button("Check permissions…", action: onOpenPermissions)
+                        .buttonStyle(MacQuietButtonStyle())
+                    Spacer()
+                    Text("Photo: American Kestrel, CC BY 2.0")
+                        .font(.system(size: 11))
+                        .foregroundStyle(MacFlightPalette.detail)
+                }
+            }
+            .padding(24)
+        .frame(width: 500)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(MacFlightPalette.paper)
+        .task {
+            syncLoginStatus()
+            await reloadModels()
+        }
+        .onChange(of: selectedModel) { _, _ in
+            if let choice = currentChoice, !selectedEffort.isEmpty, !choice.efforts.contains(selectedEffort) {
+                selectedEffort = ""
+            }
+        }
+    }
+
+    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(MacFlightFont.serif(18))
+                .foregroundStyle(MacFlightPalette.ink)
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.62), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(MacFlightPalette.ink.opacity(0.10), lineWidth: 1)
+            }
+        }
+    }
+
+    private func reloadModels() async {
+        loadingModels = true
+        let list = await fetchModels()
+        models = list
+        loadingModels = false
+        if selectedModel.isEmpty, let first = list.first {
+            selectedModel = first.id
+        }
+    }
+
+    private func syncLoginStatus() {
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            openAtLogin = true
+            loginNotice = ""
+        case .requiresApproval:
+            openAtLogin = true
+            loginNotice = "Approve Kestrel in System Settings > Login Items."
+        case .notRegistered, .notFound:
+            openAtLogin = false
+            loginNotice = ""
+        @unknown default:
+            openAtLogin = false
+            loginNotice = ""
+        }
+    }
+
+    private func setOpenAtLogin(_ enable: Bool) {
+        do {
+            if enable {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            syncLoginStatus()
+        } catch {
+            openAtLogin = SMAppService.mainApp.status == .enabled
+            loginNotice = "Install Kestrel.app in Applications to open at login."
+        }
+    }
+}
+
+/// Interactive shortcut recorder that listens for a single key combination and cancels on Esc.
+private struct HotKeyRecorderButton: View {
+    let spec: HotKeySpec
+    let onRecordingChange: (Bool) -> Void
+    let onCapture: (HotKeySpec) -> Void
+
+    @State private var recording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        Button {
+            if recording { stopRecording() } else { startRecording() }
+        } label: {
+            Text(recording ? "Press shortcut…" : spec.displayString)
+                .font(MacFlightFont.button(13))
+                .monospaced()
+                .foregroundStyle(recording ? .white : MacFlightPalette.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    recording ? MacFlightPalette.action : MacFlightPalette.ink.opacity(0.09),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(recording ? "Recording shortcut. Press a key combination or Escape to cancel." : "Shortcut \(spec.displayString). Press to change.")
+        .onDisappear { stopRecording() }
+    }
+
+    private func startRecording() {
+        recording = true
+        onRecordingChange(true)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == UInt16(kVK_Escape) && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+                stopRecording()
+                return nil
+            }
+            let captured = HotKeySpec.from(
+                keyCode: event.keyCode,
+                modifiers: event.modifierFlags.intersection([.command, .option, .control, .shift])
+            )
+            stopRecording(restoreShortcut: false)
+            onCapture(captured)
+            return nil
+        }
+    }
+
+    private func stopRecording(restoreShortcut: Bool = true) {
+        let wasRecording = recording
+        recording = false
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        if wasRecording && restoreShortcut {
+            onRecordingChange(false)
+        }
+    }
+}
+
+@MainActor
+final class SettingsWindowController {
+    private var window: NSWindow?
+
+    func show(
+        hotKeyManager: HotKeyManager,
+        defaults: UserDefaults = .standard,
+        fetchModels: @escaping @Sendable () async -> [ModelChoice],
+        onShortcutChanged: @escaping (HotKeySpec) -> Void,
+        onOpenPermissions: @escaping () -> Void
+    ) {
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let view = SettingsView(
+            hotKeyManager: hotKeyManager,
+            fetchModels: fetchModels,
+            onShortcutChanged: onShortcutChanged,
+            onOpenPermissions: onOpenPermissions
+        )
+        .defaultAppStorage(defaults)
+        let host = NSHostingController(rootView: view)
+        let win = NSWindow(contentViewController: host)
+        win.title = "Kestrel Settings"
+        win.styleMask = [.titled, .closable]
+        win.isReleasedWhenClosed = false
+        win.titlebarAppearsTransparent = true
+        win.backgroundColor = NSColor(srgbRed: 0.969, green: 0.957, blue: 0.918, alpha: 1)
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        self.window = win
+    }
+}
