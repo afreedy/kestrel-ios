@@ -232,6 +232,11 @@ final class FakeCall: MacCallControl {
         }
     }
 
+    nonisolated static let demoAccounts: [MacAccount] = [
+        MacAccount(maker: "codex", service: "Codex", account: "main", name: "Personal", email: "me@example.com", plan: "Plus"),
+        MacAccount(maker: "codex", service: "Codex", account: "work", name: "Work", email: "me@work.example", plan: "Team"),
+    ]
+
     nonisolated static let demoModels: [ModelChoice] = [
         ModelChoice(id: "claude:sonnet", name: "Claude Sonnet", maker: "Claude", efforts: ["low", "medium", "high"]),
         ModelChoice(id: "codex:gpt-5", name: "GPT-5", maker: "Codex", efforts: ["none", "low", "medium", "high"]),

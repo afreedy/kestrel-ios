@@ -136,6 +136,19 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
     }
 
+    /// Every sign-in the bridge finds on this Mac. Empty when it can't say.
+    func accounts() async -> [MacAccount] {
+        do {
+            let pair = try await ensureBridge()
+            for try await answer in MacLink.ask(pair, kind: "accounts", nil, model: "", effort: nil) {
+                if case .accounts(let list) = answer { return list }
+            }
+        } catch {
+            Self.log.notice("accounts failed: \(self.faultCode(error), privacy: .public)")
+        }
+        return []
+    }
+
     func close() {
         let pending = lock.withLock { () -> Task<MacPair, Error>? in
             closed = true
@@ -165,7 +178,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         if let fault = error as? ProviderFault {
             switch fault.kind {
             case .allowance: return "Your AI allowance has run out for now."
-            case .key where fault.code == "mac-account": return "That AI account is signed out. Pick another model or sign in again."
+            case .key where fault.code == "mac-account": return "That AI account is signed out. Pick another in Settings or sign in again."
             case .key: return "The local bridge didn’t accept the key."
             case .model: return "That model isn’t available through the local bridge. Choose another one."
             case .busy: return "The AI service is busy right now. Try again in a moment."
