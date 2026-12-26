@@ -9,9 +9,13 @@ let package = Package(
         .executable(name: "KestrelHandsCheck", targets: ["KestrelHandsCheck"]),
         .executable(name: "KestrelCallCheck", targets: ["KestrelCallCheck"]),
     ],
+    dependencies: [
+        // The iPhone app's voices.
+        .package(name: "DiveVoice", path: "../iOS/Voice"),
+    ],
     targets: [
         // Shared holds links to the iPhone app's own files, so both use one copy.
-        .target(name: "KestrelMac", swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "KestrelMac", dependencies: [.product(name: "DiveVoice", package: "DiveVoice")], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Kestrel", dependencies: ["KestrelMac"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "KestrelHandsCheck", dependencies: ["KestrelMac"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "KestrelCallCheck", dependencies: ["KestrelMac"], swiftSettings: [.swiftLanguageMode(.v5)]),

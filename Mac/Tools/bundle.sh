@@ -53,6 +53,8 @@ fi
 cp -R "$ROOT/Bridge" "$RES_DIR/Bridge"
 cp "$ROOT/NOTICE" "$RES_DIR/NOTICE"
 cp "$ROOT/LICENSE" "$RES_DIR/LICENSE"
+cp "$ROOT/iOS/App/DiveVoice-LICENSES.txt" "$RES_DIR/Licenses/"
+cp "$ROOT/iOS/App/Apache-2.0.txt" "$RES_DIR/Licenses/"
 if [[ -d "$ROOT/Docs/Licenses" ]]; then
     cp -R "$ROOT/Docs/Licenses/." "$RES_DIR/Licenses/"
 fi

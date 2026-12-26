@@ -40,6 +40,8 @@ On first run Kestrel asks for four permissions:
 
 Choose the AI model, how hard it thinks, and spoken replies in Settings.
 
+**Voices.** Replies are read by one of eight voices, the same as on the iPhone. Pick one under **Who speaks** and it says a few words. They are fetched once from Hugging Face (136 MB) when the app opens with **Speak replies** on, and then work on this Mac alone. Until they are here, and for languages they don't have, the Mac's own voice speaks.
+
 ## Before you use it
 
 - **Your AI sees the display you are working on during a call**, notifications included. Kestrel's own overlay is left out.
@@ -59,4 +61,4 @@ Choose the AI model, how hard it thinks, and spoken replies in Settings.
 
 `Shared` holds links to the iPhone app's own files, so a fix there reaches both. If a bridge is already running, Kestrel uses it. If not, it starts one and stops it afterwards.
 
-Run the tests with `cd Mac && swift test`. `Kestrel --demo` shows every state of the overlay without a microphone or an AI. `Kestrel --ask "open Notes"` runs one real typed request with the microphone muted and prints each step with its time. `KestrelHandsCheck` runs single steps on the real screen, and `KestrelCallCheck` checks the planner, speech and microphone.
+Run the tests with `cd Mac && swift test`. `Kestrel --demo` shows every state of the overlay without a microphone or an AI. `Kestrel --ask "open Notes"` runs one real typed request with the microphone muted and prints each step with its time. `KestrelHandsCheck` runs single steps on the real screen, and `KestrelCallCheck` checks the planner, speech, microphone and voices.

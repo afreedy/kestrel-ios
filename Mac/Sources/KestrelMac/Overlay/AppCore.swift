@@ -233,7 +233,9 @@ public final class AppCore: NSObject, NSApplicationDelegate {
                         // Spoken replies stay off in `--ask` without modifying the owner's `speak` default.
                         return MacCall(body: MacBody(), state: state, voice: SilentVoice())
                     }
-                    return MacCall(body: MacBody(), state: state)
+                    VoiceStore.shared.hush()
+                    VoiceStore.shared.warm()
+                    return MacCall(body: MacBody(), state: state, voice: MacVoice(neural: VoiceStore.shared))
                 },
                 models: { await MacBrain().models() },
                 showInCapturesOverride: options.showInCaptures
@@ -258,6 +260,10 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         setupStatusBar()
         startObservingState()
         if !demoMode { PreciseText.shared.warm() }
+        if !demoMode, askPrompt == nil {
+            VoiceStore.shared.inCall = { [weak self] in self?.state.live ?? false }
+            if defaults.object(forKey: MacVoice.enabledKey) as? Bool ?? true { VoiceStore.shared.get() }
+        }
 
         if let prompt = askPrompt {
             startAsk(prompt)
