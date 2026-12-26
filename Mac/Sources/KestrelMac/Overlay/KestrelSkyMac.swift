@@ -400,9 +400,11 @@ final class SkyArtistMac: NSObject, MTKViewDelegate {
             let back = 36 + Double(i) * 10 + flight.run.truncatingRemainder(dividingBy: 10)
             for j in -4...4 {
                 guard count < Self.mostDots else { return count }
-                let shown = flight.trail * 0.78 * max(0, 1 - back / 360) * (1 - abs(Double(j)) / 6)
-                guard shown > 0.04 else { continue }
                 let place = (SIMD2(frame.pose.x, frame.pose.y) - ahead * back + aside * Double(j) * 9) * scale
+                // Fades out before the top of the capsule, which would cut the dots off.
+                let edge = min(1, max(0, (place.y - 3) / 12))
+                let shown = flight.trail * 0.78 * max(0, 1 - back / 360) * (1 - abs(Double(j)) / 6) * edge
+                guard shown > 0.04 else { continue }
                 let dotSize = max(1.6, Float(6.2 * (1 - back / 520) * scale)) * density
                 out[count] = SkyVertex(place: SIMD2<Float>(place), from: SIMD2(dotSize, 0), light: Float(shown))
                 count += 1
