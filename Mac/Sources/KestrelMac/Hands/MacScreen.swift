@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 @preconcurrency import ScreenCaptureKit
+import Vision
 
 /// Display geometry (including Retina scale and negative origins) and ScreenCaptureKit capture.
 enum MacScreen {
@@ -111,5 +112,24 @@ enum MacScreen {
         config.showsCursor = false
         config.scalesToFit = true
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+
+    /// Mac accurate OCR workaround: Shared/ScreenText.read(fast: false) forces ANE + automatic
+    /// language detection, which stalls for 25–50s on macOS 26. Using Vision's default compute
+    /// device with `automaticallyDetectsLanguage = false` finishes in ~100–250ms.
+    static func readTextAccurate(_ image: CGImage, nonASCII: Bool = false) -> [ScreenItem] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.automaticallyDetectsLanguage = false
+        if nonASCII {
+            request.recognitionLanguages = ["zh-Hans", "zh-Hant", "ja-JP", "ko-KR", "en-US"]
+        }
+        guard (try? VNImageRequestHandler(cgImage: image).perform([request])) != nil else { return [] }
+        return (request.results ?? []).compactMap { found in
+            guard let best = found.topCandidates(1).first, best.confidence > 0.25 else { return nil }
+            let b = found.boundingBox
+            return ScreenItem(words: best.string, box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
+        }
     }
 }

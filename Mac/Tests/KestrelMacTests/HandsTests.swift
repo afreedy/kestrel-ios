@@ -1,4 +1,6 @@
+import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 import Testing
 @testable import KestrelMac
@@ -172,6 +174,56 @@ import Testing
         // Offscreen and zero-size nodes are rejected.
         #expect(MacScreen.toFraction(CGRect(x: 100, y: 100, width: 50, height: 50), on: leftDisplay.bounds) == nil)
         #expect(MacScreen.toFraction(CGRect(x: -500, y: 100, width: 0, height: 20), on: leftDisplay.bounds) == nil)
+    }
+
+    @Test func clipsAXNodesToEnclosingWindowAndScrollArea() {
+        let winClip = CGRect(x: 160, y: 140, width: 860, height: 480)
+        // Finder column scrolled off the right edge of the window (even though on the display).
+        let scrolledOff = CGRect(x: 1260, y: 245, width: 132, height: 22)
+        #expect(MacAX.clipFrame(scrolledOff, to: winClip) == nil)
+
+        // Small button barely peeking (3 px inside clip) is rejected.
+        let peeking = CGRect(x: 1017, y: 245, width: 80, height: 24)
+        #expect(MacAX.clipFrame(peeking, to: winClip) == nil)
+
+        // Visible button inside window keeps its frame.
+        let inside = CGRect(x: 220, y: 245, width: 100, height: 24)
+        #expect(MacAX.clipFrame(inside, to: winClip) == inside)
+
+        // Tall scrollable text area is clipped to the visible viewport so its midpoint stays inside.
+        let tallDoc = CGRect(x: 180, y: 160, width: 500, height: 3000)
+        let clipped = MacAX.clipFrame(tallDoc, to: winClip)
+        #expect(clipped == CGRect(x: 180, y: 160, width: 500, height: 460))
+    }
+
+    @Test func accurateOCRReadsTextPromptlyWithoutStalling() {
+        let width = 400, height = 120
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            Issue.record("Failed to create CGContext")
+            return
+        }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let attr = NSAttributedString(
+            string: "Kestrel 1363",
+            attributes: [.font: NSFont.systemFont(ofSize: 36, weight: .bold), .foregroundColor: NSColor.black]
+        )
+        let line = CTLineCreateWithAttributedString(attr)
+        ctx.textPosition = CGPoint(x: 24, y: 45)
+        CTLineDraw(line, ctx)
+        guard let img = ctx.makeImage() else {
+            Issue.record("Failed to create CGImage")
+            return
+        }
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let items = MacScreen.readTextAccurate(img)
+        let elapsed = ProcessInfo.processInfo.systemUptime - t0
+        #expect(MacFinder.shows("Kestrel 1363", in: items))
+        #expect(elapsed < 2.0)
     }
 
     @Test func unicodeChunksKeepSurrogatePairsIntact() {

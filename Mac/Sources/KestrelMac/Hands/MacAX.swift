@@ -62,6 +62,20 @@ enum MacAX {
     private static let toggleRoles: Set<String> = ["AXCheckBox", "AXSwitch", "AXRadioButton"]
     private static let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
     private static let visibleChildRoles: Set<String> = ["AXTable", "AXOutline", "AXList", "AXScrollArea"]
+    private static let clipContainerRoles: Set<String> = ["AXWindow", "AXSheet", "AXDialog", "AXPopover", "AXScrollArea", "AXWebArea"]
+
+    /// Clips an element frame to its enclosing window/scroll-area viewport.
+    /// Returns nil when hidden or barely peeking (< 35% of small controls or <= 2 pt),
+    /// so scrolled-off Finder/list items can never be clicked outside their window.
+    static func clipFrame(_ rect: CGRect, to clip: CGRect) -> CGRect? {
+        guard rect.width > 1, rect.height > 1, !clip.isNull, clip.width > 2, clip.height > 2 else { return nil }
+        let visible = rect.intersection(clip)
+        guard !visible.isNull, visible.width > 2, visible.height > 2 else { return nil }
+        let minVisibleW = min(rect.width * 0.35, 8)
+        let minVisibleH = min(rect.height * 0.35, 8)
+        guard visible.width >= minVisibleW, visible.height >= minVisibleH else { return nil }
+        return visible
+    }
 
     /// Enables Chrome and Electron accessibility trees once per process.
     static func enableWebAccessibilityIfNeeded(pid: pid_t, bundleID: String?, bundleURL: URL?) {
@@ -138,25 +152,32 @@ enum MacAX {
 
         var windowTitle: String?
         var focusLabel: String?
-        var roots = [AXUIElement]()
+        var roots = [(el: AXUIElement, clip: CGRect)]()
         var seen = Set<UInt>()
 
-        func enqueueRoot(_ el: AXUIElement?) {
+        func validClip(_ rect: CGRect?) -> CGRect {
+            guard let rect, rect.width > 10, rect.height > 10 else { return displayBounds }
+            let inter = rect.intersection(displayBounds)
+            return (!inter.isNull && inter.width > 10 && inter.height > 10) ? inter : displayBounds
+        }
+
+        func enqueueRoot(_ el: AXUIElement?, clip: CGRect) {
             guard let el else { return }
             let hash = CFHash(el)
-            if seen.insert(hash).inserted { roots.append(el) }
+            if seen.insert(hash).inserted { roots.append((el, clip)) }
         }
 
         // Focused window (or main window) and its sheets.
         let focusedWin = copyElement(app, kAXFocusedWindowAttribute) ?? copyElement(app, kAXMainWindowAttribute)
         if let win = focusedWin {
             windowTitle = nonEmpty(copyString(win, kAXTitleAttribute))
+            let winClip = validClip(elementFrame(win))
             // Seed any AXWebArea first so Chrome/Electron page controls aren't crowded out by browser chrome.
             for web in findWebAreas(in: win, maxDepth: 8, deadline: deadline) {
-                enqueueRoot(web)
+                enqueueRoot(web, clip: winClip)
             }
-            enqueueRoot(win)
-            for sheet in copyElements(win, "AXSheets") { enqueueRoot(sheet) }
+            enqueueRoot(win, clip: winClip)
+            for sheet in copyElements(win, "AXSheets") { enqueueRoot(sheet, clip: validClip(elementFrame(sheet))) }
         }
 
         // Sheets, popovers, dialogs, floating windows and open menus on the app.
@@ -166,22 +187,23 @@ enum MacAX {
             let subrole = copyString(win, kAXSubroleAttribute) ?? ""
             if role == "AXPopover" || role == "AXMenu" ||
                 ["AXPopover", "AXSheet", "AXDialog", "AXSystemDialog", "AXFloatingWindow"].contains(subrole) {
-                enqueueRoot(win)
+                enqueueRoot(win, clip: validClip(elementFrame(win)))
             }
-            for sheet in copyElements(win, "AXSheets") { enqueueRoot(sheet) }
+            for sheet in copyElements(win, "AXSheets") { enqueueRoot(sheet, clip: validClip(elementFrame(sheet))) }
         }
         for child in copyElements(app, kAXChildrenAttribute).prefix(16) {
             if ProcessInfo.processInfo.systemUptime >= deadline { break }
             let role = copyString(child, kAXRoleAttribute) ?? ""
             if role == "AXMenu" || role == "AXPopover" || role == "AXSheet" {
-                enqueueRoot(child)
+                enqueueRoot(child, clip: validClip(elementFrame(child)))
             }
         }
 
         // Always inspect focused element so focusLabel is accurate even if the tree hits nodeCap.
         if let focused = copyElement(app, kAXFocusedUIElementAttribute) {
             focusLabel = describeFocused(focused)
-            enqueueRoot(focused)
+            let focusWinClip = copyElement(focused, kAXWindowAttribute).flatMap(elementFrame).map(validClip) ?? displayBounds
+            enqueueRoot(focused, clip: focusWinClip)
         }
 
         // Menu bar titles and any open menu attached to them.
@@ -196,7 +218,7 @@ enum MacAX {
                 for sub in copyElements(item, kAXChildrenAttribute).prefix(2) {
                     if copyString(sub, kAXRoleAttribute) == "AXMenu",
                        let frame = elementFrame(sub), frame.width > 1, frame.height > 1 {
-                        enqueueRoot(sub)
+                        enqueueRoot(sub, clip: displayBounds)
                     }
                 }
             }
@@ -219,7 +241,9 @@ enum MacAX {
         ]
 
         while head < queue.count && visited < nodeCap && ProcessInfo.processInfo.systemUptime < deadline {
-            let el = queue[head]
+            let entry = queue[head]
+            let el = entry.el
+            let clip = entry.clip
             head += 1
             visited += 1
 
@@ -235,13 +259,15 @@ enum MacAX {
             let placeholder = nonEmpty(vals[8] as? String)
 
             let rect: CGRect? = (pos != nil && size != nil) ? CGRect(origin: pos!, size: size!) : nil
-            // Skip subtrees whose container has a real frame completely outside this display.
-            if let rect, rect.width > 2, rect.height > 2, !rect.intersects(displayBounds), role != "AXWindow" {
+            let effectiveClip: CGRect = (role == "AXMenu" || role == "AXMenuItem" || role == "AXMenuBarItem") ? displayBounds : clip
+            // Skip subtrees whose container has a real frame completely outside its viewport clip.
+            if let rect, rect.width > 2, rect.height > 2, !rect.intersects(effectiveClip), role != "AXWindow" {
                 continue
             }
 
             let isSecure = isSecureField(el: el, role: role, subrole: subrole)
-            if let rect, let box = MacScreen.toFraction(rect, on: displayBounds) {
+            if let rect, let visible = clipFrame(rect, to: effectiveClip),
+               let box = MacScreen.toFraction(visible, on: displayBounds) {
                 if let node = buildNode(
                     el: el, role: role, subrole: subrole, title: title, desc: desc,
                     placeholder: placeholder, enabled: enabled, selected: selected,
@@ -249,6 +275,18 @@ enum MacAX {
                 ) {
                     nodes.append(node)
                 }
+            }
+
+            // Narrow the clip when descending into a window, sheet, popover, scroll area or web area.
+            var childClip = effectiveClip
+            if role == "AXMenu" || role == "AXPopover" {
+                childClip = validClip(rect)
+            } else if clipContainerRoles.contains(role), let rect, rect.width > 10, rect.height > 10 {
+                let narrowed = effectiveClip.intersection(rect)
+                if narrowed.isNull || narrowed.width <= 2 || narrowed.height <= 2 {
+                    continue
+                }
+                childClip = narrowed
             }
 
             // Enqueue children. Prefer visible children for large tables/lists/scroll areas.
@@ -262,7 +300,7 @@ enum MacAX {
             for child in children.prefix(80) {
                 let hash = CFHash(child)
                 if seen.insert(hash).inserted {
-                    queue.append(child)
+                    queue.append((child, childClip))
                 }
             }
         }
