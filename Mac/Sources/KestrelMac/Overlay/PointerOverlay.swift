@@ -6,6 +6,8 @@ import SwiftUI
 final class PointerOverlayController {
     private let panel: NSPanel
     private let pointerView: PointerCanvasView
+    private let defaults: UserDefaults
+    private let showInCapturesOverride: Bool
     private var targetCGPoint: CGPoint?
     private var currentCGPoint: CGPoint?
     private var currentPointing: MacPointing = .move
@@ -17,7 +19,9 @@ final class PointerOverlayController {
     private let hotspot = CGPoint(x: 30, y: 30)
     private var defaultsObserver: NSObjectProtocol?
 
-    init() {
+    init(defaults: UserDefaults = .standard, showInCapturesOverride: Bool = false) {
+        self.defaults = defaults
+        self.showInCapturesOverride = showInCapturesOverride
         let p = NSPanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -33,7 +37,7 @@ final class PointerOverlayController {
         p.hasShadow = false
         p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 2)
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        p.sharingType = UserDefaults.standard.bool(forKey: "showInCaptures") ? .readOnly : .none
+        p.sharingType = (showInCapturesOverride || defaults.bool(forKey: "showInCaptures")) ? .readOnly : .none
 
         let view = PointerCanvasView(frame: NSRect(origin: .zero, size: panelSize), hotspot: hotspot)
         p.contentView = view
@@ -57,7 +61,7 @@ final class PointerOverlayController {
     }
 
     func syncSharingType() {
-        panel.sharingType = UserDefaults.standard.bool(forKey: "showInCaptures") ? .readOnly : .none
+        panel.sharingType = (showInCapturesOverride || defaults.bool(forKey: "showInCaptures")) ? .readOnly : .none
     }
 
     func update(pointer: CGPoint?, pointing: MacPointing) {

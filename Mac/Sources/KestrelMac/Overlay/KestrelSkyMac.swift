@@ -31,18 +31,34 @@ struct KestrelSkyMac: View {
                 birdCenter: birdCenter,
                 birdStage: birdStage
             )
-            // Legibility scrim over the sky so the real Kestrel sky blue shines through while white copy stays crisp.
-            let topOpacity: Double = contrast == .increased ? 0.46 : (reading ? 0.22 : 0.10)
-            let bottomOpacity: Double = contrast == .increased ? 0.68 : (reading ? 0.44 : (reducedTransparency ? 0.34 : 0.18))
-            LinearGradient(
-                colors: [
-                    MacFlightPalette.ink.opacity(topOpacity),
-                    MacFlightPalette.ink.opacity(bottomOpacity),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .animation(reducedMotion ? nil : .smooth(duration: 0.28), value: reading)
+            // Keep the real Kestrel sky bright behind the bird, deepening gently below for white copy contrast.
+            let stops: [Gradient.Stop] = {
+                if contrast == .increased {
+                    return [
+                        .init(color: MacFlightPalette.ink.opacity(0.38), location: 0.0),
+                        .init(color: MacFlightPalette.ink.opacity(reading ? 0.56 : 0.48), location: 0.42),
+                        .init(color: MacFlightPalette.ink.opacity(0.72), location: 1.0),
+                    ]
+                }
+                if reading {
+                    let top: Double = reducedTransparency ? 0.16 : 0.08
+                    let mid: Double = reducedTransparency ? 0.34 : 0.24
+                    let bottom: Double = reducedTransparency ? 0.52 : 0.46
+                    return [
+                        .init(color: MacFlightPalette.ink.opacity(top), location: 0.0),
+                        .init(color: MacFlightPalette.ink.opacity(mid), location: 0.36),
+                        .init(color: MacFlightPalette.ink.opacity(bottom), location: 1.0),
+                    ]
+                }
+                let top: Double = reducedTransparency ? 0.16 : 0.08
+                let bottom: Double = reducedTransparency ? 0.32 : 0.16
+                return [
+                    .init(color: MacFlightPalette.ink.opacity(top), location: 0.0),
+                    .init(color: MacFlightPalette.ink.opacity(bottom), location: 1.0),
+                ]
+            }()
+            LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+                .animation(reducedMotion ? nil : .smooth(duration: 0.28), value: reading)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -92,10 +108,12 @@ private struct SkySurfaceMac: NSViewRepresentable {
             return
         }
         let policy = ThermalEnvelope.shared.policy
+        let becameVisible = artist.externalPaused && !paused
         let changed = artist.flight.mood != mood
             || artist.still != (still || policy.pauseMetal)
             || artist.birdCenter != birdCenter
             || artist.birdStage != birdStage
+            || becameVisible
         artist.flight.mood = mood
         artist.level = level
         artist.still = still || policy.pauseMetal
@@ -115,7 +133,7 @@ private struct SkySurfaceMac: NSViewRepresentable {
             view.isPaused = rests
             artist.last = 0
         }
-        if rests, changed {
+        if rests, !paused, changed {
             view.needsDisplay = true
         }
     }

@@ -2,6 +2,166 @@ import AppKit
 import Foundation
 import Observation
 
+/// Parsed command-line launch flags for the Mac app.
+struct LaunchOptions: Equatable, Sendable {
+    var demo = false
+    var demoPhase: String?
+    var demoTyping = false
+    var startIdle = false
+    var openFirstRun = false
+    var openSettings = false
+    var showInCaptures = false
+    var askText: String?
+
+    static func parse(_ arguments: [String]) -> LaunchOptions {
+        var opts = LaunchOptions()
+        var i = 1
+        while i < arguments.count {
+            let arg = arguments[i]
+            switch arg {
+            case "--demo":
+                opts.demo = true
+            case "--demo-phase":
+                if i + 1 < arguments.count {
+                    opts.demoPhase = arguments[i + 1]
+                    opts.demo = true
+                    i += 1
+                }
+            case "--demo-typing":
+                opts.demoTyping = true
+            case "--idle":
+                opts.startIdle = true
+            case "--first-run":
+                opts.openFirstRun = true
+            case "--settings":
+                opts.openSettings = true
+            case "--show-in-captures":
+                opts.showInCaptures = true
+            case "--ask":
+                if i + 1 < arguments.count {
+                    opts.askText = arguments[i + 1]
+                    i += 1
+                }
+            default:
+                if arg.hasPrefix("--ask=") {
+                    opts.askText = String(arg.dropFirst("--ask=".count))
+                } else if arg.hasPrefix("--demo-phase=") {
+                    opts.demoPhase = String(arg.dropFirst("--demo-phase=".count))
+                    opts.demo = true
+                }
+            }
+            i += 1
+        }
+        return opts
+    }
+}
+
+/// Silent voice used in `--ask` mode so spoken replies stay off without touching the owner's `speak` default.
+@MainActor
+final class SilentVoice: MacVoiceSpeaking {
+    var enabled: Bool {
+        get { false }
+        set {}
+    }
+    var isSpeaking: Bool { false }
+    var onSpeakingChange: ((Bool) -> Void)?
+    func say(_ text: String) {}
+    func stop() {}
+}
+
+/// Tracks `--ask "text"` progress, emitting phase/step/reply changes and finishing when the request ends.
+@MainActor
+final class AskSession {
+    let prompt: String
+    private let output: (String) -> Void
+    private let onFinish: (Int32) -> Void
+
+    private var lastPhase: CallState.Phase?
+    private var lastStep = ""
+    private var lastReply = ""
+    private(set) var sent = false
+    private(set) var sawWork = false
+    private(set) var sawReply = false
+    private(set) var finished = false
+
+    init(
+        prompt: String,
+        output: @escaping (String) -> Void = { line in
+            print(line)
+            fflush(stdout)
+        },
+        onFinish: @escaping (Int32) -> Void
+    ) {
+        self.prompt = prompt
+        self.output = output
+        self.onFinish = onFinish
+    }
+
+    func markSent() {
+        sent = true
+    }
+
+    func observe(phase: CallState.Phase, step: String, reply: String) {
+        guard !finished else { return }
+
+        let cleanStep = step.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanStep.isEmpty && cleanStep != lastStep {
+            lastStep = cleanStep
+            output("step: \(cleanStep)")
+        }
+
+        let cleanReply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanReply.isEmpty && cleanReply != lastReply {
+            lastReply = cleanReply
+            if sent { sawReply = true }
+            output("reply: \(cleanReply)")
+        }
+
+        if phase != lastPhase {
+            lastPhase = phase
+            output("phase: \(Self.label(for: phase))")
+        }
+
+        if sent {
+            switch phase {
+            case .thinking, .acting, .speaking:
+                sawWork = true
+            case .listening:
+                if sawWork || sawReply {
+                    finish(exitCode: 0)
+                }
+            case .idle:
+                finish(exitCode: 0)
+            case .failed:
+                finish(exitCode: 1)
+            case .starting, .paused:
+                break
+            }
+        } else if case .failed = phase {
+            finish(exitCode: 1)
+        }
+    }
+
+    func finish(exitCode: Int32) {
+        guard !finished else { return }
+        finished = true
+        onFinish(exitCode)
+    }
+
+    static func label(for phase: CallState.Phase) -> String {
+        switch phase {
+        case .idle: "idle"
+        case .starting: "starting"
+        case .listening: "listening"
+        case .thinking: "thinking"
+        case .acting: "acting"
+        case .paused: "paused"
+        case .speaking: "speaking"
+        case .failed(let message): message.isEmpty ? "failed" : "failed: \(message)"
+        }
+    }
+}
+
 /// Coordinates the menu bar app, floating overlay, Kestrel pointer, global shortcut, take-over tap,
 /// settings, and first-run setup. The lead can plug in the real `MacCallControl` in one line.
 @MainActor
@@ -10,8 +170,10 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private let makeCall: @MainActor (CallState) -> any MacCallControl
     private let fetchModels: @Sendable () async -> [ModelChoice]
     private let defaults: UserDefaults
+    private let showInCapturesOverride: Bool
 
     private var activeCall: (any MacCallControl)?
+    private var startTask: Task<Void, Never>?
     private var overlay: OverlayController!
     private var pointerOverlay: PointerOverlayController!
     private var hotKeyManager: HotKeyManager!
@@ -28,43 +190,55 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private var startIdle = false
     private var openFirstRunOnLaunch = false
     private var openSettingsOnLaunch = false
+    private var askPrompt: String?
+    private var askSession: AskSession?
 
     /// Primary composition point for the lead to wire `MacCall` and model discovery in one line.
     init(
         state: CallState? = nil,
         makeCall: @escaping @MainActor (CallState) -> any MacCallControl,
         models: @escaping @Sendable () async -> [ModelChoice] = { [] },
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        showInCapturesOverride: Bool = false
     ) {
         self.state = state ?? CallState()
         self.makeCall = makeCall
         self.fetchModels = models
         self.defaults = defaults
+        self.showInCapturesOverride = showInCapturesOverride
         super.init()
     }
 
     /// Public entry point used by `Mac/Sources/Kestrel/main.swift`.
     public static func run(arguments: [String] = CommandLine.arguments) -> Never {
-        let isDemo = arguments.contains("--demo")
-        let showInCaptures = arguments.contains("--show-in-captures")
-        if showInCaptures {
-            UserDefaults.standard.set(true, forKey: "showInCaptures")
-        }
-        let pinnedPhase: String? = {
-            guard let idx = arguments.firstIndex(of: "--demo-phase"), idx + 1 < arguments.count else { return nil }
-            return arguments[idx + 1]
-        }()
-
+        let options = LaunchOptions.parse(arguments)
         let state = CallState()
-        let demo = isDemo || pinnedPhase != nil
-        let core = demo
-            ? AppCore(state: state, makeCall: { FakeCall(state: $0, pinnedPhase: pinnedPhase) }, models: { FakeCall.demoModels })
-            : AppCore(state: state, makeCall: { MacCall(body: MacBody(), state: $0) }, models: { await MacBrain().models() })
-        core.demoMode = demo
-        core.demoTyping = arguments.contains("--demo-typing")
-        core.startIdle = arguments.contains("--idle")
-        core.openFirstRunOnLaunch = arguments.contains("--first-run")
-        core.openSettingsOnLaunch = arguments.contains("--settings")
+        let isAsk = options.askText != nil
+        let core = options.demo
+            ? AppCore(
+                state: state,
+                makeCall: { FakeCall(state: $0, pinnedPhase: options.demoPhase) },
+                models: { FakeCall.demoModels },
+                showInCapturesOverride: options.showInCaptures
+            )
+            : AppCore(
+                state: state,
+                makeCall: { state in
+                    if isAsk {
+                        // Spoken replies stay off in `--ask` without modifying the owner's `speak` default.
+                        return MacCall(body: MacBody(), state: state, voice: SilentVoice())
+                    }
+                    return MacCall(body: MacBody(), state: state)
+                },
+                models: { await MacBrain().models() },
+                showInCapturesOverride: options.showInCaptures
+            )
+        core.demoMode = options.demo
+        core.demoTyping = options.demoTyping
+        core.startIdle = options.startIdle
+        core.openFirstRunOnLaunch = options.openFirstRun
+        core.openSettingsOnLaunch = options.openSettings
+        core.askPrompt = options.askText
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -79,7 +253,9 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         setupStatusBar()
         startObservingState()
 
-        if openFirstRunOnLaunch {
+        if let prompt = askPrompt {
+            startAsk(prompt)
+        } else if openFirstRunOnLaunch {
             openFirstRun()
         } else if openSettingsOnLaunch {
             openSettings()
@@ -107,12 +283,13 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         overlay = OverlayController(
             state: state,
             defaults: defaults,
+            showInCapturesOverride: showInCapturesOverride,
             onToggleMute: { [weak self] in self?.toggleMute() },
             onTogglePause: { [weak self] in self?.togglePause() },
             onEnd: { [weak self] in self?.endCall() },
             onSendDraft: { [weak self] text in self?.sendTyped(text) }
         )
-        pointerOverlay = PointerOverlayController()
+        pointerOverlay = PointerOverlayController(defaults: defaults, showInCapturesOverride: showInCapturesOverride)
 
         hotKeyManager = HotKeyManager(defaults: defaults)
         hotKeyManager.onTrigger = { [weak self] in
@@ -122,6 +299,9 @@ public final class AppCore: NSObject, NSApplicationDelegate {
 
         takeOverMonitor = TakeOverMonitor { [weak self] in
             self?.state.phase ?? .idle
+        }
+        takeOverMonitor.isOverlayPoint = { [weak self] point in
+            self?.overlay.containsCGPoint(point) ?? false
         }
         takeOverMonitor.onEndCall = { [weak self] in
             self?.endCall()
@@ -189,6 +369,8 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private func trackStateChanges() {
         withObservationTracking {
             _ = state.phase
+            _ = state.step
+            _ = state.reply
             _ = state.pointer
             _ = state.pointing
             _ = state.muted
@@ -205,6 +387,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
 
     private func applyObservedState() {
         refreshMenuTitles()
+        askSession?.observe(phase: state.phase, step: state.step, reply: state.reply)
 
         switch state.phase {
         case .idle:
@@ -242,8 +425,9 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         }
     }
 
-    func startCall() {
+    func startCall(muted: Bool = false) {
         if case .failed = state.phase { activeCall?.hangUp(); activeCall = nil }
+        state.muted = muted
         if activeCall == nil {
             activeCall = makeCall(state)
             state.phase = .starting
@@ -252,12 +436,56 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         overlay.show()
         takeOverMonitor.start()
         guard let call = activeCall else { return }
-        Task { @MainActor in
+        startTask?.cancel()
+        startTask = Task { @MainActor [weak self] in
             await call.start()
+            guard let self, self.activeCall === call else { return }
+            if muted {
+                self.state.muted = true
+                call.muted = true
+            }
         }
     }
 
+    private func startAsk(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            print("phase: failed: Empty request.")
+            fflush(stdout)
+            exit(1)
+        }
+        let session = AskSession(prompt: trimmed) { [weak self] code in
+            self?.finishAsk(exitCode: code)
+        }
+        self.askSession = session
+        startCall(muted: true)
+        session.observe(phase: state.phase, step: state.step, reply: state.reply)
+        let pendingStart = startTask
+        Task { @MainActor [weak self] in
+            await pendingStart?.value
+            guard let self, let session = self.askSession, !session.finished else { return }
+            session.observe(phase: self.state.phase, step: self.state.step, reply: self.state.reply)
+            guard !session.finished, self.state.live, let call = self.activeCall else {
+                session.finish(exitCode: self.state.live ? 0 : 1)
+                return
+            }
+            self.state.muted = true
+            call.muted = true
+            session.markSent()
+            call.say(trimmed)
+        }
+    }
+
+    private func finishAsk(exitCode: Int32) {
+        endCall()
+        hotKeyManager?.unregister()
+        fflush(stdout)
+        exit(exitCode)
+    }
+
     func endCall() {
+        startTask?.cancel()
+        startTask = nil
         takeOverMonitor.stop()
         pointerOverlay.hide()
         overlay.setTyping(false)
@@ -269,6 +497,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     }
 
     func toggleMute() {
+        guard state.live else { return }
         let next = !state.muted
         state.muted = next
         activeCall?.muted = next
@@ -294,15 +523,23 @@ public final class AppCore: NSObject, NSApplicationDelegate {
 
     func sendTyped(_ text: String) {
         overlay.setTyping(false)
-        if activeCall == nil {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if activeCall == nil || !state.live {
             startCall()
         }
-        activeCall?.say(text)
+        let pendingStart = startTask
+        Task { @MainActor [weak self] in
+            await pendingStart?.value
+            guard let self, self.state.live else { return }
+            self.activeCall?.say(trimmed)
+        }
     }
 
     func openSettings() {
         settingsWindow.show(
             hotKeyManager: hotKeyManager,
+            defaults: defaults,
             fetchModels: fetchModels,
             onShortcutChanged: { [weak self] _ in self?.refreshMenuTitles() },
             onOpenPermissions: { [weak self] in self?.openFirstRun() }

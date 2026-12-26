@@ -13,7 +13,7 @@ struct TakeOverDetector: Sendable {
     enum Input: Equatable, Sendable {
         case keyDown(keyCode: UInt16, isRepeat: Bool, userData: Int64)
         case mouseMoved(CGPoint, userData: Int64)
-        case mouseClick(userData: Int64)
+        case mouseClick(userData: Int64, onOverlay: Bool = false)
     }
 
     let escapeWindow: TimeInterval
@@ -57,8 +57,8 @@ struct TakeOverDetector: Sendable {
             lastEscapeTime = now
             return .none
 
-        case .mouseClick(let userData):
-            guard userData != kestrelEventMark else { return .none }
+        case .mouseClick(let userData, let onOverlay):
+            guard userData != kestrelEventMark, !onOverlay else { return .none }
             guard phase == .acting else { return .none }
             samples.removeAll()
             return .pauseTakeOver
@@ -91,6 +91,7 @@ final class TakeOverMonitor {
     private var source: CFRunLoopSource?
     private var detector = TakeOverDetector()
     private let currentPhase: @MainActor () -> CallState.Phase
+    var isOverlayPoint: (@MainActor (CGPoint) -> Bool)?
     var onEndCall: (() -> Void)?
     var onTakeOver: (() -> Void)?
 
@@ -182,7 +183,7 @@ final class TakeOverMonitor {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged:
             input = .mouseMoved(event.location, userData: userData)
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            input = .mouseClick(userData: userData)
+            input = .mouseClick(userData: userData, onOverlay: isOverlayPoint?(event.location) ?? false)
         default:
             input = nil
         }

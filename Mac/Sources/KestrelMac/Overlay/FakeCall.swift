@@ -24,7 +24,6 @@ final class FakeCall: MacCallControl {
 
     func start() async {
         scriptTask?.cancel()
-        state.muted = false
         state.steps = 0
         state.heard = ""
         state.step = ""
@@ -222,7 +221,10 @@ final class FakeCall: MacCallControl {
             state.phase = .paused
         case "speaking":
             state.phase = .speaking
-            state.reply = "Done. I created a new note called Grocery list with milk, eggs, and coffee. Would you like me to add anything else, or share it with your family list so everyone can check items off at the store?"
+            state.reply = "Done. I created a new note called Grocery list with milk, eggs, and coffee. Would you like me to add anything else?"
+        case "long", "long-reply":
+            state.phase = .speaking
+            state.reply = "Done. I created a new note called Grocery list with milk, eggs, sourdough bread, and coffee beans. I also pinned it to the top of your Notes folder so it is easy to find on your iPhone later. Would you like me to share it with your family list so everyone can check items off at the store?"
         case "failed":
             state.phase = .failed("Screen Recording permission is off. Turn it on in Settings.")
         default:

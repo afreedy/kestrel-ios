@@ -12,8 +12,8 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Building Kestrel (release)..."
-(cd "$MAC_DIR" && swift build -c release)
-BIN_PATH="$(cd "$MAC_DIR" && swift build -c release --show-bin-path)/Kestrel"
+(cd "$MAC_DIR" && swift build -c release --product Kestrel)
+BIN_PATH="$(cd "$MAC_DIR" && swift build -c release --product Kestrel --show-bin-path)/Kestrel"
 
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Release binary not found at $BIN_PATH" >&2

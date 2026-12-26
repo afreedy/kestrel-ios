@@ -88,6 +88,11 @@ struct OverlayView: View {
         }
     }
 
+    private var isFailed: Bool {
+        if case .failed = state.phase { return true }
+        return false
+    }
+
     private var isExpanded: Bool {
         bodyContent != .none || presentation.typing
     }
@@ -184,12 +189,14 @@ struct OverlayView: View {
                     systemImage: state.muted ? "mic.slash.fill" : "mic.fill",
                     label: state.muted ? "Unmute microphone" : "Mute microphone",
                     active: state.muted,
+                    disabled: isFailed,
                     action: onToggleMute
                 )
                 OverlayIconButton(
                     systemImage: state.phase == .paused ? "play.fill" : "pause.fill",
                     label: state.phase == .paused ? "Continue" : "Pause",
                     active: state.phase == .paused,
+                    disabled: isFailed,
                     action: onTogglePause
                 )
                 OverlayIconButton(
@@ -273,15 +280,15 @@ struct OverlayView: View {
             label
             ScrollView(.vertical) {
                 label
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 18)
             }
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .frame(height: 98)
             .mask {
                 VStack(spacing: 0) {
                     Color.black
                     LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                        .frame(height: 16)
+                        .frame(height: 22)
                 }
             }
         }
@@ -334,6 +341,7 @@ private struct OverlayIconButton: View {
     let label: String
     var active = false
     var destructive = false
+    var disabled = false
     let action: () -> Void
 
     @Environment(\.colorSchemeContrast) private var contrast
@@ -352,6 +360,8 @@ private struct OverlayIconButton: View {
                 }
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
         .help(label)
         .accessibilityLabel(label)
     }
