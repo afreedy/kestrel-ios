@@ -14,6 +14,8 @@ import Foundation
 ///     media and media-only checks.
 /// (e) `--voices`: Gets the reply voices if needed, lets each say a sentence into memory, times it and
 ///     checks the words with `MacEars`. Plays one at volume zero. Nothing is audible.
+/// (f) `--accounts`: Asks every account of a service with several one tiny question, and makes sure one that
+///     doesn't exist is refused. Prints no names or addresses, and leaves the app's own choice alone.
 @main struct KestrelCallCheck {
     static func main() async {
         let args = Set(CommandLine.arguments.dropFirst())
@@ -23,6 +25,8 @@ import Foundation
         let runMedia = args.contains("--media")
         let runBridgeLifecycle = args.contains("--bridge-lifecycle")
         if args.contains("--voices") { exit(await checkVoices() == 0 ? 0 : 1) }
+
+        if args.contains("--accounts") { exit(await checkAccounts() == 0 ? 0 : 1) }
 
         var failures = 0
         if runBrain {
@@ -42,6 +46,51 @@ import Foundation
         }
         print(failures == 0 ? "\nALL CHECKS PASSED" : "\nFAILED: \(failures) check(s)")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: (f) Accounts
+
+    private static func checkAccounts() async -> Int {
+        // This tool has its own defaults, so nothing here reaches the app.
+        let name = "KestrelCallCheck.accounts", defaults = UserDefaults(suiteName: name)!
+        let before = MacAccounts.saved
+        defer { MacAccounts.saved = before; defaults.removePersistentDomain(forName: name) }
+        let brain = MacBrain(defaults: defaults)
+        defer { brain.close() }
+        let list = await brain.accounts()
+        var accounts = MacAccounts(known: list), failures = 0
+        print("Found: " + accounts.makers.map { "\($0) \(accounts.of($0).count)" }.joined(separator: ", "))
+        let turn = ModelTurn(rules: "Answer with the single word ready.", messages: [.init(owner: true, "Are you ready?")])
+        for maker in await AccountDesk.offered(accounts) {
+            let all = accounts.of(maker).map(\.account) + ["not-a-real-account"]
+            for (number, id) in all.enumerated() {
+                let real = number < all.count - 1
+                accounts.chosen = [maker: id]
+                MacAccounts.saved = accounts
+                let models = await brain.models().filter { $0.id.hasPrefix(maker + ":") }
+                if real {
+                    guard let model = models.first else { print("  \(maker) \(number + 1): FAIL, no models"); failures += 1; continue }
+                    defaults.set(model.id, forKey: "model")
+                }
+                let start = ProcessInfo.processInfo.systemUptime
+                var said = ""
+                var line: String
+                var good = false
+                do {
+                    for try await text in brain.ask(turn) { said += text }
+                    good = real && !said.isEmpty
+                    line = "\(models.count) models, answered \(said.count) characters"
+                } catch {
+                    let code = (error as? ProviderFault)?.code ?? "other"
+                    good = !real && code == "mac-account"
+                    line = "refused: \(code)"
+                }
+                print("  \(maker) \(real ? "\(number + 1)" : "made up"): \(good ? "ok" : "FAIL"), \(line), \(Int((ProcessInfo.processInfo.systemUptime - start) * 1000)) ms")
+                if !good { failures += 1 }
+            }
+        }
+        print(failures == 0 ? "ALL CHECKS PASSED" : "FAILED: \(failures)")
+        return failures
     }
 
     // MARK: (a) Real bridge plans

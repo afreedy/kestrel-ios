@@ -174,6 +174,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private let state: CallState
     private let makeCall: @MainActor (CallState) -> any MacCallControl
     private let fetchModels: @Sendable () async -> [ModelChoice]
+    private let accounts: AccountDesk
     private let defaults: UserDefaults
     private let showInCapturesOverride: Bool
 
@@ -203,12 +204,14 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         state: CallState? = nil,
         makeCall: @escaping @MainActor (CallState) -> any MacCallControl,
         models: @escaping @Sendable () async -> [ModelChoice] = { [] },
+        accounts: AccountDesk? = nil,
         defaults: UserDefaults = .standard,
         showInCapturesOverride: Bool = false
     ) {
         self.state = state ?? CallState()
         self.makeCall = makeCall
         self.fetchModels = models
+        self.accounts = accounts ?? .pretend([])
         self.defaults = defaults
         self.showInCapturesOverride = showInCapturesOverride
         super.init()
@@ -224,6 +227,8 @@ public final class AppCore: NSObject, NSApplicationDelegate {
                 state: state,
                 makeCall: { FakeCall(state: $0, pinnedPhase: options.demoPhase) },
                 models: { FakeCall.demoModels },
+                accounts: .pretend(FakeCall.demoAccounts),
+                defaults: UserDefaults(suiteName: "io.github.afreedy.kestrel.mac.demo") ?? .standard,
                 showInCapturesOverride: options.showInCaptures
             )
             : AppCore(
@@ -238,6 +243,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
                     return MacCall(body: MacBody(), state: state, voice: MacVoice(neural: VoiceStore.shared))
                 },
                 models: { await MacBrain().models() },
+                accounts: .live,
                 showInCapturesOverride: options.showInCaptures
             )
         core.demoMode = options.demo
@@ -554,6 +560,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             hotKeyManager: hotKeyManager,
             defaults: defaults,
             fetchModels: fetchModels,
+            desk: accounts,
             onShortcutChanged: { [weak self] _ in self?.refreshMenuTitles() },
             onOpenPermissions: { [weak self] in self?.openFirstRun() }
         )

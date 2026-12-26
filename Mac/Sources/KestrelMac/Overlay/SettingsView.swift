@@ -7,6 +7,7 @@ import SwiftUI
 struct SettingsView: View {
     let hotKeyManager: HotKeyManager
     let fetchModels: @Sendable () async -> [ModelChoice]
+    let desk: AccountDesk
     let onShortcutChanged: (HotKeySpec) -> Void
     let onOpenPermissions: () -> Void
 
@@ -19,17 +20,22 @@ struct SettingsView: View {
     @State private var shortcutNotice = ""
     @State private var models: [ModelChoice] = []
     @State private var loadingModels = false
+    @State private var accounts: MacAccounts
+    @State private var switching: Task<Void, Never>?
     @State private var openAtLogin = false
     @State private var loginNotice = ""
 
     init(
         hotKeyManager: HotKeyManager,
         fetchModels: @escaping @Sendable () async -> [ModelChoice],
+        desk: AccountDesk,
         onShortcutChanged: @escaping (HotKeySpec) -> Void,
         onOpenPermissions: @escaping () -> Void
     ) {
         self.hotKeyManager = hotKeyManager
         self.fetchModels = fetchModels
+        self.desk = desk
+        _accounts = State(initialValue: desk.saved())
         self.onShortcutChanged = onShortcutChanged
         self.onOpenPermissions = onOpenPermissions
         _shortcut = State(initialValue: hotKeyManager.current)
@@ -121,6 +127,8 @@ struct SettingsView: View {
                             .disabled(loadingModels)
                         }
                     }
+
+                    ForEach(AccountDesk.offered(accounts), id: \.self) { maker in accountRow(maker) }
 
                     if let choice = currentChoice, !choice.efforts.isEmpty {
                         Rectangle()
@@ -241,7 +249,13 @@ struct SettingsView: View {
         .background(MacFlightPalette.paper)
         .task {
             syncLoginStatus()
+            async let found = desk.fetch()
             await reloadModels()
+            let list = await found
+            if !list.isEmpty {
+                accounts.known = list
+                desk.keep(accounts)
+            }
         }
         .onChange(of: selectedModel) { _, _ in
             if let choice = currentChoice, !selectedEffort.isEmpty, !choice.efforts.contains(selectedEffort) {
@@ -268,9 +282,53 @@ struct SettingsView: View {
         }
     }
 
+    private func accountRow(_ maker: String) -> some View {
+        let all = accounts.of(maker), one = accounts.use(maker)?.one
+        let service = all.first?.service ?? maker
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(MacFlightPalette.ink.opacity(0.10))
+                .frame(height: 1)
+                .padding(.vertical, 10)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(service) account")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(MacFlightPalette.ink)
+                    Text(one.map { $0.email.isEmpty ? "Used for \(service) models." : $0.email } ?? "The one you picked is signed out.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(one == nil ? MacFlightPalette.danger : MacFlightPalette.detail)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                Picker("\(service) account", selection: Binding(get: { one?.account ?? "" }, set: { use($0, for: maker) })) {
+                    if one == nil { Text("Choose one").tag("") }
+                    ForEach(all) { Text([$0.name, $0.plan].filter { !$0.isEmpty }.joined(separator: " · ")).tag($0.account) }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 230, alignment: .trailing)
+            }
+        }
+    }
+
+    private func use(_ account: String, for maker: String) {
+        guard !account.isEmpty else { return }
+        accounts.chosen[maker] = account
+        desk.keep(accounts)
+        // Another plan can come with other models.
+        switching?.cancel()
+        switching = Task {
+            await reloadModels()
+            guard !Task.isCancelled else { return }
+            selectedModel = AccountDesk.model(selectedModel, for: maker, in: models)
+        }
+    }
+
     private func reloadModels() async {
         loadingModels = true
         let list = await fetchModels()
+        guard !Task.isCancelled else { return }
         models = list
         loadingModels = false
         if selectedModel.isEmpty, let first = list.first {
@@ -378,6 +436,7 @@ final class SettingsWindowController {
         hotKeyManager: HotKeyManager,
         defaults: UserDefaults = .standard,
         fetchModels: @escaping @Sendable () async -> [ModelChoice],
+        desk: AccountDesk,
         onShortcutChanged: @escaping (HotKeySpec) -> Void,
         onOpenPermissions: @escaping () -> Void
     ) {
@@ -389,6 +448,7 @@ final class SettingsWindowController {
         let view = SettingsView(
             hotKeyManager: hotKeyManager,
             fetchModels: fetchModels,
+            desk: desk,
             onShortcutChanged: onShortcutChanged,
             onOpenPermissions: onOpenPermissions
         )
