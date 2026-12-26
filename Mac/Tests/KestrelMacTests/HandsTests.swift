@@ -1,3 +1,4 @@
+import os
 import AppKit
 import CoreGraphics
 import CoreText
@@ -349,5 +350,27 @@ import Testing
         for _ in 0..<200 where !precise.isReady(nonASCII: true) { try await Task.sleep(for: .milliseconds(10)) }
         let later = await precise.read(image, nonASCII: false)
         #expect(later?.first?.words == "Ready")
+    }
+
+    @Test func aHangingQuickReadHoldsNobodyUp() async throws {
+        let gate = DispatchSemaphore(value: 0), hang = OSAllocatedUnfairLock(initialState: true)
+        let quick = QuickText(limit: 0.1) { _ in
+            if hang.withLock({ $0 }) { gate.wait() }
+            return [ScreenItem(words: "Ready", box: .zero)]
+        }
+        let image = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        let start = ProcessInfo.processInfo.systemUptime
+        let first = await quick.read(image), second = await quick.read(image)
+        #expect(first.isEmpty && second.isEmpty)
+        #expect(ProcessInfo.processInfo.systemUptime - start < 1.5)
+        hang.withLock { $0 = false }
+        gate.signal()
+        var later = [ScreenItem]()
+        for _ in 0..<200 where later.isEmpty { try await Task.sleep(for: .milliseconds(10)); later = await quick.read(image) }
+        #expect(later.first?.words == "Ready", "back to normal once it is through")
+        // Many ordinary reads leave nothing behind that would turn it off.
+        try await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<20 { #expect(await quick.read(image).count == 1) }
     }
 }

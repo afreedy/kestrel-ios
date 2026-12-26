@@ -51,10 +51,10 @@ import Foundation
         let capMs = (ProcessInfo.processInfo.systemUptime - t0) * 1000
         let tOCR = ProcessInfo.processInfo.systemUptime
         // OCR runs off the main thread in parallel with whatever remains of the AX walk.
-        async let ocrTimed: ([ScreenItem], Double) = Task.detached(priority: .userInitiated) {
-            let found = ScreenText.read(image, fast: true)
+        async let ocrTimed: ([ScreenItem], Double) = {
+            let found = await QuickText.shared.read(image)
             return (found, (ProcessInfo.processInfo.systemUptime - tOCR) * 1000)
-        }.value
+        }()
 
         let (ax, axMs) = await axTimed
         let (ocr, ocrMs) = await ocrTimed
@@ -628,7 +628,7 @@ import Foundation
             }
         }
 
-        let fastOCR = await Task.detached(priority: .userInitiated) { ScreenText.read(image, fast: true) }.value
+        let fastOCR = await QuickText.shared.read(image)
         var merged = MacFinder.merge(controls: axItems, ocr: fastOCR)
         var found = MacFinder.find(words, in: merged, near: target.spot)
         if case .none = found {
@@ -680,7 +680,7 @@ import Foundation
             case .shows(let words):
                 if MacFinder.shows(words, in: axItems) { return true }
                 if let img = try? await MacScreen.capture(display: context.display) {
-                    let fast = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: true) }.value
+                    let fast = await QuickText.shared.read(img)
                     if MacFinder.shows(words, in: fast) { return true }
                     // Use accurate OCR once near deadline or for non-Latin scripts.
                     let remaining = deadline - ProcessInfo.processInfo.systemUptime
@@ -694,7 +694,7 @@ import Foundation
             case .gone(let words):
                 if !MacFinder.shows(words, in: axItems),
                    let img = try? await MacScreen.capture(display: context.display) {
-                    let fast = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: true) }.value
+                    let fast = await QuickText.shared.read(img)
                     if !fast.isEmpty && !MacFinder.shows(words, in: fast) {
                         let nonASCII = !words.allSatisfy(\.isASCII)
                         // The quick read stands in while the precise one isn't ready, but it can't read every script.
@@ -703,7 +703,7 @@ import Foundation
                             // Confirm after a short beat so transient animation frames don't false-positive.
                             try? await Task.sleep(nanoseconds: 80_000_000)
                             if let img2 = try? await MacScreen.capture(display: context.display) {
-                                let again = await Task.detached(priority: .userInitiated) { ScreenText.read(img2, fast: true) }.value
+                                let again = await QuickText.shared.read(img2)
                                 if !again.isEmpty && !MacFinder.shows(words, in: again) { return true }
                             }
                         }
