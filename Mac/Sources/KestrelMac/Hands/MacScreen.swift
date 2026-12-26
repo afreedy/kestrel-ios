@@ -114,9 +114,8 @@ enum MacScreen {
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
-    /// Mac accurate OCR workaround: Shared/ScreenText.read(fast: false) forces ANE + automatic
-    /// language detection, which stalls for 25–50s on macOS 26. Using Vision's default compute
-    /// device with `automaticallyDetectsLanguage = false` finishes in ~100–250ms.
+    /// The shared reader asks for the Neural Engine and language detection, which is much
+    /// slower on a Mac. Go through `PreciseText`, as the first read may take half a minute.
     static func readTextAccurate(_ image: CGImage, nonASCII: Bool = false) -> [ScreenItem] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
@@ -131,5 +130,50 @@ enum MacScreen {
             let b = found.boundingBox
             return ScreenItem(words: best.string, box: CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height))
         }
+    }
+}
+
+/// Apple's precise text reading. macOS prepares it once for every new copy of the app,
+/// which took 26 to 34 seconds here, and about 0.1 seconds from then on. So that happens
+/// in the background, and until it's done nobody waits: `read` returns nil.
+final class PreciseText: @unchecked Sendable {
+    typealias Reader = @Sendable (CGImage, Bool) -> [ScreenItem]
+    static let shared = PreciseText { MacScreen.readTextAccurate($0, nonASCII: $1) }
+
+    private let lock = NSLock()
+    private let reader: Reader
+    private var started = false
+    private var ready = Set<Bool>()
+
+    init(reader: @escaping Reader) { self.reader = reader }
+
+    func isReady(nonASCII: Bool) -> Bool { lock.withLock { ready.contains(nonASCII) } }
+
+    func warm() {
+        guard lock.withLock({ let first = !started; started = true; return first }) else { return }
+        Task.detached(priority: .utility) { [self] in
+            guard let page = Self.page() else { return }
+            for nonASCII in [false, true] {
+                _ = reader(page, nonASCII)
+                lock.withLock { _ = ready.insert(nonASCII) }
+            }
+        }
+    }
+
+    func read(_ image: CGImage, nonASCII: Bool) async -> [ScreenItem]? {
+        guard isReady(nonASCII: nonASCII) else { warm(); return nil }
+        return await Task.detached(priority: .userInitiated) { [reader] in reader(image, nonASCII) }.value
+    }
+
+    /// It has to hold a word, or only half of the reader is prepared.
+    private static func page() -> CGImage? {
+        guard let context = CGContext(data: nil, width: 480, height: 120, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 480, height: 120))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Kestrel 你好", attributes: [.font: NSFont.systemFont(ofSize: 48)]))
+        context.textPosition = CGPoint(x: 30, y: 45)
+        CTLineDraw(line, context)
+        return context.makeImage()
     }
 }

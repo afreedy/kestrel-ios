@@ -331,4 +331,23 @@ import Testing
         #expect(codes == [21, 26, 28, 24])
         #expect(shifted == [false, false, true, false])
     }
+
+    /// A new copy of the app once made a request wait 30 seconds for the first precise read.
+    @Test func nobodyWaitsForTheFirstPreciseRead() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let precise = PreciseText { _, _ in
+            gate.wait()
+            gate.signal()
+            return [ScreenItem(words: "Ready", box: .zero)]
+        }
+        let context = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try #require(context.makeImage())
+        let early = await precise.read(image, nonASCII: false)
+        #expect(early == nil)
+        gate.signal()
+        for _ in 0..<200 where !precise.isReady(nonASCII: true) { try await Task.sleep(for: .milliseconds(10)) }
+        let later = await precise.read(image, nonASCII: false)
+        #expect(later?.first?.words == "Ready")
+    }
 }

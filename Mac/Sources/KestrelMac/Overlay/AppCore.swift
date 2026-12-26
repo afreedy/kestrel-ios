@@ -257,6 +257,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         setupComponents()
         setupStatusBar()
         startObservingState()
+        if !demoMode { PreciseText.shared.warm() }
 
         if let prompt = askPrompt {
             startAsk(prompt)

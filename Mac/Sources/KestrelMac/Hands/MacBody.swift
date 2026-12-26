@@ -633,9 +633,10 @@ import Foundation
         var found = MacFinder.find(words, in: merged, near: target.spot)
         if case .none = found {
             let nonASCII = !words.allSatisfy(\.isASCII)
-            let accOCR = await Task.detached(priority: .userInitiated) { MacScreen.readTextAccurate(image, nonASCII: nonASCII) }.value
-            merged = MacFinder.merge(controls: axItems, ocr: accOCR)
-            found = MacFinder.find(words, in: merged, near: target.spot)
+            if let accOCR = await PreciseText.shared.read(image, nonASCII: nonASCII) {
+                merged = MacFinder.merge(controls: axItems, ocr: accOCR)
+                found = MacFinder.find(words, in: merged, near: target.spot)
+            }
         }
 
         switch found {
@@ -686,8 +687,8 @@ import Foundation
                     if !accurateChecked && (remaining < 0.8 || !words.allSatisfy(\.isASCII)) {
                         accurateChecked = true
                         let nonASCII = !words.allSatisfy(\.isASCII)
-                        let acc = await Task.detached(priority: .userInitiated) { MacScreen.readTextAccurate(img, nonASCII: nonASCII) }.value
-                        if MacFinder.shows(words, in: acc) { return true }
+                        if let acc = await PreciseText.shared.read(img, nonASCII: nonASCII),
+                           MacFinder.shows(words, in: acc) { return true }
                     }
                 }
             case .gone(let words):
@@ -696,7 +697,8 @@ import Foundation
                     let fast = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: true) }.value
                     if !fast.isEmpty && !MacFinder.shows(words, in: fast) {
                         let nonASCII = !words.allSatisfy(\.isASCII)
-                        let acc = await Task.detached(priority: .userInitiated) { MacScreen.readTextAccurate(img, nonASCII: nonASCII) }.value
+                        // The quick read stands in while the precise one isn't ready, but it can't read every script.
+                        let acc = await PreciseText.shared.read(img, nonASCII: nonASCII) ?? (nonASCII ? [] : fast)
                         if !acc.isEmpty && !MacFinder.shows(words, in: acc) {
                             // Confirm after a short beat so transient animation frames don't false-positive.
                             try? await Task.sleep(nanoseconds: 80_000_000)
