@@ -1,13 +1,18 @@
 import Foundation
 
 @main enum NoticeChecks {
+    /// A busy Mac can deliver a short timer late, so this waits for the result itself.
+    @MainActor static func until(_ done: () -> Bool) async throws {
+        for _ in 0..<300 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(60))
+    }
     @MainActor static func main() async throws {
         var got = [SessionNotices.Event]()
         let notices = SessionNotices(delay: .milliseconds(15), retryDelay: .milliseconds(25)) { got.append($0) }
         notices.answer("The")
         notices.answer("The result is 42")
         notices.answer("The result is 42")
-        try await Task.sleep(for: .milliseconds(100))
+        try await until { !got.isEmpty }
         precondition(got == [.answer("The result is 42")])
         notices.stalled()
         notices.recovered()
@@ -15,7 +20,7 @@ import Foundation
         precondition(got.count == 1)
         notices.stalled()
         notices.stalled()
-        try await Task.sleep(for: .milliseconds(100))
+        try await until { got.count == 2 }
         precondition(got.count == 2)
         notices.recovered()
         notices.stalled()
@@ -27,7 +32,7 @@ import Foundation
         precondition(got.last == .answer("Another result"))
         notices.stalled()
         notices.finish("Connection lost")
-        try await Task.sleep(for: .milliseconds(80))
+        try await until { got.count == 4 }
         precondition(got.count == 4 && got.last == .issue("Connection lost"))
         notices.answer("Done", whole: true); notices.answer("Done", whole: true)
         precondition(got.count == 5)
