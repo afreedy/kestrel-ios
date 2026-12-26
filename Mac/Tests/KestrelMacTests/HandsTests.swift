@@ -1,0 +1,170 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import KestrelMac
+
+@Suite struct HandsFinderTests {
+    @Test func doesNotHideMenuBarOrTabs() {
+        let items = [
+            ScreenItem(words: "File", box: CGRect(x: 0.04, y: 0.005, width: 0.03, height: 0.02), control: true),
+            ScreenItem(words: "Docs Tab", box: CGRect(x: 0.15, y: 0.03, width: 0.10, height: 0.025), control: true),
+        ]
+        #expect(MacFinder.find("File", in: items) == .one(items[0]))
+        #expect(MacFinder.find("Docs Tab", in: items) == .one(items[1]))
+        #expect(MacFinder.shows("File", in: items))
+    }
+
+    @Test func matchOrderExactAlikePrefix() {
+        let exact = ScreenItem(words: "Save", box: CGRect(x: 0.1, y: 0.2, width: 0.05, height: 0.03), control: true)
+        let prefix = ScreenItem(words: "Save As", box: CGRect(x: 0.2, y: 0.2, width: 0.07, height: 0.03), control: true)
+        #expect(MacFinder.find("Save", in: [prefix, exact]) == .one(exact))
+
+        // Look-alike: 0 vs O, 1 vs l, 5 vs S.
+        let alikeItem = ScreenItem(words: "5ave Flle", box: CGRect(x: 0.3, y: 0.3, width: 0.08, height: 0.03))
+        #expect(MacFinder.find("Save File", in: [alikeItem]) == .one(alikeItem))
+
+        // Prefix >= 60% on a word boundary matches, < 60% or mid-word does not.
+        let exportPDF = ScreenItem(words: "Export as PDF", box: CGRect(x: 0.3, y: 0.4, width: 0.12, height: 0.03), control: true)
+        #expect(MacFinder.find("Export as", in: [exportPDF]) == .one(exportPDF))
+        #expect(MacFinder.find("Export", in: [exportPDF]) == .none)
+
+        let playlists = ScreenItem(words: "Playlists", box: CGRect(x: 0.3, y: 0.5, width: 0.08, height: 0.03))
+        #expect(MacFinder.find("Play", in: [playlists]) == .none)
+    }
+
+    @Test func prefersControlsAndDedupesSameThing() {
+        let ctrl = ScreenItem(words: "Submit", box: CGRect(x: 0.40, y: 0.50, width: 0.08, height: 0.04), control: true)
+        let ocr = ScreenItem(words: "Submit", box: CGRect(x: 0.41, y: 0.51, width: 0.06, height: 0.02), control: false)
+        let merged = MacFinder.merge(controls: [ctrl], ocr: [ocr])
+        #expect(merged.count == 1)
+        #expect(merged[0].control == true)
+        #expect(MacFinder.find("Submit", in: [ocr, ctrl]) == .one(ctrl))
+
+        // Adjacent static <label> next to an <input> prefers the interactive control.
+        let label = ScreenItem(words: "Test Note", box: CGRect(x: 0.04, y: 0.24, width: 0.05, height: 0.02), control: false)
+        let input = ScreenItem(words: "Test Note", box: CGRect(x: 0.16, y: 0.24, width: 0.15, height: 0.03), control: true)
+        #expect(MacFinder.find("Test Note", in: [label, input]) == .one(input))
+    }
+
+    @Test func disambiguatesWithAtOrReturnsSeveralWithLocations() {
+        let a = ScreenItem(words: "Close", box: CGRect(x: 0.05, y: 0.10, width: 0.06, height: 0.03), control: true)
+        let b = ScreenItem(words: "Close", box: CGRect(x: 0.85, y: 0.85, width: 0.06, height: 0.03), control: true)
+        let ambiguous = MacFinder.find("Close", in: [a, b])
+        guard case .several(let list) = ambiguous else {
+            Issue.record("Expected .several")
+            return
+        }
+        #expect(list.count == 2)
+        let msg = MacFinder.describeMultiple("Close", matches: list)
+        #expect(msg.contains("2"))
+        #expect(msg.contains("top left"))
+        #expect(msg.contains("bottom right"))
+
+        #expect(MacFinder.find("Close", in: [a, b], near: CGPoint(x: 0.87, y: 0.86)) == .one(b))
+        // Midpoint between both is still ambiguous — never guess.
+        if case .several = MacFinder.find("Close", in: [a, b], near: CGPoint(x: 0.45, y: 0.47)) {} else {
+            Issue.record("Expected midpoint to stay ambiguous")
+        }
+    }
+
+    @Test func symbolLabelsAndMultilingualShows() {
+        let times = ScreenItem(words: "×", box: CGRect(x: 0.5, y: 0.5, width: 0.04, height: 0.04), control: true)
+        let minus = ScreenItem(words: "−", box: CGRect(x: 0.6, y: 0.5, width: 0.04, height: 0.04), control: true)
+        #expect(MacFinder.find("×", in: [times, minus]) == .one(times))
+        #expect(MacFinder.find("*", in: [times, minus]) == .one(times))
+        #expect(MacFinder.find("-", in: [times, minus]) == .one(minus))
+
+        let mixed = ScreenItem(words: "Hello 🚀 你好世界", box: CGRect(x: 0.2, y: 0.3, width: 0.3, height: 0.05))
+        #expect(MacFinder.shows("Hello", in: [mixed]))
+        #expect(MacFinder.shows("你好", in: [mixed]))
+        #expect(MacFinder.shows("🚀", in: [mixed]))
+        #expect(!MacFinder.shows("Hel", in: [mixed]))
+    }
+
+    @Test func menuTitleMatchingIgnoresCaseAndEllipsis() {
+        #expect(MacFinder.menuMatches("export as pdf...", "Export as PDF…"))
+        #expect(MacFinder.menuMatches("Export as PDF…", "export as pdf..."))
+        #expect(MacFinder.menuMatches("  format ", "Format"))
+        #expect(!MacFinder.menuMatches("Save", "Save As…"))
+    }
+}
+
+@Suite struct HandsKeysTests {
+    @Test func parsesChordsAndSpecialKeys() {
+        let layout = MacKeys.LayoutMap.usFallback
+        let cmdShiftN = try? MacKeys.parse("cmd+shift+n", layout: layout).get()
+        #expect(cmdShiftN?.keyCode == 45)
+        #expect(cmdShiftN?.flags == [.maskCommand, .maskShift])
+
+        #expect((try? MacKeys.parse("esc", layout: layout).get())?.keyCode == 53)
+        #expect((try? MacKeys.parse("return", layout: layout).get())?.keyCode == 36)
+        #expect((try? MacKeys.parse("tab", layout: layout).get())?.keyCode == 48)
+        #expect((try? MacKeys.parse("space", layout: layout).get())?.keyCode == 49)
+        #expect((try? MacKeys.parse("delete", layout: layout).get())?.keyCode == 51)
+        #expect((try? MacKeys.parse("up", layout: layout).get())?.keyCode == 126)
+        #expect((try? MacKeys.parse("f12", layout: layout).get())?.keyCode == 111)
+
+        // Literal "+" in "cmd++" adds shift on US layout.
+        let zoomIn = try? MacKeys.parse("cmd++", layout: layout).get()
+        #expect(zoomIn?.keyCode == 24)
+        #expect(zoomIn?.flags.contains(.maskCommand) == true)
+        #expect(zoomIn?.flags.contains(.maskShift) == true)
+    }
+
+    @Test func refusesUnknownKeysAndBareModifiers() {
+        let layout = MacKeys.LayoutMap.usFallback
+        for bad in ["", "cmd", "cmd+shift", "cmd+foobar", "banana", "ctrl+wat+a"] {
+            if case .success = MacKeys.parse(bad, layout: layout) {
+                Issue.record("Expected failure for \(bad)")
+            }
+        }
+    }
+
+    @Test @MainActor func currentKeyboardLayoutMapsLettersDigitsPunctuation() {
+        let layout = MacKeys.LayoutMap.current()
+        for ch in ["a", "z", "0", "9", "-", "="] {
+            if case .failure(let err) = MacKeys.parse(ch, layout: layout) {
+                Issue.record("Failed to map \(ch): \(err.why)")
+            }
+        }
+    }
+}
+
+@Suite struct HandsScreenAndUnicodeTests {
+    @Test func handlesNegativeOriginDisplaysAndRetinaFractions() {
+        let leftDisplay = MacScreen.DisplayInfo(id: 2, bounds: CGRect(x: -1920, y: -200, width: 1920, height: 1080), scale: 2)
+        let mainDisplay = MacScreen.DisplayInfo(id: 1, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), scale: 2)
+
+        let windowOnLeft = CGRect(x: -1500, y: 0, width: 800, height: 600)
+        #expect(MacScreen.chooseDisplay(for: windowOnLeft, fallbackPoint: nil, displays: [mainDisplay, leftDisplay]) == leftDisplay)
+
+        let axButton = CGRect(x: -960, y: 340, width: 192, height: 54)
+        let frac = MacScreen.toFraction(axButton, on: leftDisplay.bounds)
+        #expect(frac != nil)
+        if let frac {
+            #expect(abs(frac.minX - 0.5) < 0.0001)
+            #expect(abs(frac.minY - 0.5) < 0.0001)
+            #expect(abs(frac.width - 0.1) < 0.0001)
+            #expect(abs(frac.height - 0.05) < 0.0001)
+            let roundTrip = MacScreen.toGlobal(CGPoint(x: frac.minX, y: frac.minY), on: leftDisplay.bounds)
+            #expect(abs(roundTrip.x - (-960)) < 0.01)
+            #expect(abs(roundTrip.y - 340) < 0.01)
+        }
+
+        // Offscreen and zero-size nodes are rejected.
+        #expect(MacScreen.toFraction(CGRect(x: 100, y: 100, width: 50, height: 50), on: leftDisplay.bounds) == nil)
+        #expect(MacScreen.toFraction(CGRect(x: -500, y: 100, width: 0, height: 20), on: leftDisplay.bounds) == nil)
+    }
+
+    @Test func unicodeChunksKeepSurrogatePairsIntact() {
+        let sample = "Hello 🌍🚀👨‍👩‍👧‍👦 你好世界!"
+        let chunks = MacEvents.unicodeChunks(sample, maxUTF16: 8)
+        let rebuilt = chunks.map { String(utf16CodeUnits: $0, count: $0.count) }.joined()
+        #expect(rebuilt == sample)
+        for chunk in chunks {
+            #expect(chunk.count <= 20)
+            // Every chunk must decode cleanly without dangling surrogates.
+            #expect(String(utf16CodeUnits: chunk, count: chunk.count).utf16.count == chunk.count)
+        }
+    }
+}

@@ -1,0 +1,760 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+import CoreGraphics
+import Foundation
+
+/// Eyes and hands of Kestrel for Mac.
+@MainActor final class MacBody: MacBodyControl {
+    var onPoint: ((CGPoint, MacPointing) -> Void)?
+
+    private struct LastLook {
+        var image: CGImage
+        var display: MacScreen.DisplayInfo
+        var appPID: pid_t
+        var items: [ScreenItem]
+        var axNodes: [AXNode]
+    }
+
+    private struct ResolvedTarget {
+        var display: MacScreen.DisplayInfo
+        var fraction: CGPoint
+        var global: CGPoint
+        var label: String?
+        var node: AXNode?
+    }
+
+    private var lastLook: LastLook?
+    private var appCache: (at: Double, entries: [(name: String, url: URL)])?
+    /// Per-stage timing from the most recent look(), in milliseconds.
+    var lastLookTiming: (captureMs: Double, axMs: Double, ocrMs: Double) = (0, 0, 0)
+
+    init() {}
+
+    // MARK: Eyes
+
+    func look() async throws -> MacLook {
+        let context = frontContext()
+        let t0 = ProcessInfo.processInfo.systemUptime
+        async let axTimed: (AXSnapshot, Double) = {
+            let s = await MacAX.snapshot(
+                pid: context.pid,
+                bundleID: context.bundleID,
+                bundleURL: context.bundleURL,
+                displayBounds: context.display.bounds
+            )
+            return (s, (ProcessInfo.processInfo.systemUptime - t0) * 1000)
+        }()
+        async let imageTask = MacScreen.capture(display: context.display)
+
+        let image = try await imageTask
+        let capMs = (ProcessInfo.processInfo.systemUptime - t0) * 1000
+        let tOCR = ProcessInfo.processInfo.systemUptime
+        // OCR runs off the main thread in parallel with whatever remains of the AX walk.
+        async let ocrTimed: ([ScreenItem], Double) = Task.detached(priority: .userInitiated) {
+            let found = ScreenText.read(image, fast: true)
+            return (found, (ProcessInfo.processInfo.systemUptime - tOCR) * 1000)
+        }.value
+
+        let (ax, axMs) = await axTimed
+        let (ocr, ocrMs) = await ocrTimed
+        lastLookTiming = (capMs, axMs, ocrMs)
+        let items = MacFinder.merge(controls: ax.nodes.map(\.item), ocr: ocr)
+
+        lastLook = LastLook(image: image, display: context.display, appPID: context.pid, items: items, axNodes: ax.nodes)
+        return MacLook(
+            image: image,
+            items: items,
+            display: context.display.bounds,
+            app: context.appName,
+            window: ax.windowTitle,
+            focus: ax.focusLabel
+        )
+    }
+
+    // MARK: Hands
+
+    func run(_ step: MacStep) async -> MacOutcome {
+        if Task.isCancelled { return .held("Cancelled.") }
+        var acted = false
+        var actionNote = ""
+        let checkLimit: Double = {
+            switch step.act {
+            case .open, .url: return 6.0
+            default: return 2.5
+            }
+        }()
+
+        switch step.act {
+        case .open(let appName):
+            let res = await openApp(appName)
+            guard res.fine else { return res }
+            acted = true
+            actionNote = res.note
+
+        case .url(let url):
+            let res = await openURL(url)
+            guard res.fine else { return res }
+            acted = true
+            actionNote = res.note
+
+        case .click(let target, let kind):
+            let res = await performClick(target: target, kind: kind, hasCheck: step.check != nil)
+            if case .held = res { return res }
+            if case .unsure = res {
+                // AXPress may have acted and changed the screen; let `expect` confirm if present.
+                if let check = step.check, await waitForCheck(check, limit: checkLimit) {
+                    return .did(res.note)
+                }
+                return res
+            }
+            acted = true
+            actionNote = res.note
+
+        case .set(let target, let desired):
+            let res = await performSet(target: target, on: desired)
+            guard res.fine else { return res }
+            if case .already = res, step.check == nil { return res }
+            acted = (res.fine && { if case .already = res { return false }; return true }())
+            actionNote = res.note
+
+        case .type(let text, let into, let submit, let replace):
+            let res = await performType(text: text, into: into, submit: submit, replace: replace, hasCheck: step.check != nil)
+            guard res.fine else { return res }
+            acted = true
+            actionNote = res.note
+
+        case .keys(let chordText, let times):
+            let layout = MacKeys.LayoutMap.current()
+            switch MacKeys.parse(chordText, layout: layout) {
+            case .failure(let err):
+                return .held(err.why)
+            case .success(let chord):
+                guard await MacEvents.pressChord(chord, times: times) else {
+                    return .held("Cancelled before sending \"\(chordText)\".")
+                }
+                acted = true
+                actionNote = "Pressed \(chordText)."
+                if step.check == nil { await briefSettle(ms: 60) }
+            }
+
+        case .menu(let path):
+            let context = frontContext()
+            switch await MacAX.chooseMenu(pid: context.pid, path: path) {
+            case .pressed(let label):
+                acted = true
+                actionNote = "Chose \(label)."
+                if step.check == nil { await briefSettle(ms: 70) }
+            case .held(let why):
+                return .held(why)
+            case .unsure(let why):
+                if let check = step.check, await waitForCheck(check, limit: checkLimit) {
+                    return .did("Chose \(path.joined(separator: " > ")).")
+                }
+                return .unsure(why)
+            }
+
+        case .scroll(let way, let far, let at):
+            let context = frontContext()
+            let globalPt: CGPoint
+            if let at {
+                globalPt = MacScreen.toGlobal(at, on: context.display.bounds)
+            } else if let winRect = MacScreen.frontWindowBounds(for: context.pid),
+                      let clipped = winRect.intersection(context.display.bounds).nonEmpty {
+                globalPt = CGPoint(x: clipped.midX, y: clipped.midY)
+            } else {
+                globalPt = CGPoint(x: context.display.bounds.midX, y: context.display.bounds.midY)
+            }
+            guard await MacEvents.scroll(way: way, far: far, at: globalPt) else {
+                return .held("Cancelled while scrolling.")
+            }
+            acted = true
+            actionNote = "Scrolled \(way.rawValue)."
+            if step.check == nil { await briefSettle(ms: 70) }
+
+        case .drag(let from, let to):
+            let fromRes = await resolveTarget(from)
+            guard case .success(let start) = fromRes else {
+                if case .failure(let why) = fromRes { return .held("Drag source: \(why.why)") }
+                return .held("Couldn't find drag source.")
+            }
+            let toRes = await resolveTarget(to)
+            guard case .success(let end) = toRes else {
+                if case .failure(let why) = toRes { return .held("Drag target: \(why.why)") }
+                return .held("Couldn't find drag target.")
+            }
+            onPoint?(start.global, .drag)
+            let ok = await MacEvents.drag(from: start.global, to: end.global) { [weak self] pt in
+                self?.onPoint?(pt, .drag)
+            }
+            guard ok else { return .unsure("Drag was interrupted before completion.") }
+            acted = true
+            actionNote = "Dragged."
+            if step.check == nil { await briefSettle(ms: 100) }
+
+        case .wait(let words, let seconds):
+            if let words {
+                guard await waitForCheck(.shows(words), limit: seconds) else {
+                    return .held("\"\(words)\" didn't appear within \(Int(seconds.rounded()))s.")
+                }
+                actionNote = "\"\(words)\" appeared."
+            } else {
+                let ns = UInt64(max(0.05, seconds) * 1_000_000_000)
+                try? await Task.sleep(nanoseconds: ns)
+                if Task.isCancelled { return .held("Cancelled while waiting.") }
+                actionNote = "Waited \(String(format: "%.1f", seconds))s."
+            }
+
+        case .look:
+            do {
+                let looked = try await look()
+                actionNote = "Looked at \(looked.app) (\(looked.items.count) items)."
+            } catch {
+                return .held("Look failed: \(error.localizedDescription)")
+            }
+
+        case .say, .ask, .answer, .done, .ignore, .hangUp:
+            break
+        }
+
+        if let check = step.check {
+            guard await waitForCheck(check, limit: checkLimit) else {
+                let why = "Sent, but \(describeCheck(check)) didn't come true."
+                return acted ? .unsure(why) : .held(why)
+            }
+        }
+        return .did(actionNote)
+    }
+
+    // MARK: Open app & URL
+
+    private func openApp(_ query: String) async -> MacOutcome {
+        let wanted = normalizeAppName(query)
+        let running = NSWorkspace.shared.runningApplications.first { app in
+            guard app.activationPolicy != .prohibited else { return false }
+            if let loc = app.localizedName, normalizeAppName(loc) == wanted { return true }
+            if let bundle = app.bundleURL?.deletingPathExtension().lastPathComponent,
+               normalizeAppName(bundle) == wanted { return true }
+            return false
+        }
+
+        let appURL: URL?
+        if let running, let url = running.bundleURL {
+            appURL = url
+        } else {
+            appURL = findInstalledApp(named: wanted)
+        }
+
+        let targetPID: pid_t
+        if let url = appURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            do {
+                let launched = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+                targetPID = launched.processIdentifier
+            } catch {
+                return .held("Couldn't open \"\(query)\": \(error.localizedDescription)")
+            }
+        } else if let running {
+            running.unhide()
+            running.activate(options: [.activateAllWindows])
+            targetPID = running.processIdentifier
+        } else {
+            return .held("No app found named \"\(query)\".")
+        }
+
+        let ready = await waitForFrontmost(pid: targetPID, requireWindow: true, limit: 6.0)
+        if ready.frontmost && ready.hasWindow {
+            return .did("Opened \(query).")
+        }
+        if ready.frontmost {
+            return .did("Activated \(query).")
+        }
+        return .unsure("Launched \"\(query)\", but it didn't come to the front.")
+    }
+
+    private func openURL(_ url: URL) async -> MacOutcome {
+        let browserURL = NSWorkspace.shared.urlForApplication(toOpen: url)
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let targetPID: pid_t?
+        if let browserURL {
+            do {
+                let app = try await NSWorkspace.shared.open([url], withApplicationAt: browserURL, configuration: config)
+                targetPID = app.processIdentifier
+            } catch {
+                return .held("Couldn't open URL: \(error.localizedDescription)")
+            }
+        } else {
+            guard NSWorkspace.shared.open(url) else {
+                return .held("Couldn't open URL in default browser.")
+            }
+            targetPID = nil
+        }
+        if let pid = targetPID {
+            let ready = await waitForFrontmost(pid: pid, requireWindow: true, limit: 6.0)
+            return ready.frontmost ? .did("Opened \(url.absoluteString).") : .unsure("Opened URL, but browser didn't come to the front.")
+        }
+        await briefSettle(ms: 200)
+        return .did("Opened \(url.absoluteString).")
+    }
+
+    private func waitForFrontmost(pid: pid_t, requireWindow: Bool, limit: Double) async -> (frontmost: Bool, hasWindow: Bool) {
+        let start = ProcessInfo.processInfo.systemUptime
+        let deadline = start + limit
+        var frontSince: Double?
+        while ProcessInfo.processInfo.systemUptime < deadline && !Task.isCancelled {
+            let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            if isFront {
+                if frontSince == nil { frontSince = ProcessInfo.processInfo.systemUptime }
+                let hasWin = MacAX.hasWindow(pid: pid)
+                if !requireWindow || hasWin {
+                    return (true, hasWin)
+                }
+                // If frontmost for > 1.2s with no window (e.g. Finder desktop), don't stall all 6s.
+                if let since = frontSince, ProcessInfo.processInfo.systemUptime - since > 1.2 {
+                    return (true, false)
+                }
+            }
+            try? await Task.sleep(nanoseconds: 35_000_000)
+        }
+        let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        return (isFront, isFront && MacAX.hasWindow(pid: pid))
+    }
+
+    private func normalizeAppName(_ name: String) -> String {
+        var s = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasSuffix(".app") { s = String(s.dropLast(4)) }
+        return s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    }
+
+    private func findInstalledApp(named wanted: String) -> URL? {
+        let now = ProcessInfo.processInfo.systemUptime
+        let entries: [(name: String, url: URL)]
+        if let cache = appCache, now - cache.at < 15 {
+            entries = cache.entries
+        } else {
+            let scanned = scanInstalledApps()
+            appCache = (now, scanned)
+            entries = scanned
+        }
+        return entries.first(where: { $0.name == wanted })?.url
+    }
+
+    private func scanInstalledApps() -> [(name: String, url: URL)] {
+        let fm = FileManager.default
+        let dirs = [
+            URL(fileURLWithPath: "/Applications"),
+            URL(fileURLWithPath: "/System/Applications"),
+            URL(fileURLWithPath: "/System/Applications/Utilities"),
+            URL(fileURLWithPath: "/System/Library/CoreServices"),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
+        ]
+        var out = [(String, URL)]()
+        func inspectDir(_ dir: URL, depth: Int) {
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
+                return
+            }
+            for url in items {
+                if url.pathExtension.lowercased() == "app" {
+                    let base = normalizeAppName(url.deletingPathExtension().lastPathComponent)
+                    out.append((base, url))
+                    let localized = normalizeAppName(fm.displayName(atPath: url.path))
+                    if localized != base { out.append((localized, url)) }
+                    if let bundle = Bundle(url: url) {
+                        for key in ["CFBundleDisplayName", "CFBundleName"] {
+                            if let val = bundle.object(forInfoDictionaryKey: key) as? String {
+                                let norm = normalizeAppName(val)
+                                if norm != base && norm != localized { out.append((norm, url)) }
+                            }
+                        }
+                    }
+                } else if depth < 1, (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    inspectDir(url, depth: depth + 1)
+                }
+            }
+        }
+        for d in dirs { inspectDir(d, depth: 0) }
+        return out
+    }
+
+    // MARK: Click & Set
+
+    private func performClick(target: MacStep.Target, kind: MacStep.Click, hasCheck: Bool) async -> MacOutcome {
+        let resolved = await resolveTarget(target)
+        guard case .success(let found) = resolved else {
+            if case .failure(let why) = resolved { return .held(why.why) }
+            return .held("Target not found.")
+        }
+
+        // Plain left click prefers AXPress when a matching control supports it.
+        if kind == .left, let node = found.node, node.item.control {
+            if !MacAX.isEnabled(node.ref) {
+                return .held("\"\(node.item.words)\" is disabled.")
+            }
+            if MacAX.supportsPress(node.ref) {
+                onPoint?(found.global, .press)
+                let err = await MacAX.press(node.ref)
+                if err == .success {
+                    if !hasCheck { await briefSettle(ms: 45) }
+                    return .did("Pressed \(node.item.words).")
+                }
+                if err != .actionUnsupported {
+                    // Do not blindly also post CGEvents: AXPress may have already acted.
+                    return .unsure("AXPress on \"\(node.item.words)\" returned error \(err.rawValue); it may have acted.")
+                }
+            }
+        }
+
+        onPoint?(found.global, .press)
+        guard await MacEvents.click(at: found.global, kind: kind) else {
+            return .held("Cancelled before clicking.")
+        }
+        if !hasCheck { await briefSettle(ms: 55) }
+        return .did("Clicked \(found.label ?? "spot").")
+    }
+
+    private func performSet(target: MacStep.Target, on desired: Bool) async -> MacOutcome {
+        let resolved = await resolveTarget(target)
+        guard case .success(let found) = resolved else {
+            if case .failure(let why) = resolved { return .held(why.why) }
+            return .held("Control not found.")
+        }
+        let label = found.label ?? target.words ?? "control"
+        guard let node = found.node else {
+            return .held("Couldn't read whether \"\(label)\" is on or off.")
+        }
+        let current = MacAX.toggleValue(node.ref) ?? node.item.on
+        guard let current else {
+            return .held("Couldn't read the state of \"\(label)\".")
+        }
+        if current == desired {
+            return .already("\"\(label)\" was already \(desired ? "on" : "off").")
+        }
+        if !MacAX.isEnabled(node.ref) {
+            return .held("\"\(label)\" is disabled.")
+        }
+
+        onPoint?(found.global, .press)
+        if MacAX.supportsPress(node.ref) {
+            let err = await MacAX.press(node.ref)
+            if err != .success && err != .actionUnsupported {
+                // Verify whether it actually flipped before reporting unsure; never click twice.
+                if await waitForToggle(node.ref, equals: desired, limit: 1.0) {
+                    return .did("\"\(label)\" is now \(desired ? "on" : "off").")
+                }
+                return .unsure("AXPress on \"\(label)\" returned error \(err.rawValue) and state didn't confirm.")
+            }
+            if err == .actionUnsupported {
+                guard await MacEvents.click(at: found.global, kind: .left) else { return .held("Cancelled.") }
+            }
+        } else {
+            guard await MacEvents.click(at: found.global, kind: .left) else { return .held("Cancelled.") }
+        }
+
+        if await waitForToggle(node.ref, equals: desired, limit: 2.0) {
+            return .did("\"\(label)\" is now \(desired ? "on" : "off").")
+        }
+        // Re-check by name in case the AXUIElement recreated on toggle (common in SwiftUI/WebKit).
+        if let words = target.words, await waitForCheck(desired ? .on(words) : .off(words), limit: 0.8) {
+            return .did("\"\(label)\" is now \(desired ? "on" : "off").")
+        }
+        return .unsure("Toggled \"\(label)\", but it doesn't read as \(desired ? "on" : "off").")
+    }
+
+    private func waitForToggle(_ ref: AXElementRef, equals desired: Bool, limit: Double) async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + limit
+        while ProcessInfo.processInfo.systemUptime < deadline && !Task.isCancelled {
+            if MacAX.toggleValue(ref) == desired { return true }
+            try? await Task.sleep(nanoseconds: 35_000_000)
+        }
+        return MacAX.toggleValue(ref) == desired
+    }
+
+    // MARK: Type
+
+    private func performType(text: String, into: MacStep.Target?, submit: Bool, replace: Bool, hasCheck: Bool) async -> MacOutcome {
+        let context = frontContext()
+        if let into {
+            let resolved = await resolveTarget(into)
+            guard case .success(let found) = resolved else {
+                if case .failure(let why) = resolved { return .held(why.why) }
+                return .held("Field not found.")
+            }
+            if found.node?.secure == true {
+                return .held("Won't type into a password field.")
+            }
+            onPoint?(found.global, .type)
+            guard await MacEvents.click(at: found.global, kind: .left) else {
+                return .held("Cancelled before focusing field.")
+            }
+            // Verify focus moved to a non-password field.
+            let focus = await waitForFocus(pid: context.pid, displayBounds: context.display.bounds, near: found.fraction, limit: 0.4)
+            if focus.secure {
+                return .held("Won't type into a password field.")
+            }
+            if !focus.matched && focus.role != nil && !focus.editable {
+                return .held("Clicked \"\(found.label ?? "field")\", but focus is on \(focus.label ?? focus.role ?? "another control") instead of a text field.")
+            }
+        } else {
+            let focus = await MacAX.focusedInfo(pid: context.pid, displayBounds: context.display.bounds)
+            if focus.secure {
+                return .held("Won't type into a password field.")
+            }
+            let pt: CGPoint
+            if let box = focus.box {
+                pt = MacScreen.toGlobal(CGPoint(x: box.midX, y: box.midY), on: context.display.bounds)
+            } else {
+                pt = CGPoint(x: context.display.bounds.midX, y: context.display.bounds.midY)
+            }
+            onPoint?(pt, .type)
+        }
+
+        if replace {
+            let layout = MacKeys.LayoutMap.current()
+            if case .success(let selectAll) = MacKeys.parse("cmd+a", layout: layout) {
+                guard await MacEvents.pressChord(selectAll) else { return .held("Cancelled while selecting text.") }
+                try? await Task.sleep(nanoseconds: 25_000_000)
+            }
+            if text.isEmpty {
+                guard await MacEvents.pressChord(MacKeys.Chord(keyCode: CGKeyCode(kVK_Delete), flags: [])) else {
+                    return .unsure("Selected text, then cancelled before clearing.")
+                }
+            }
+        }
+
+        if !text.isEmpty {
+            guard await MacEvents.typeUnicode(text) else {
+                return .unsure("Typing was interrupted; part of the text may have been entered.")
+            }
+        }
+
+        if submit {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            guard await MacEvents.pressReturn() else {
+                return .unsure("Typed text, then cancelled before pressing Return.")
+            }
+        }
+
+        if !hasCheck { await briefSettle(ms: 60) }
+
+        // Read back the focused field's value where possible (never for secure fields).
+        let after = await MacAX.focusedInfo(pid: context.pid, displayBounds: context.display.bounds)
+        if !after.secure, let val = after.value, !val.isEmpty {
+            let snippet = val.count > 200 ? String(val.prefix(200)) + "…" : val
+            return .did("Typed. Field reads: \(snippet)")
+        }
+        return .did(text.isEmpty && submit ? "Pressed Return." : "Typed.")
+    }
+
+    private func waitForFocus(pid: pid_t, displayBounds: CGRect, near spot: CGPoint, limit: Double) async -> (editable: Bool, secure: Bool, matched: Bool, role: String?, label: String?) {
+        let deadline = ProcessInfo.processInfo.systemUptime + limit
+        var last = await MacAX.focusedInfo(pid: pid, displayBounds: displayBounds)
+        while ProcessInfo.processInfo.systemUptime < deadline && !Task.isCancelled {
+            if last.secure { return (false, true, false, last.role, last.label) }
+            let matchedBox = last.box.map { $0.insetBy(dx: -0.04, dy: -0.04).contains(spot) } ?? false
+            if last.editable || matchedBox {
+                return (last.editable, false, matchedBox, last.role, last.label)
+            }
+            try? await Task.sleep(nanoseconds: 35_000_000)
+            last = await MacAX.focusedInfo(pid: pid, displayBounds: displayBounds)
+        }
+        let matchedBox = last.box.map { $0.insetBy(dx: -0.04, dy: -0.04).contains(spot) } ?? false
+        return (last.editable, last.secure, matchedBox, last.role, last.label)
+    }
+
+    // MARK: Target finding
+
+    private struct TargetError: Error {
+        let why: String
+        init(_ why: String) { self.why = why }
+    }
+
+    private func resolveTarget(_ target: MacStep.Target) async -> Result<ResolvedTarget, TargetError> {
+        let context = frontContext()
+
+        // Position-only target: valid only while that patch still looks like the last look().
+        if target.words == nil, let spot = target.spot {
+            guard let last = lastLook else {
+                return .failure(.init("Look at the screen before using a position without words."))
+            }
+            guard let fresh = try? await MacScreen.capture(display: last.display),
+                  let change = ScreenPatch.change(last.image, fresh, x: spot.x, y: spot.y),
+                  change <= 34 else {
+                return .failure(.init("The screen changed there since the last look. Look again."))
+            }
+            let global = MacScreen.toGlobal(spot, on: last.display.bounds)
+            let node = last.axNodes.first { $0.item.control && $0.item.box.contains(spot) }
+            return .success(ResolvedTarget(display: last.display, fraction: spot, global: global, label: node?.item.words, node: node))
+        }
+
+        guard let words = target.words else {
+            return .failure(.init("No target words or position given."))
+        }
+
+        // Tier 1: fresh AX walk alone (~10-40ms). If a unique control matches, no OCR needed.
+        let ax = await MacAX.snapshot(
+            pid: context.pid,
+            bundleID: context.bundleID,
+            bundleURL: context.bundleURL,
+            displayBounds: context.display.bounds
+        )
+        let axItems = ax.nodes.map(\.item)
+        let axFound = MacFinder.find(words, in: axItems, near: target.spot)
+        if case .one(let item) = axFound, item.control {
+            let node = matchingNode(for: item, in: ax.nodes)
+            let global = MacScreen.toGlobal(item.middle, on: context.display.bounds)
+            return .success(ResolvedTarget(display: context.display, fraction: item.middle, global: global, label: item.words, node: node))
+        }
+
+        // Tier 2: fresh capture + fast OCR merged with AX; accurate OCR fallback if still missing.
+        guard let image = try? await MacScreen.capture(display: context.display) else {
+            switch axFound {
+            case .one(let item):
+                let node = matchingNode(for: item, in: ax.nodes)
+                return .success(ResolvedTarget(display: context.display, fraction: item.middle, global: MacScreen.toGlobal(item.middle, on: context.display.bounds), label: item.words, node: node))
+            case .several(let matches):
+                return .failure(.init(MacFinder.describeMultiple(words, matches: matches)))
+            case .none:
+                return .failure(.init("\"\(words)\" wasn't found on the screen."))
+            }
+        }
+
+        let fastOCR = await Task.detached(priority: .userInitiated) { ScreenText.read(image, fast: true) }.value
+        var merged = MacFinder.merge(controls: axItems, ocr: fastOCR)
+        var found = MacFinder.find(words, in: merged, near: target.spot)
+        if case .none = found {
+            let accOCR = await Task.detached(priority: .userInitiated) { ScreenText.read(image, fast: false) }.value
+            merged = MacFinder.merge(controls: axItems, ocr: accOCR)
+            found = MacFinder.find(words, in: merged, near: target.spot)
+        }
+
+        switch found {
+        case .one(let item):
+            let node = matchingNode(for: item, in: ax.nodes)
+            let global = MacScreen.toGlobal(item.middle, on: context.display.bounds)
+            return .success(ResolvedTarget(display: context.display, fraction: item.middle, global: global, label: item.words, node: node))
+        case .several(let matches):
+            return .failure(.init(MacFinder.describeMultiple(words, matches: matches)))
+        case .none:
+            return .failure(.init("\"\(words)\" wasn't found on the screen."))
+        }
+    }
+
+    private func matchingNode(for item: ScreenItem, in nodes: [AXNode]) -> AXNode? {
+        if let exact = nodes.first(where: { $0.item == item }) { return exact }
+        return nodes.first { $0.item.control && $0.item.box.insetBy(dx: -0.005, dy: -0.005).contains(item.middle) }
+    }
+
+    // MARK: Expect checking & settling
+
+    private func waitForCheck(_ check: MacStep.Check, limit: Double) async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + limit
+        var accurateChecked = false
+        while !Task.isCancelled {
+            let context = frontContext()
+            let ax = await MacAX.snapshot(
+                pid: context.pid,
+                bundleID: context.bundleID,
+                bundleURL: context.bundleURL,
+                displayBounds: context.display.bounds,
+                budget: 0.18
+            )
+            let axItems = ax.nodes.map(\.item)
+
+            switch check {
+            case .on(let words):
+                if checkToggle(words, desired: true, in: axItems) { return true }
+            case .off(let words):
+                if checkToggle(words, desired: false, in: axItems) { return true }
+            case .shows(let words):
+                if MacFinder.shows(words, in: axItems) { return true }
+                if let img = try? await MacScreen.capture(display: context.display) {
+                    let fast = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: true) }.value
+                    if MacFinder.shows(words, in: fast) { return true }
+                    // Use accurate OCR once near deadline or for non-Latin scripts.
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    if !accurateChecked && (remaining < 0.8 || !words.allSatisfy(\.isASCII)) {
+                        accurateChecked = true
+                        let acc = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: false) }.value
+                        if MacFinder.shows(words, in: acc) { return true }
+                    }
+                }
+            case .gone(let words):
+                if !MacFinder.shows(words, in: axItems),
+                   let img = try? await MacScreen.capture(display: context.display) {
+                    let fast = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: true) }.value
+                    if !fast.isEmpty && !MacFinder.shows(words, in: fast) {
+                        let acc = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: false) }.value
+                        if !acc.isEmpty && !MacFinder.shows(words, in: acc) {
+                            // Confirm after a short beat so transient animation frames don't false-positive.
+                            try? await Task.sleep(nanoseconds: 80_000_000)
+                            if let img2 = try? await MacScreen.capture(display: context.display) {
+                                let again = await Task.detached(priority: .userInitiated) { ScreenText.read(img2, fast: true) }.value
+                                if !again.isEmpty && !MacFinder.shows(words, in: again) { return true }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ProcessInfo.processInfo.systemUptime >= deadline { return false }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return false
+    }
+
+    private func checkToggle(_ words: String, desired: Bool, in items: [ScreenItem]) -> Bool {
+        let wanted = MacFinder.plain(words)
+        for item in items {
+            let label = MacFinder.plain(item.words)
+            guard label == wanted || MacFinder.alike(label) == MacFinder.alike(wanted) else { continue }
+            if desired && item.picked { return true }
+            if item.on == desired { return true }
+        }
+        return false
+    }
+
+    private func describeCheck(_ check: MacStep.Check) -> String {
+        switch check {
+        case .shows(let w): "\"\(w)\" on screen"
+        case .gone(let w): "\"\(w)\" gone"
+        case .on(let w): "\"\(w)\" on"
+        case .off(let w): "\"\(w)\" off"
+        }
+    }
+
+    private func briefSettle(ms: UInt64) async {
+        guard !Task.isCancelled else { return }
+        try? await Task.sleep(nanoseconds: ms * 1_000_000)
+    }
+
+    // MARK: Context
+
+    private struct FrontContext {
+        var pid: pid_t
+        var appName: String
+        var bundleID: String?
+        var bundleURL: URL?
+        var display: MacScreen.DisplayInfo
+    }
+
+    private func frontContext() -> FrontContext {
+        let front = NSWorkspace.shared.frontmostApplication
+        let pid = front?.processIdentifier ?? ProcessInfo.processInfo.processIdentifier
+        let name = front?.localizedName ?? "Unknown"
+        let displays = MacScreen.activeDisplays()
+        let winRect = MacScreen.frontWindowBounds(for: pid)
+        let mousePt = CGEvent(source: nil)?.location
+        let display = MacScreen.chooseDisplay(for: winRect, fallbackPoint: mousePt, displays: displays)
+            ?? MacScreen.DisplayInfo(id: CGMainDisplayID(), bounds: CGDisplayBounds(CGMainDisplayID()), scale: 1)
+        return FrontContext(pid: pid, appName: name, bundleID: front?.bundleIdentifier, bundleURL: front?.bundleURL, display: display)
+    }
+}
+
+private extension CGRect {
+    var nonEmpty: CGRect? {
+        guard !isNull, width > 1, height > 1 else { return nil }
+        return self
+    }
+}
