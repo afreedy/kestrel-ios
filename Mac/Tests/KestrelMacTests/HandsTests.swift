@@ -87,6 +87,24 @@ import Testing
         #expect(MacFinder.menuMatches("  format ", "Format"))
         #expect(!MacFinder.menuMatches("Save", "Save As…"))
     }
+
+    @Test func matchesThousandsFormattedNumbersAndNamedOperatorControls() {
+        let display = ScreenItem(words: "1,363", box: CGRect(x: 0.5, y: 0.3, width: 0.1, height: 0.04))
+        #expect(MacFinder.shows("1363", in: [display]))
+        #expect(MacFinder.shows("1,363", in: [display]))
+        // Commas followed by spaces or between words still separate tokens.
+        #expect(MacFinder.plain("1, 2, 3") == "1 2 3")
+        #expect(MacFinder.plain("foo,bar") == "foo bar")
+
+        let multiply = ScreenItem(words: "Multiply", box: CGRect(x: 0.6, y: 0.4, width: 0.04, height: 0.04), control: true)
+        let equals = ScreenItem(words: "Equals", box: CGRect(x: 0.6, y: 0.5, width: 0.04, height: 0.04), control: true)
+        let staticMultiply = ScreenItem(words: "Multiply", box: CGRect(x: 0.2, y: 0.2, width: 0.08, height: 0.03), control: false)
+        #expect(MacFinder.find("×", in: [multiply, equals]) == .one(multiply))
+        #expect(MacFinder.find("*", in: [multiply, equals]) == .one(multiply))
+        #expect(MacFinder.find("=", in: [multiply, equals]) == .one(equals))
+        // Non-control text "Multiply" should not be matched by symbol fallback.
+        #expect(MacFinder.find("×", in: [staticMultiply]) == .none)
+    }
 }
 
 @Suite struct HandsKeysTests {
