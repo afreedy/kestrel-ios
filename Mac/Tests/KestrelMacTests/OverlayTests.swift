@@ -203,5 +203,167 @@ import Testing
         // Physical click during .acting pauses immediately, but not during .listening.
         #expect(detector.handle(.mouseClick(userData: 0), at: 3.0, phase: .listening) == .none)
         #expect(detector.handle(.mouseClick(userData: 0), at: 3.1, phase: .acting) == .pauseTakeOver)
+
+        // Physical click on the overlay's own buttons during .acting does not trigger take-over.
+        #expect(detector.handle(.mouseClick(userData: 0, onOverlay: true), at: 3.2, phase: .acting) == .none)
+    }
+}
+
+@Suite struct OverlayFixesAndAskTests {
+    @Test func parsesLaunchOptionsForAskAndShowInCaptures() {
+        let opts = LaunchOptions.parse(["Kestrel", "--show-in-captures", "--ask", "Open Notes"])
+        #expect(opts.showInCaptures == true)
+        #expect(opts.askText == "Open Notes")
+        #expect(opts.demo == false)
+
+        let eq = LaunchOptions.parse(["Kestrel", "--demo", "--ask=Check weather", "--demo-phase=long-reply"])
+        #expect(eq.demo == true)
+        #expect(eq.askText == "Check weather")
+        #expect(eq.demoPhase == "long-reply")
+    }
+
+    @Test @MainActor func showInCapturesOverrideDoesNotPersistToDefaults() {
+        let suite = "kestrel.test.captures.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let state = CallState()
+        let withOverride = OverlayController(
+            state: state,
+            defaults: defaults,
+            showInCapturesOverride: true,
+            onToggleMute: {},
+            onTogglePause: {},
+            onEnd: {},
+            onSendDraft: { _ in }
+        )
+        #expect(withOverride.panel.sharingType == .readOnly)
+        #expect(defaults.object(forKey: "showInCaptures") == nil)
+
+        let withoutOverride = OverlayController(
+            state: state,
+            defaults: defaults,
+            showInCapturesOverride: false,
+            onToggleMute: {},
+            onTogglePause: {},
+            onEnd: {},
+            onSendDraft: { _ in }
+        )
+        #expect(withoutOverride.panel.sharingType == .none)
+    }
+
+    @Test @MainActor func silentVoiceDisablesSpeechWithoutChangingSpeakDefault() {
+        let suite = "kestrel.test.silent.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "speak")
+
+        let voice = SilentVoice()
+        #expect(voice.enabled == false)
+        voice.enabled = true
+        #expect(voice.enabled == false)
+        voice.say("Hello")
+        #expect(voice.isSpeaking == false)
+        #expect(defaults.bool(forKey: "speak") == true)
+    }
+
+    @Test @MainActor func askSessionLogsChangesAndQuitsWhenRequestEnds() {
+        var lines = [String]()
+        var exitCode: Int32?
+        let session = AskSession(
+            prompt: "What is on screen?",
+            output: { lines.append($0) },
+            onFinish: { exitCode = $0 }
+        )
+
+        session.observe(phase: .starting, step: "", reply: "")
+        session.observe(phase: .listening, step: "", reply: "")
+        #expect(exitCode == nil)
+
+        session.markSent()
+        session.observe(phase: .thinking, step: "Looking at the screen", reply: "")
+        session.observe(phase: .acting, step: "Click Notes", reply: "")
+        session.observe(phase: .acting, step: "Click Notes", reply: "") // deduplicated
+        session.observe(phase: .listening, step: "", reply: "Notes is open.")
+
+        #expect(exitCode == 0)
+        #expect(lines == [
+            "phase: starting",
+            "phase: listening",
+            "step: Looking at the screen",
+            "phase: thinking",
+            "step: Click Notes",
+            "phase: acting",
+            "reply: Notes is open.",
+            "phase: listening",
+        ])
+    }
+
+    @Test @MainActor func askSessionExitsNonZeroOnFailure() {
+        var lines = [String]()
+        var exitCode: Int32?
+        let session = AskSession(
+            prompt: "Open Notes",
+            output: { lines.append($0) },
+            onFinish: { exitCode = $0 }
+        )
+
+        session.observe(phase: .starting, step: "", reply: "")
+        session.observe(phase: .failed("Microphone access is off."), step: "", reply: "Microphone access is off.")
+
+        #expect(exitCode == 1)
+        #expect(lines.contains("phase: failed: Microphone access is off."))
+    }
+
+    @Test @MainActor func hotKeyManagerKeepsOldShortcutWhenOSRefusesNewOne() {
+        let suite = "kestrel.test.hotkey.refuse.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var releasedCount = 0
+        var activeKeys = Set<UInt32>()
+        let refusedKey = UInt32(kVK_ANSI_L)
+
+        let manager = HotKeyManager(defaults: defaults, installCarbonHandler: false) { keyCode, _, _ in
+            if keyCode == refusedKey { return nil }
+            activeKeys.insert(keyCode)
+            return HotKeyToken {
+                releasedCount += 1
+                activeKeys.remove(keyCode)
+            }
+        }
+
+        #expect(manager.registerCurrent() == true)
+        #expect(manager.current == .default)
+        #expect(activeKeys.contains(UInt32(kVK_ANSI_K)))
+
+        // Simulate OS refusing Ctrl+Opt+L.
+        let refused = HotKeySpec(keyCode: refusedKey, carbonModifiers: UInt32(controlKey | optionKey))
+        let result = manager.update(to: refused)
+        if case .refused(let reason) = result {
+            #expect(reason.contains("⌃⌥K"))
+        } else {
+            Issue.record("Expected OS refusal for refusedKey")
+        }
+        #expect(manager.current == .default)
+        #expect(activeKeys.contains(UInt32(kVK_ANSI_K)))
+        #expect(releasedCount == 0)
+
+        // Simulate recording mode cancelled / refused restores the old shortcut.
+        manager.beginRecording()
+        #expect(manager.isRegistered == false)
+        _ = manager.update(to: refused)
+        #expect(manager.isRegistered == true)
+        #expect(manager.current == .default)
+        #expect(HotKeySpec.load(from: defaults) == .default)
+    }
+
+    @Test @MainActor func fakeCallPreservesMutedStateOnStart() async {
+        let state = CallState()
+        state.muted = true
+        let call = FakeCall(state: state, pinnedPhase: "listening")
+        await call.start()
+        #expect(state.muted == true)
+        call.hangUp()
     }
 }

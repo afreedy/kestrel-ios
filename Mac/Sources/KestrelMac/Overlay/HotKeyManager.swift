@@ -235,9 +235,27 @@ struct HotKeySpec: Codable, Equatable, Sendable {
     }
 }
 
+/// Opaque registration handle returned by `HotKeyManager`'s registrar.
+final class HotKeyToken: @unchecked Sendable {
+    private let releaseAction: () -> Void
+    private var released = false
+
+    init(_ releaseAction: @escaping () -> Void) {
+        self.releaseAction = releaseAction
+    }
+
+    func release() {
+        guard !released else { return }
+        released = true
+        releaseAction()
+    }
+}
+
 /// Registers a global Carbon hot key (no Accessibility permission required).
 @MainActor
 final class HotKeyManager {
+    typealias Registrar = (UInt32, UInt32, EventHotKeyID) -> HotKeyToken?
+
     enum UpdateResult: Equatable {
         case applied(HotKeySpec)
         case refused(String)
@@ -246,21 +264,54 @@ final class HotKeyManager {
     private let signature: OSType = 0x4B53_544C // "KSTL"
     private var nextID: UInt32 = 1
     private var activeID: UInt32 = 0
-    private var hotKeyRef: EventHotKeyRef?
+    private var activeToken: HotKeyToken?
     private var handlerRef: EventHandlerRef?
     private let defaults: UserDefaults
+    private let registrar: Registrar
     private(set) var current: HotKeySpec
+    private(set) var isRecording = false
+    var isRegistered: Bool { activeToken != nil }
     var onTrigger: (() -> Void)?
 
-    init(defaults: UserDefaults = .standard) {
+    static let carbonRegistrar: Registrar = { keyCode, modifiers, eventID in
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(keyCode, modifiers, eventID, GetApplicationEventTarget(), 0, &ref)
+        guard status == noErr, let ref else { return nil }
+        return HotKeyToken { UnregisterEventHotKey(ref) }
+    }
+
+    init(
+        defaults: UserDefaults = .standard,
+        installCarbonHandler: Bool = true,
+        registrar: Registrar? = nil
+    ) {
         self.defaults = defaults
+        self.registrar = registrar ?? Self.carbonRegistrar
         self.current = HotKeySpec.load(from: defaults)
-        installHandler()
+        if installCarbonHandler {
+            installHandler()
+        }
     }
 
     deinit {
-        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
+        activeToken?.release()
         if let handlerRef { RemoveEventHandler(handlerRef) }
+    }
+
+    /// Temporarily releases the active shortcut while the Settings recorder listens for keystrokes.
+    func beginRecording() {
+        guard !isRecording else { return }
+        isRecording = true
+        unregister()
+    }
+
+    /// Restores the active shortcut when recording is cancelled or finishes.
+    func endRecording() {
+        guard isRecording else { return }
+        isRecording = false
+        if activeToken == nil {
+            _ = register(current)
+        }
     }
 
     /// Registers the saved shortcut (or falls back to default if the saved one is refused).
@@ -277,25 +328,24 @@ final class HotKeyManager {
 
     /// Validates and registers `spec`. Keeps the previous shortcut active if macOS refuses it.
     func update(to spec: HotKeySpec) -> UpdateResult {
+        isRecording = false
         if let reason = spec.validationError {
+            if activeToken == nil { _ = register(current) }
             return .refused("\(reason) Keeping \(current.displayString).")
         }
-        if spec == current, hotKeyRef != nil {
+        if spec == current, activeToken != nil {
             return .applied(spec)
         }
         // Register the new key under a fresh ID before releasing the old one, so refusal never drops the active shortcut.
         let newID = nextID
         nextID &+= 1
-        var newRef: EventHotKeyRef?
         let eventID = EventHotKeyID(signature: signature, id: newID)
-        let status = RegisterEventHotKey(spec.keyCode, spec.carbonModifiers, eventID, GetApplicationEventTarget(), 0, &newRef)
-        guard status == noErr, let newRef else {
+        guard let newToken = registrar(spec.keyCode, spec.carbonModifiers, eventID) else {
+            if activeToken == nil { _ = register(current) }
             return .refused("macOS refused \(spec.displayString). Keeping \(current.displayString).")
         }
-        if let oldRef = hotKeyRef {
-            UnregisterEventHotKey(oldRef)
-        }
-        hotKeyRef = newRef
+        activeToken?.release()
+        activeToken = newToken
         activeID = newID
         current = spec
         spec.save(to: defaults)
@@ -303,21 +353,17 @@ final class HotKeyManager {
     }
 
     func unregister() {
-        if let old = hotKeyRef {
-            UnregisterEventHotKey(old)
-            hotKeyRef = nil
-        }
+        activeToken?.release()
+        activeToken = nil
     }
 
     private func register(_ spec: HotKeySpec) -> Bool {
         let newID = nextID
         nextID &+= 1
-        var ref: EventHotKeyRef?
         let eventID = EventHotKeyID(signature: signature, id: newID)
-        let status = RegisterEventHotKey(spec.keyCode, spec.carbonModifiers, eventID, GetApplicationEventTarget(), 0, &ref)
-        guard status == noErr, let ref else { return false }
-        if let old = hotKeyRef { UnregisterEventHotKey(old) }
-        hotKeyRef = ref
+        guard let token = registrar(spec.keyCode, spec.carbonModifiers, eventID) else { return false }
+        activeToken?.release()
+        activeToken = token
         activeID = newID
         return true
     }
@@ -342,7 +388,7 @@ final class HotKeyManager {
                 )
                 guard status == noErr else { return status }
                 Task { @MainActor [weak manager] in
-                    guard let manager, hotKeyID.signature == manager.signature, hotKeyID.id == manager.activeID else { return }
+                    guard let manager, !manager.isRecording, hotKeyID.signature == manager.signature, hotKeyID.id == manager.activeID else { return }
                     manager.onTrigger?()
                 }
                 return noErr

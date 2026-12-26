@@ -23,8 +23,9 @@ final class OverlayHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = superview != nil ? convert(point, from: superview) : point
         let path = NSBezierPath(roundedRect: bounds, xRadius: cornerRadius, yRadius: cornerRadius)
-        guard path.contains(point) else { return nil }
+        guard path.contains(local) else { return nil }
         return super.hitTest(point)
     }
 
@@ -69,6 +70,7 @@ final class OverlayController {
     private(set) var panel: OverlayPanel
     private let hostingView: OverlayHostingView<OverlayView>
     private let defaults: UserDefaults
+    private let showInCapturesOverride: Bool
     private var currentSize = CGSize(width: OverlayPresentation.compactWidth, height: OverlayPresentation.topBarHeight)
     private var restingTopCenter: CGPoint?
     private var hideWorkItem: DispatchWorkItem?
@@ -78,12 +80,14 @@ final class OverlayController {
     init(
         state: CallState,
         defaults: UserDefaults = .standard,
+        showInCapturesOverride: Bool = false,
         onToggleMute: @escaping () -> Void,
         onTogglePause: @escaping () -> Void,
         onEnd: @escaping () -> Void,
         onSendDraft: @escaping (String) -> Void
     ) {
         self.defaults = defaults
+        self.showInCapturesOverride = showInCapturesOverride
         let panel = OverlayPanel(
             contentRect: NSRect(origin: .zero, size: CGSize(width: OverlayPresentation.compactWidth, height: OverlayPresentation.topBarHeight)),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -98,7 +102,7 @@ final class OverlayController {
         panel.hasShadow = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.sharingType = defaults.bool(forKey: "showInCaptures") ? .readOnly : .none
+        panel.sharingType = (showInCapturesOverride || defaults.bool(forKey: "showInCaptures")) ? .readOnly : .none
 
         self.panel = panel
         let presentationRef = self.presentation
@@ -158,7 +162,21 @@ final class OverlayController {
     }
 
     func syncSharingType() {
-        panel.sharingType = defaults.bool(forKey: "showInCaptures") ? .readOnly : .none
+        panel.sharingType = (showInCapturesOverride || defaults.bool(forKey: "showInCaptures")) ? .readOnly : .none
+    }
+
+    /// Whether a CGEvent top-left point lands inside the visible capsule (so clicking overlay buttons never triggers mouse take-over).
+    func containsCGPoint(_ cgPoint: CGPoint) -> Bool {
+        guard panel.isVisible else { return false }
+        let appKit = DisplayCoordinates.appKitPoint(fromCGTopLeft: cgPoint, primaryHeight: DisplayCoordinates.primaryScreenHeight)
+        guard panel.frame.contains(appKit) else { return false }
+        let local = NSPoint(x: appKit.x - panel.frame.minX, y: appKit.y - panel.frame.minY)
+        let path = NSBezierPath(
+            roundedRect: NSRect(origin: .zero, size: panel.frame.size),
+            xRadius: hostingView.cornerRadius,
+            yRadius: hostingView.cornerRadius
+        )
+        return path.contains(local)
     }
 
     func show() {

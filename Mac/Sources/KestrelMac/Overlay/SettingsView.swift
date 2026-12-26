@@ -57,6 +57,9 @@ struct SettingsView: View {
                         Spacer()
                         HotKeyRecorderButton(
                             spec: shortcut,
+                            onRecordingChange: { isRecording in
+                                if isRecording { hotKeyManager.beginRecording() } else { hotKeyManager.endRecording() }
+                            },
                             onCapture: { candidate in
                                 switch hotKeyManager.update(to: candidate) {
                                 case .applied(let saved):
@@ -274,6 +277,7 @@ struct SettingsView: View {
 /// Interactive shortcut recorder that listens for a single key combination and cancels on Esc.
 private struct HotKeyRecorderButton: View {
     let spec: HotKeySpec
+    let onRecordingChange: (Bool) -> Void
     let onCapture: (HotKeySpec) -> Void
 
     @State private var recording = false
@@ -301,6 +305,7 @@ private struct HotKeyRecorderButton: View {
 
     private func startRecording() {
         recording = true
+        onRecordingChange(true)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.keyCode == UInt16(kVK_Escape) && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
                 stopRecording()
@@ -310,17 +315,21 @@ private struct HotKeyRecorderButton: View {
                 keyCode: event.keyCode,
                 modifiers: event.modifierFlags.intersection([.command, .option, .control, .shift])
             )
-            stopRecording()
+            stopRecording(restoreShortcut: false)
             onCapture(captured)
             return nil
         }
     }
 
-    private func stopRecording() {
+    private func stopRecording(restoreShortcut: Bool = true) {
+        let wasRecording = recording
         recording = false
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
+        }
+        if wasRecording && restoreShortcut {
+            onRecordingChange(false)
         }
     }
 }
@@ -331,6 +340,7 @@ final class SettingsWindowController {
 
     func show(
         hotKeyManager: HotKeyManager,
+        defaults: UserDefaults = .standard,
         fetchModels: @escaping @Sendable () async -> [ModelChoice],
         onShortcutChanged: @escaping (HotKeySpec) -> Void,
         onOpenPermissions: @escaping () -> Void
@@ -346,6 +356,7 @@ final class SettingsWindowController {
             onShortcutChanged: onShortcutChanged,
             onOpenPermissions: onOpenPermissions
         )
+        .defaultAppStorage(defaults)
         let host = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: host)
         win.title = "Kestrel Settings"
