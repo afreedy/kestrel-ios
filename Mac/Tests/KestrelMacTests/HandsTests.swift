@@ -237,4 +237,71 @@ import Testing
             #expect(String(utf16CodeUnits: chunk, count: chunk.count).utf16.count == chunk.count)
         }
     }
+
+    @Test func detectsSecureFieldsByRoleSubroleOrDescription() {
+        #expect(MacAX.isSecureRole(role: "AXSecureTextField", subrole: nil, roleDescription: nil))
+        #expect(MacAX.isSecureRole(role: "AXTextField", subrole: "AXSecureTextField", roleDescription: nil))
+        #expect(MacAX.isSecureRole(role: "AXTextField", subrole: nil, roleDescription: "secure text field"))
+        #expect(MacAX.isSecureRole(role: "AXTextField", subrole: nil, roleDescription: "Password Field"))
+        #expect(!MacAX.isSecureRole(role: "AXTextField", subrole: "AXSearchField", roleDescription: "search text field"))
+        #expect(!MacAX.isSecureRole(role: "AXButton", subrole: nil, roleDescription: "password button"))
+    }
+}
+
+@Suite(.serialized) struct HandsEventsSafetyTests {
+    @Test func everyPostedEventCarriesKestrelEventMark() async {
+        let lock = NSLock()
+        var captured: [(type: CGEventType, userData: Int64)] = []
+        await MacEvents.withEventSink({ ev in
+            lock.withLock {
+                captured.append((ev.type, ev.getIntegerValueField(.eventSourceUserData)))
+            }
+        }) {
+            MacEvents.move(to: CGPoint(x: 100, y: 100))
+            _ = await MacEvents.click(at: CGPoint(x: 120, y: 120), kind: .left)
+            _ = await MacEvents.click(at: CGPoint(x: 130, y: 130), kind: .right)
+            _ = await MacEvents.click(at: CGPoint(x: 140, y: 140), kind: .double)
+            _ = await MacEvents.pressChord(MacKeys.Chord(keyCode: 0, flags: .maskCommand))
+            _ = await MacEvents.typeUnicode("Hi 🚀\n你")
+            _ = await MacEvents.scroll(way: .down, far: .little, at: CGPoint(x: 200, y: 200))
+            _ = await MacEvents.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 220, y: 100))
+        }
+        let events = lock.withLock { captured }
+        #expect(events.count >= 30)
+        #expect(events.allSatisfy { $0.userData == kestrelEventMark })
+        #expect(events.contains { $0.type == .leftMouseDown })
+        #expect(events.contains { $0.type == .leftMouseUp })
+        #expect(events.contains { $0.type == .rightMouseDown })
+        #expect(events.contains { $0.type == .rightMouseUp })
+        #expect(events.contains { $0.type == .leftMouseDragged })
+        #expect(events.contains { $0.type == .keyDown })
+        #expect(events.contains { $0.type == .keyUp })
+        #expect(events.contains { $0.type == .scrollWheel })
+    }
+
+    @Test func cancellingMidDragAlwaysReleasesMouseButton() async {
+        let lock = NSLock()
+        var types: [CGEventType] = []
+        var marks: [Int64] = []
+        let finished = await MacEvents.withEventSink({ ev in
+            lock.withLock {
+                types.append(ev.type)
+                marks.append(ev.getIntegerValueField(.eventSourceUserData))
+            }
+        }) {
+            let dragTask = Task {
+                await MacEvents.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 100))
+            }
+            // Wait until leftMouseDown has been posted, then cancel mid-drag.
+            try? await Task.sleep(nanoseconds: 130_000_000)
+            dragTask.cancel()
+            return await dragTask.value
+        }
+        let recorded = lock.withLock { types }
+        let recordedMarks = lock.withLock { marks }
+        #expect(finished == false)
+        #expect(recorded.contains(.leftMouseDown))
+        #expect(recorded.last == .leftMouseUp)
+        #expect(recordedMarks.allSatisfy { $0 == kestrelEventMark })
+    }
 }

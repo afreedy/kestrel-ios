@@ -575,13 +575,21 @@ enum MacAX {
         return found
     }
 
-    private static func isSecureField(el: AXUIElement, role: String, subrole: String?) -> Bool {
+    static func isSecureRole(role: String, subrole: String?, roleDescription: String?) -> Bool {
         if subrole == "AXSecureTextField" || role == "AXSecureTextField" { return true }
         if role == "AXTextField" || role == "AXTextArea" {
-            if let desc = copyString(el, kAXRoleDescriptionAttribute)?.lowercased(),
+            if let desc = roleDescription?.lowercased(),
                desc.contains("secure") || desc.contains("password") {
                 return true
             }
+        }
+        return false
+    }
+
+    private static func isSecureField(el: AXUIElement, role: String, subrole: String?) -> Bool {
+        if subrole == "AXSecureTextField" || role == "AXSecureTextField" { return true }
+        if role == "AXTextField" || role == "AXTextArea" {
+            return isSecureRole(role: role, subrole: subrole, roleDescription: copyString(el, kAXRoleDescriptionAttribute))
         }
         return false
     }
