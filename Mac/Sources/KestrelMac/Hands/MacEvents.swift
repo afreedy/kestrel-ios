@@ -142,6 +142,39 @@ enum MacEvents {
         await pressChord(MacKeys.Chord(keyCode: CGKeyCode(kVK_Return), flags: []))
     }
 
+    /// The keys for short plain text, or nil when some of it has no key on this layout.
+    static func keys(for text: String, layout: MacKeys.LayoutMap) -> [(char: Character, chord: MacKeys.Chord)]? {
+        guard !text.isEmpty, text.count <= 60, text.allSatisfy({ $0.isASCII && !$0.isNewline }) else { return nil }
+        var keys = [(char: Character, chord: MacKeys.Chord)]()
+        for char in text {
+            guard let entry = layout.chars[char] else { return nil }
+            keys.append((char, MacKeys.Chord(keyCode: entry.keyCode, flags: entry.flags)))
+        }
+        return keys
+    }
+
+    /// Presses each character's own key. Calculator and other apps without a text field
+    /// go by the key and ignore text sent without one.
+    static func pressKeys(_ keys: [(char: Character, chord: MacKeys.Chord)]) async -> Bool {
+        guard let src = makeSource() else { return false }
+        for (char, chord) in keys {
+            guard !Task.isCancelled,
+                  let down = CGEvent(keyboardEventSource: src, virtualKey: chord.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: src, virtualKey: chord.keyCode, keyDown: false) else { return false }
+            let units = Array(String(char).utf16)
+            for event in [down, up] {
+                event.flags = chord.flags
+                // Keeps accents out of it on layouts where this key waits for a second one.
+                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            }
+            markAndPost(down)
+            let ok = await sleepMs(10)
+            markAndPost(up)
+            guard ok, await sleepMs(12) else { return false }
+        }
+        return true
+    }
+
     /// Types arbitrary Unicode (any language and emoji) in small UTF-16 chunks, sending Return for newlines.
     static func typeUnicode(_ text: String) async -> Bool {
         guard !Task.isCancelled, let src = makeSource() else { return false }

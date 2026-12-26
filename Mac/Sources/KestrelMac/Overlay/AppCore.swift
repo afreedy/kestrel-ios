@@ -72,6 +72,7 @@ final class SilentVoice: MacVoiceSpeaking {
 /// Tracks `--ask "text"` progress, emitting phase/step/reply changes and finishing when the request ends.
 @MainActor
 final class AskSession {
+    private nonisolated static let began = ProcessInfo.processInfo.systemUptime
     let prompt: String
     private let output: (String) -> Void
     private let onFinish: (Int32) -> Void
@@ -87,7 +88,7 @@ final class AskSession {
     init(
         prompt: String,
         output: @escaping (String) -> Void = { line in
-            print(line)
+            print(String(format: "%6.2f ", ProcessInfo.processInfo.systemUptime - AskSession.began) + line)
             fflush(stdout)
         },
         onFinish: @escaping (Int32) -> Void
@@ -95,6 +96,10 @@ final class AskSession {
         self.prompt = prompt
         self.output = output
         self.onFinish = onFinish
+    }
+
+    func note(_ line: String) {
+        if !finished { output("  " + line) }
     }
 
     func markSent() {
@@ -458,6 +463,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             self?.finishAsk(exitCode: code)
         }
         self.askSession = session
+        MacCall.onNote = { [weak session] in session?.note($0) }
         startCall(muted: true)
         session.observe(phase: state.phase, step: state.step, reply: state.reply)
         let pendingStart = startTask

@@ -304,4 +304,31 @@ import Testing
         #expect(recorded.last == .leftMouseUp)
         #expect(recordedMarks.allSatisfy { $0 == kestrelEventMark })
     }
+
+    /// Calculator ignored "47*29=" sent as text without its keys.
+    @Test func shortTextOutsideAFieldPressesRealKeys() async throws {
+        let layout = MacKeys.LayoutMap(chars: [
+            "4": .init(keyCode: 21, flags: []), "7": .init(keyCode: 26, flags: []),
+            "*": .init(keyCode: 28, flags: .maskShift), "=": .init(keyCode: 24, flags: []),
+        ])
+        let keys = try #require(MacEvents.keys(for: "47*=", layout: layout))
+        #expect(keys.map(\.chord.keyCode) == [21, 26, 28, 24])
+        #expect(MacEvents.keys(for: "4a", layout: layout) == nil)
+        #expect(MacEvents.keys(for: "4\n7", layout: layout) == nil)
+        #expect(MacEvents.keys(for: "你", layout: layout) == nil)
+        let lock = NSLock()
+        var codes = [Int64](), marked = true, shifted = [Bool]()
+        let sent = await MacEvents.withEventSink({ event in
+            lock.withLock {
+                marked = marked && event.getIntegerValueField(.eventSourceUserData) == kestrelEventMark
+                guard event.type == .keyDown else { return }
+                codes.append(event.getIntegerValueField(.keyboardEventKeycode))
+                shifted.append(event.flags.contains(.maskShift))
+            }
+        }) { await MacEvents.pressKeys(keys) }
+        #expect(sent)
+        #expect(marked)
+        #expect(codes == [21, 26, 28, 24])
+        #expect(shifted == [false, false, true, false])
+    }
 }

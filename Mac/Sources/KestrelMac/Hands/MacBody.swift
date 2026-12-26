@@ -475,6 +475,7 @@ import Foundation
 
     private func performType(text: String, into: MacStep.Target?, submit: Bool, replace: Bool, hasCheck: Bool) async -> MacOutcome {
         let context = frontContext()
+        var pressing = false
         if let into {
             let resolved = await resolveTarget(into)
             guard case .success(let found) = resolved else {
@@ -501,6 +502,7 @@ import Foundation
             if focus.secure {
                 return .held("Won't type into a password field.")
             }
+            pressing = !focus.editable && !replace
             let pt: CGPoint
             if let box = focus.box {
                 pt = MacScreen.toGlobal(CGPoint(x: box.midX, y: box.midY), on: context.display.bounds)
@@ -524,7 +526,13 @@ import Foundation
         }
 
         if !text.isEmpty {
-            guard await MacEvents.typeUnicode(text) else {
+            let sent: Bool
+            if pressing, let keys = MacEvents.keys(for: text, layout: MacKeys.LayoutMap.current()) {
+                sent = await MacEvents.pressKeys(keys)
+            } else {
+                sent = await MacEvents.typeUnicode(text)
+            }
+            guard sent else {
                 return .unsure("Typing was interrupted; part of the text may have been entered.")
             }
         }

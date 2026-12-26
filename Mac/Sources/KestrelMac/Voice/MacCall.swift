@@ -7,6 +7,9 @@ import os
 @MainActor final class MacCall: MacCallControl {
     private static let log = Logger(subsystem: "KestrelMac", category: "call")
 
+    /// Timings and outcomes for `--ask`. Not set in ordinary use.
+    static var onNote: ((String) -> Void)?
+
     private let body: any MacBodyControl
     let state: CallState
     private let brain: any MacBrainServing
@@ -554,6 +557,7 @@ import os
                     firstLineAt = now
                     let ttftMS = Int((firstLineAt - asking) * 1000)
                     Self.log.info("first_plan_line ms=\(ttftMS, privacy: .public)")
+                    Self.onNote?("first line after \(ttftMS) ms")
                 }
                 wrote.append(raw)
                 let step: MacStep
@@ -593,6 +597,7 @@ import os
                 let outcome = await body.run(step)
                 let stepMS = Int((now - stepStart) * 1000)
                 Self.log.info("step kind=\(Self.kind(step.act), privacy: .public) ok=\(outcome.fine, privacy: .public) ms=\(stepMS, privacy: .public)")
+                Self.onNote?("\(outcome) in \(stepMS) ms: \(raw)")
                 if step.acts || step.told != nil { state.steps += 1 }
                 trace.append((step, outcome))
                 if !outcome.fine || trace.count >= 90 { stop = true }
