@@ -17,6 +17,9 @@ import os
 
     private var active = false
     private var paused = false
+    private var earsRefused = false
+    private var callEpoch: UInt64 = 0
+    private var pendingTyped: String?
     private var heldUntil = 0.0
     private var held: Bool { paused || now < heldUntil }
     private var unheldWaiters = [(id: UInt64, cont: CheckedContinuation<Void, Never>)]()
@@ -61,9 +64,10 @@ import os
     var muted: Bool {
         get { state.muted }
         set {
-            state.muted = newValue
-            ears.muted = newValue
-            if newValue { state.level = 0 }
+            let effective = earsRefused ? true : newValue
+            state.muted = effective
+            ears.muted = effective
+            if effective { state.level = 0 }
         }
     }
 
@@ -73,6 +77,9 @@ import os
         guard !active else { return }
         active = true
         paused = false
+        earsRefused = false
+        callEpoch &+= 1
+        let myEpoch = callEpoch
         heldUntil = 0
         history = []
         job = []
@@ -96,7 +103,7 @@ import os
 
         body.onPoint = { [weak self] point, kind in
             Task { @MainActor [weak self] in
-                guard let self, self.active else { return }
+                guard let self, self.active, self.callEpoch == myEpoch else { return }
                 self.state.pointer = point
                 self.state.pointing = kind
             }
@@ -104,12 +111,12 @@ import os
         ears.muted = state.muted
         ears.onLevel = { [weak self] level in
             Task { @MainActor [weak self] in
-                guard let self, self.active else { return }
+                guard let self, self.active, self.callEpoch == myEpoch else { return }
                 self.state.level = self.state.muted ? 0 : level
             }
         }
         voice.onSpeakingChange = { [weak self] speaking in
-            guard let self, self.active else { return }
+            guard let self, self.active, self.callEpoch == myEpoch else { return }
             if speaking {
                 if self.work == nil, !self.paused, !self.isFailed { self.state.phase = .speaking }
             } else if self.state.phase == .speaking {
@@ -126,21 +133,42 @@ import os
             async let warmEars: Void = self.ears.prewarm()
             async let firstLook: MacLook? = try? await self.body.look()
             let (_, _, look) = await (warmModel, warmEars, firstLook)
-            if let look, self.active, self.lookEpoch == startEpoch {
+            if let look, self.active, self.callEpoch == myEpoch, self.lookEpoch == startEpoch {
                 self.prewarmedLook = (self.now, look)
             }
         }
 
+        if let queued = pendingTyped {
+            pendingTyped = nil
+            say(queued)
+        }
+
         do {
             let stream = try await ears.open()
-            guard active else { ears.close(); return }
-            state.phase = .listening
+            guard active, callEpoch == myEpoch else { ears.close(); return }
+            if work == nil, !paused, !isFailed {
+                state.phase = voice.isSpeaking ? .speaking : .listening
+            }
             earsTask = Task { [weak self] in
-                await self?.readEars(stream)
+                await self?.readEars(stream, epoch: myEpoch)
             }
         } catch {
-            guard active else { return }
+            guard active, callEpoch == myEpoch else { return }
             let message = (error as? LocalizedError)?.errorDescription ?? "Microphone or speech recognition couldn’t start."
+            // When microphone or speech permission is refused, keep the call live in muted
+            // text-only mode so typed requests still work.
+            if let earsFailure = error as? MacEars.Failure,
+               earsFailure == .micDenied || earsFailure == .speechDenied {
+                earsRefused = true
+                ears.close()
+                state.muted = true
+                state.level = 0
+                if state.reply.isEmpty { state.reply = message }
+                if work == nil, !paused, !isFailed {
+                    state.phase = voice.isSpeaking ? .speaking : .listening
+                }
+                return
+            }
             fail(message)
         }
     }
@@ -148,6 +176,9 @@ import os
     func hangUp() {
         active = false
         paused = false
+        earsRefused = false
+        callEpoch &+= 1
+        pendingTyped = nil
         heldUntil = 0
         wakeUnheldWaiters()
         warmTask?.cancel(); warmTask = nil
@@ -172,7 +203,12 @@ import os
 
     func say(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard active, !words.isEmpty, words.utf8.count <= 4000 else { return }
+        guard !words.isEmpty, words.utf8.count <= 4000 else { return }
+        if !active {
+            // AppCore.sendTyped can call say() right after scheduling Task { await call.start() }.
+            if state.phase == .starting { pendingTyped = words }
+            return
+        }
         state.heard = words
         if let word = Steer.read(words), steer(word) { return }
         voice.stop()
@@ -205,17 +241,17 @@ import os
 
     // MARK: Listening & barge-in
 
-    private func readEars(_ stream: AsyncThrowingStream<MacHeard, Error>) async {
+    private func readEars(_ stream: AsyncThrowingStream<MacHeard, Error>, epoch: UInt64) async {
         do {
             for try await heard in stream {
-                guard active, !Task.isCancelled else { return }
+                guard active, callEpoch == epoch, !Task.isCancelled else { return }
                 listen(heard)
             }
-            if active, !Task.isCancelled {
+            if active, callEpoch == epoch, !Task.isCancelled {
                 fail("Speech recognition stopped unexpectedly.")
             }
         } catch {
-            if !active || Task.isCancelled || error is CancellationError { return }
+            if !active || callEpoch != epoch || Task.isCancelled || error is CancellationError { return }
             let message = (error as? LocalizedError)?.errorDescription ?? "Speech recognition stopped working."
             fail(message)
         }
@@ -465,6 +501,7 @@ import os
             await self.serve(words, during: unfinished, wasPaused: wasPaused)
             guard !Task.isCancelled else { return }
             self.work = nil
+            self.job.removeAll()
             self.state.step = ""
             self.state.pointer = nil
             if self.active, !self.isFailed {
@@ -777,15 +814,24 @@ import os
     private func fail(_ message: String) {
         state.reply = message
         state.step = ""
+        state.level = 0
         state.pointer = nil
         state.phase = .failed(message)
         active = false
         paused = false
+        earsRefused = false
+        callEpoch &+= 1
+        pendingTyped = nil
         wakeUnheldWaiters()
+        warmTask?.cancel(); warmTask = nil
         earsTask?.cancel(); earsTask = nil
         early?.cancel(); early = nil
         work?.cancel(); work = nil
+        ears.onLevel = nil
         ears.close()
+        voice.onSpeakingChange = nil
+        voice.stop()
+        brain.close()
         body.onPoint = nil
     }
 

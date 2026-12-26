@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Testing
@@ -167,6 +168,7 @@ import Testing
         #expect(await MacBrain.portAnswers(freePort) == false)
         await ownedBrain.warm(rules: "test")
         #expect(await MacBrain.portAnswers(freePort) == true)
+        #expect(ownedBrain.ownsChildProcess == true)
         ownedBrain.close()
         // Wait briefly for child SIGTERM exit.
         let deadline = ProcessInfo.processInfo.systemUptime + 2.0
@@ -174,6 +176,129 @@ import Testing
             try? await Task.sleep(for: .milliseconds(40))
         }
         #expect(await MacBrain.portAnswers(freePort) == false)
+
+        // An already-running bridge on freePort must be reused and left running after close().
+        let node = try #require(MacBrain.findNode())
+        let external = Process()
+        external.executableURL = node
+        external.arguments = [fakeScript.path]
+        var env = ProcessInfo.processInfo.environment
+        env["PORT"] = String(freePort)
+        external.environment = env
+        external.standardInput = FileHandle.nullDevice
+        external.standardOutput = FileHandle.nullDevice
+        external.standardError = FileHandle.nullDevice
+        try external.run()
+        defer {
+            if external.isRunning {
+                external.terminate()
+                external.waitUntilExit()
+            }
+        }
+        let upDeadline = ProcessInfo.processInfo.systemUptime + 2.0
+        while !(await MacBrain.portAnswers(freePort)), ProcessInfo.processInfo.systemUptime < upDeadline {
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(await MacBrain.portAnswers(freePort) == true)
+
+        let guestBrain = MacBrain(port: freePort, keyFile: keyFile, bridgeScript: fakeScript)
+        await guestBrain.warm(rules: "test")
+        #expect(guestBrain.ownsChildProcess == false)
+        guestBrain.close()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(external.isRunning == true)
+        #expect(await MacBrain.portAnswers(freePort) == true)
+    }
+
+    @Test func multichannelVoiceProcessingExtractsProcessedChannel() throws {
+        // Reproduce macOS VPIO 5-channel and 9-channel DiscreteInOrder Float32 formats.
+        // Direct AVAudioConverter(from: DiscreteInOrder, to: 16k mono Int16) outputs silence;
+        // MacEars.convertToPCM16 must extract channel 0 and preserve full signal level.
+        for channels: UInt32 in [5, 9] {
+            let layoutTag = kAudioChannelLayoutTag_DiscreteInOrder | channels
+            let layout = try #require(AVAudioChannelLayout(layoutTag: layoutTag))
+            let hwFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: 48_000,
+                interleaved: false,
+                channelLayout: layout
+            )
+            let frames: AVAudioFrameCount = 4800 // 100 ms at 48 kHz
+            let buf = try #require(AVAudioPCMBuffer(pcmFormat: hwFormat, frameCapacity: frames))
+            buf.frameLength = frames
+            let chData = try #require(buf.floatChannelData)
+            for i in 0..<Int(frames) {
+                // Processed signal on channel 0 (440 Hz, amplitude 0.35); zeros/unprocessed noise on other channels.
+                chData[0][i] = Float(0.35 * sin(2.0 * .pi * 440.0 * Double(i) / 48_000.0))
+                for c in 1..<Int(channels) { chData[c][i] = 0 }
+            }
+
+            var converter: AVAudioConverter?
+            var monoScratch: AVAudioPCMBuffer?
+            let pcm16 = try #require(MacEars.convertToPCM16(buf, converter: &converter, monoScratch: &monoScratch))
+            #expect(pcm16.format.sampleRate == 16_000)
+            #expect(pcm16.format.channelCount == 1)
+            #expect(pcm16.frameLength >= 1000)
+
+            let samples = try #require(pcm16.int16ChannelData?[0])
+            var sumSq = 0.0
+            for i in 0..<Int(pcm16.frameLength) {
+                let v = Double(Int16(littleEndian: samples[i])) / 32_768.0
+                sumSq += v * v
+            }
+            let rms = sqrt(sumSq / Double(pcm16.frameLength))
+            // 0.35 sine wave has RMS ~0.247; must not collapse to silence or 1/N attenuation.
+            #expect(rms > 0.18 && rms < 0.30, "Unexpected RMS \(rms) for \(channels)-channel VPIO buffer")
+        }
+    }
+
+    @Test func configChangeGuardPreventsRestartLoop() {
+        var guardState = MacEars.ConfigChangeGuard(windowSeconds: 4.0, maxRestartsInWindow: 3)
+
+        // Benign notification while engine is still running and format didn't change is ignored.
+        let benign = guardState.decide(at: 10.0, engineRunning: true, formatChanged: false, voiceProcessing: true)
+        #expect(benign == .ignore)
+
+        // Up to 3 genuine config changes recover in-place.
+        let r1 = guardState.decide(at: 10.1, engineRunning: false, formatChanged: false, voiceProcessing: true)
+        let r2 = guardState.decide(at: 10.5, engineRunning: false, formatChanged: false, voiceProcessing: true)
+        let r3 = guardState.decide(at: 11.0, engineRunning: false, formatChanged: true, voiceProcessing: true)
+        #expect(r1 == .restartInPlace)
+        #expect(r2 == .restartInPlace)
+        #expect(r3 == .restartInPlace)
+
+        // 4th rapid change with voice processing falls back to plain input instead of looping.
+        let fallback = guardState.decide(at: 11.5, engineRunning: false, formatChanged: false, voiceProcessing: true)
+        #expect(fallback == .fallbackWithoutVoiceProcessing)
+
+        // If plain input also churns repeatedly, give up rather than spinning forever.
+        let p1 = guardState.decide(at: 12.0, engineRunning: false, formatChanged: false, voiceProcessing: false)
+        let p2 = guardState.decide(at: 12.4, engineRunning: false, formatChanged: false, voiceProcessing: false)
+        let p3 = guardState.decide(at: 12.8, engineRunning: false, formatChanged: false, voiceProcessing: false)
+        let gaveUp = guardState.decide(at: 13.0, engineRunning: false, formatChanged: false, voiceProcessing: false)
+        #expect(p1 == .restartInPlace)
+        #expect(p2 == .restartInPlace)
+        #expect(p3 == .restartInPlace)
+        #expect(gaveUp == .giveUp)
+
+        // Restarts separated beyond the window are allowed again.
+        let later = guardState.decide(at: 20.0, engineRunning: false, formatChanged: true, voiceProcessing: false)
+        #expect(later == .restartInPlace)
+    }
+
+    @Test func earsEndpointFinalizesShortCommandInsideGraceUnderContinuousMedia() {
+        var end = MacEarsEnd()
+        end.begin(at: 10.0)
+        // "stop" transcribed at 10.25 (inside the 0.6 s grace window) while music pins `quiet` to `now`.
+        let tooEarly = end.ends(quiet: 10.60, written: 10.25, now: 10.60, text: "stop")
+        let finalized = end.ends(quiet: 10.85, written: 10.25, now: 10.85, text: "stop")
+        let emptyIgnored = end.ends(quiet: 10.85, written: 10.25, now: 10.85, text: "")
+        #expect(!tooEarly)
+        #expect(finalized)
+        #expect(!emptyIgnored)
+        // Wake delay schedules the writtenGap wakeup even inside the grace window.
+        let delay = end.nextWakeDelay(quiet: 10.30, written: 10.25, now: 10.30, text: "stop")
+        #expect(delay != nil && delay! <= 0.55)
     }
 
     @Test func earsEndpointClassifiesCompleteness() {

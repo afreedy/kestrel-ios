@@ -71,6 +71,9 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         return raw.isEmpty || raw == "default" ? nil : raw
     }
 
+    /// Exposed for tests/diagnostics: true only when this instance spawned and owns the running bridge child.
+    var ownsChildProcess: Bool { lock.withLock { child?.isRunning ?? false } }
+
     /// Starts a fresh per-call session id so a new call doesn't inherit a prior call's thread.
     func resetSession() {
         lock.withLock {
@@ -258,8 +261,16 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         } catch {
             throw MacBrainFault.startFailed
         }
+        let shouldTerminate = lock.withLock { () -> Bool in
+            if closed { return true }
+            child = process
+            return false
+        }
+        if shouldTerminate {
+            process.terminate()
+            throw CancellationError()
+        }
         Self.log.info("started owned bridge on port \(self.port, privacy: .public)")
-        lock.withLock { child = process }
     }
 
     private func stopOwnedChild() {

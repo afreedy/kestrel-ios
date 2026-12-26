@@ -105,7 +105,8 @@ struct MacEarsEnd: Sendable {
 
     mutating func ends(quiet: Double, written: Double = 0, now: Double, text: String = "") -> Bool {
         let t = thresholds(for: text)
-        if written > since + grace, now - written >= t.writtenGap { return true }
+        let hasText = !text.isEmpty
+        if written > since, (hasText || written > since + grace), now - written >= t.writtenGap { return true }
         if quiet <= since, !held { return false }
         if quiet > since, began == nil { began = quiet }
         let settled = written <= since || now - written >= t.settleGap
@@ -116,7 +117,7 @@ struct MacEarsEnd: Sendable {
         guard !held else { return false }
         let t = thresholds(for: text)
         if quiet > since, now - quiet >= t.pauseQuiet, written <= since || now - written >= 0.06 { return true }
-        return written > since + grace && now - written >= t.pauseWritten
+        return written > since && (!text.isEmpty || written > since + grace) && now - written >= t.pauseWritten
     }
 
     func nextWakeDelay(quiet: Double, written: Double, now: Double, text: String = "", hinted: Bool = false) -> Double? {
@@ -126,7 +127,7 @@ struct MacEarsEnd: Sendable {
             let rem = max(0.005, target - now)
             earliest = earliest.map { min($0, rem) } ?? rem
         }
-        if written > since + grace {
+        if written > since && (!text.isEmpty || written > since + grace) {
             consider(written + t.writtenGap)
             if !held && !hinted { consider(written + t.pauseWritten) }
         }
@@ -196,6 +197,44 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         }
     }
 
+    /// Prevents audio configuration change notifications (especially VPIO aggregate-device churn)
+    /// from trapping `MacEars` in an infinite restart loop.
+    struct ConfigChangeGuard: Sendable {
+        enum Action: Equatable, Sendable {
+            case ignore
+            case restartInPlace
+            case fallbackWithoutVoiceProcessing
+            case giveUp
+        }
+
+        private let windowSeconds: Double
+        private let maxRestartsInWindow: Int
+        private var recentRestarts = [Double]()
+
+        init(windowSeconds: Double = 4.0, maxRestartsInWindow: Int = 3) {
+            self.windowSeconds = windowSeconds
+            self.maxRestartsInWindow = max(1, maxRestartsInWindow)
+        }
+
+        mutating func reset() { recentRestarts.removeAll(keepingCapacity: true) }
+
+        mutating func decide(
+            at now: Double,
+            engineRunning: Bool,
+            formatChanged: Bool,
+            voiceProcessing: Bool
+        ) -> Action {
+            if engineRunning && !formatChanged { return .ignore }
+            recentRestarts.removeAll { now - $0 > windowSeconds }
+            if recentRestarts.count >= maxRestartsInWindow {
+                recentRestarts.removeAll(keepingCapacity: true)
+                return voiceProcessing ? .fallbackWithoutVoiceProcessing : .giveUp
+            }
+            recentRestarts.append(now)
+            return .restartInPlace
+        }
+    }
+
     private static let log = Logger(subsystem: "KestrelMac", category: "ears")
     private static let pcm16Format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
     private static let cacheLock = NSLock()
@@ -211,6 +250,7 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     private var backend: Backend?
     private var engine: AVAudioEngine?
     private var tapConverter: AVAudioConverter?
+    private var monoScratch: AVAudioPCMBuffer?
     private var configObserver: NSObjectProtocol?
     private var restartTask: Task<Void, Never>?
     private var work = [Task<Void, Never>]()
@@ -220,6 +260,14 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     // Guarded by `lock`.
     private var isMuted = false
     private var voiceProcessingActive = false
+    private var duckingLevelActive: AVAudioVoiceProcessingOtherAudioDuckingConfiguration.Level?
+    private var launchingEngine = false
+    private var activeInputSampleRate = 0.0
+    private var activeInputChannels: UInt32 = 0
+    private var configGuard = ConfigChangeGuard()
+    private var micBuffersReceived = 0
+    private var micConfigChangeCount = 0
+    private var micRecoveryCount = 0
     private var fed = 0.0, written = 0.0, speechLoud = 0.0
     private var settled = "", moving = "", sfLatest = "", sfBaseline = ""
     private var ended = false, finishing = false
@@ -229,6 +277,8 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     private var levelHandler: (@Sendable (Double) -> Void)?
     private var lastLevelSent = 0.0
     private var smoothLevel = 0.0
+    private var ambientRMS = 0.0
+    private var ambientFrames = 0
     private var pendingPCM = [Int16]()
     private var voiced = 0
     private var contextualNames = [String]()
@@ -237,6 +287,14 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
 
     /// Exposed for diagnostics/tests: whether hardware voice processing succeeded on the mic input.
     var usingVoiceProcessing: Bool { lock.withLock { voiceProcessingActive } }
+    var voiceProcessingDuckingLevel: AVAudioVoiceProcessingOtherAudioDuckingConfiguration.Level? {
+        lock.withLock { duckingLevelActive }
+    }
+    var micDiagnostics: (sampleRate: Double, channels: UInt32, buffers: Int, configChanges: Int, recoveries: Int) {
+        lock.withLock {
+            (sampleRate: activeInputSampleRate, channels: activeInputChannels, buffers: micBuffersReceived, configChanges: micConfigChangeCount, recoveries: micRecoveryCount)
+        }
+    }
     var gateStats: VoiceActivityGate.Stats { vad.currentStats }
 
     init(locale: Locale = .current, preferLegacyFallback: Bool = false) {
@@ -410,7 +468,13 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
             pendingPCM.removeAll(keepingCapacity: true)
             voiced = 0
             smoothLevel = 0
+            ambientRMS = 0
+            ambientFrames = 0
             endpointPending = false
+            micBuffersReceived = 0
+            micConfigChangeCount = 0
+            micRecoveryCount = 0
+            configGuard.reset()
         }
         held = false
         hinted = ""
@@ -793,7 +857,10 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
             Self.log.notice("voice processing unavailable, falling back to plain input")
         }
         try launchEngine(voiceProcessing: false)
-        lock.withLock { voiceProcessingActive = false }
+        lock.withLock {
+            voiceProcessingActive = false
+            duckingLevelActive = nil
+        }
         Self.log.info("microphone started without voice processing")
     }
 
@@ -801,30 +868,27 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         stopAudioEngine()
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        lock.withLock { launchingEngine = true }
+        defer { lock.withLock { launchingEngine = false } }
+
+        var appliedDucking: AVAudioVoiceProcessingOtherAudioDuckingConfiguration.Level?
         if voiceProcessing {
             try input.setVoiceProcessingEnabled(true)
+            let duckConfig = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                enableAdvancedDucking: false,
+                duckingLevel: .min
+            )
+            input.voiceProcessingOtherAudioDuckingConfiguration = duckConfig
+            appliedDucking = input.voiceProcessingOtherAudioDuckingConfiguration.duckingLevel
         }
+
         let hwFormat = input.outputFormat(forBus: 0)
         guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
             engine.stop()
             throw Failure.audioStartFailed
         }
-        let converter = AVAudioConverter(from: hwFormat, to: Self.pcm16Format)
-        converter?.primeMethod = .none
-        lock.withLock { tapConverter = converter }
 
-        input.installTap(onBus: 0, bufferSize: 1024, format: hwFormat) { [weak self] buffer, _ in
-            self?.ingestMicrophone(buffer)
-        }
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            engine.stop()
-            throw error
-        }
-
+        // Register before `engine.start()` so a VPIO startup configuration change is never missed.
         let observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
@@ -835,12 +899,54 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         lock.withLock {
             self.engine = engine
             self.configObserver = observer
+            self.duckingLevelActive = appliedDucking
+        }
+
+        do {
+            try attachInputTap(on: engine)
+            engine.prepare()
+            try engine.start()
+        } catch {
+            stopAudioEngine()
+            throw error
+        }
+    }
+
+    /// Attaches the bus-0 tap using `format: nil` (so VPIO multi-channel/rate changes never throw)
+    /// and prepares a mono converter for channel 0 (the voice-processed channel).
+    private func attachInputTap(on engine: AVAudioEngine) throws {
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        let hwFormat = input.outputFormat(forBus: 0)
+        guard hwFormat.sampleRate > 0, hwFormat.channelCount > 0 else {
+            throw Failure.audioStartFailed
+        }
+        let monoInput = Self.monoFormat(matching: hwFormat)
+        let converter = monoInput.flatMap { fmt -> AVAudioConverter? in
+            if fmt == Self.pcm16Format { return nil }
+            let conv = AVAudioConverter(from: fmt, to: Self.pcm16Format)
+            conv?.primeMethod = .none
+            return conv
+        }
+        lock.withLock {
+            tapConverter = converter
+            monoScratch = nil
+            activeInputSampleRate = hwFormat.sampleRate
+            activeInputChannels = hwFormat.channelCount
+        }
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+            self?.ingestMicrophone(buffer)
         }
     }
 
     private func stopAudioEngine() {
         let (oldEngine, oldObserver): (AVAudioEngine?, NSObjectProtocol?) = lock.withLock {
-            defer { engine = nil; configObserver = nil; tapConverter = nil }
+            defer {
+                engine = nil
+                configObserver = nil
+                tapConverter = nil
+                monoScratch = nil
+            }
             return (engine, configObserver)
         }
         if let oldObserver { NotificationCenter.default.removeObserver(oldObserver) }
@@ -850,28 +956,20 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         }
     }
 
-    /// Rebuilds the input engine when AirPods connect/disconnect or default input changes.
+    /// Rebuilds or resumes the input engine when AirPods connect/disconnect, VPIO switches
+    /// aggregate devices on startup, or the default input changes, without entering a restart loop.
     private func handleDeviceChange() {
-        let shouldRestart = lock.withLock { !ended && backend != nil }
-        guard shouldRestart else { return }
-        Self.log.info("audio configuration changed; restarting microphone")
+        let shouldHandle: Bool = lock.withLock {
+            micConfigChangeCount += 1
+            return !ended && backend != nil && !launchingEngine
+        }
+        guard shouldHandle else { return }
+        Self.log.info("audio configuration changed; scheduling microphone recovery")
         let task = Task { [weak self] in
-            // Let CoreAudio settle on the new device route before re-opening.
-            try? await Task.sleep(for: .milliseconds(250))
+            // Let CoreAudio settle on the new device/VPIO aggregate route before resuming.
+            try? await Task.sleep(for: .milliseconds(160))
             guard let self, !Task.isCancelled, !self.lock.withLock({ self.ended }) else { return }
-            do {
-                try self.startAudioEngine()
-            } catch {
-                // Retry once more in case Bluetooth HFP profile switch is still finishing.
-                try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled, !self.lock.withLock({ self.ended }) else { return }
-                do {
-                    try self.startAudioEngine()
-                } catch {
-                    let f = self.lock.withLock { self.feed }
-                    f?.finish(throwing: Failure.audioStartFailed)
-                }
-            }
+            await self.recoverAfterConfigChange()
         }
         lock.withLock {
             restartTask?.cancel()
@@ -879,33 +977,174 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         }
     }
 
+    private func recoverAfterConfigChange() async {
+        let (currentEngine, vpActive, prevSR, prevCh): (AVAudioEngine?, Bool, Double, UInt32) = lock.withLock {
+            (engine, voiceProcessingActive, activeInputSampleRate, activeInputChannels)
+        }
+        let running = currentEngine?.isRunning ?? false
+        let hwFormat = currentEngine?.inputNode.outputFormat(forBus: 0)
+        let formatChanged = hwFormat == nil
+            || hwFormat!.sampleRate != prevSR
+            || hwFormat!.channelCount != prevCh
+        let now = ProcessInfo.processInfo.systemUptime
+        let action: ConfigChangeGuard.Action = lock.withLock {
+            configGuard.decide(at: now, engineRunning: running, formatChanged: formatChanged, voiceProcessing: vpActive)
+        }
+
+        switch action {
+        case .ignore:
+            return
+        case .restartInPlace:
+            lock.withLock { micRecoveryCount += 1 }
+            // Prefer resuming the SAME AVAudioEngine in-place so VPIO doesn't tear down & recreate
+            // its aggregate device (which would trigger another configuration change).
+            if let currentEngine {
+                let restartedInPlace: Bool = {
+                    lock.withLock { launchingEngine = true }
+                    defer { lock.withLock { launchingEngine = false } }
+                    do {
+                        try attachInputTap(on: currentEngine)
+                        currentEngine.prepare()
+                        try currentEngine.start()
+                        return true
+                    } catch {
+                        return false
+                    }
+                }()
+                if restartedInPlace {
+                    Self.log.info("microphone recovered in-place after configuration change")
+                    return
+                }
+            }
+            // Fall back to a fresh engine if in-place restart failed (e.g. Bluetooth route switch).
+            do {
+                try startAudioEngine()
+            } catch {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled, !lock.withLock({ ended }) else { return }
+                do {
+                    try startAudioEngine()
+                } catch {
+                    let f = lock.withLock { feed }
+                    f?.finish(throwing: Failure.audioStartFailed)
+                }
+            }
+        case .fallbackWithoutVoiceProcessing:
+            Self.log.notice("repeated configuration changes with voice processing; falling back to plain input")
+            lock.withLock { micRecoveryCount += 1 }
+            do {
+                try launchEngine(voiceProcessing: false)
+                lock.withLock {
+                    voiceProcessingActive = false
+                    duckingLevelActive = nil
+                }
+            } catch {
+                let f = lock.withLock { feed }
+                f?.finish(throwing: Failure.audioStartFailed)
+            }
+        case .giveUp:
+            Self.log.error("stopping microphone recovery after repeated configuration changes")
+            let f = lock.withLock { feed }
+            f?.finish(throwing: Failure.audioStartFailed)
+        }
+    }
+
+    /// Returns a 1-channel format matching `format`'s sample rate and common format.
+    static func monoFormat(matching format: AVAudioFormat) -> AVAudioFormat? {
+        guard format.sampleRate > 0 else { return nil }
+        if format.channelCount == 1 { return format }
+        return AVAudioFormat(
+            commonFormat: format.commonFormat,
+            sampleRate: format.sampleRate,
+            channels: 1,
+            interleaved: false
+        )
+    }
+
+    /// Extracts channel 0 (the voice-processed channel) from multi-channel macOS VPIO buffers
+    /// (which often report 5–9 `DiscreteInOrder` channels that `AVAudioConverter` converts to silence).
+    static func extractProcessedMono(from buffer: AVAudioPCMBuffer, scratch: inout AVAudioPCMBuffer?) -> AVAudioPCMBuffer? {
+        let frames = buffer.frameLength
+        guard frames > 0 else { return nil }
+        if buffer.format.channelCount == 1 { return buffer }
+        guard let monoFmt = monoFormat(matching: buffer.format) else { return nil }
+        let out: AVAudioPCMBuffer
+        if let existing = scratch, existing.format == monoFmt, existing.frameCapacity >= frames {
+            out = existing
+        } else {
+            guard let fresh = AVAudioPCMBuffer(pcmFormat: monoFmt, frameCapacity: frames) else { return nil }
+            scratch = fresh
+            out = fresh
+        }
+        out.frameLength = frames
+        let n = Int(frames)
+        let channels = Int(buffer.format.channelCount)
+        if !buffer.format.isInterleaved {
+            if let src = buffer.floatChannelData?[0], let dst = out.floatChannelData?[0] {
+                memcpy(dst, src, n * MemoryLayout<Float>.size)
+                return out
+            }
+            if let src = buffer.int16ChannelData?[0], let dst = out.int16ChannelData?[0] {
+                memcpy(dst, src, n * MemoryLayout<Int16>.size)
+                return out
+            }
+            if let src = buffer.int32ChannelData?[0], let dst = out.int32ChannelData?[0] {
+                memcpy(dst, src, n * MemoryLayout<Int32>.size)
+                return out
+            }
+        } else {
+            if let src = buffer.floatChannelData?[0], let dst = out.floatChannelData?[0] {
+                for i in 0..<n { dst[i] = src[i * channels] }
+                return out
+            }
+            if let src = buffer.int16ChannelData?[0], let dst = out.int16ChannelData?[0] {
+                for i in 0..<n { dst[i] = src[i * channels] }
+                return out
+            }
+        }
+        return nil
+    }
+
+    /// Converts an incoming tap buffer (mono or multi-channel VPIO) into 16 kHz mono Int16.
+    static func convertToPCM16(
+        _ buffer: AVAudioPCMBuffer,
+        converter: inout AVAudioConverter?,
+        monoScratch: inout AVAudioPCMBuffer?
+    ) -> AVAudioPCMBuffer? {
+        guard let mono = extractProcessedMono(from: buffer, scratch: &monoScratch) else { return nil }
+        if mono.format == Self.pcm16Format { return mono }
+        if converter == nil || converter?.inputFormat != mono.format {
+            let fresh = AVAudioConverter(from: mono.format, to: Self.pcm16Format)
+            fresh?.primeMethod = .none
+            converter = fresh
+        }
+        guard let conv = converter else { return nil }
+        let ratio = 16_000.0 / mono.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(mono.frameLength) * ratio) + 32
+        guard let out = AVAudioPCMBuffer(pcmFormat: Self.pcm16Format, frameCapacity: capacity) else { return nil }
+        var supplied = false
+        conv.convert(to: out, error: nil) { _, status in
+            if supplied { status.pointee = .noDataNow; return nil }
+            supplied = true
+            status.pointee = .haveData
+            return mono
+        }
+        return out.frameLength > 0 ? out : nil
+    }
+
     /// Converts incoming microphone buffers to 16 kHz mono Int16 20 ms chunks and feeds the pipeline.
     private func ingestMicrophone(_ buffer: AVAudioPCMBuffer) {
         guard buffer.frameLength > 0 else { return }
-        if lock.withLock({ isMuted || ended }) { return }
-
-        let converter = lock.withLock { tapConverter }
-        let pcm16Buffer: AVAudioPCMBuffer
-        if buffer.format == Self.pcm16Format {
-            pcm16Buffer = buffer
-        } else if let converter {
-            let ratio = 16_000.0 / buffer.format.sampleRate
-            let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-            guard let out = AVAudioPCMBuffer(pcmFormat: Self.pcm16Format, frameCapacity: capacity) else { return }
-            var supplied = false
-            converter.convert(to: out, error: nil) { _, status in
-                if supplied { status.pointee = .noDataNow; return nil }
-                supplied = true
-                status.pointee = .haveData
-                return buffer
-            }
-            guard out.frameLength > 0 else { return }
-            pcm16Buffer = out
-        } else {
-            return
+        let skip: Bool = lock.withLock {
+            micBuffersReceived += 1
+            return isMuted || ended
         }
+        if skip { return }
 
-        guard let samples = pcm16Buffer.int16ChannelData?[0] else { return }
+        let pcm16Buffer: AVAudioPCMBuffer? = lock.withLock {
+            Self.convertToPCM16(buffer, converter: &tapConverter, monoScratch: &monoScratch)
+        }
+        guard let pcm16Buffer, let samples = pcm16Buffer.int16ChannelData?[0] else { return }
         let count = Int(pcm16Buffer.frameLength)
         let chunks: [Data] = lock.withLock {
             pendingPCM.append(contentsOf: UnsafeBufferPointer(start: samples, count: count))
@@ -929,26 +1168,43 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         guard !isEnded, !mutedNow else { return }
         let now = ProcessInfo.processInfo.systemUptime
 
-        // Compute normalized loudness (0...1) for CallState.level.
+        // Compute normalized loudness (0...1), mean abs, and peak in one pass.
         var sumSq: Double = 0
+        var absSum: Int64 = 0
+        var peak: Int32 = 0
         sound.withUnsafeBytes { raw in
             guard let src = raw.baseAddress?.assumingMemoryBound(to: Int16.self) else { return }
             for i in 0..<sampleCount {
-                let v = Double(Int16(littleEndian: src[i])) / 32_768.0
+                let s = Int32(Int16(littleEndian: src[i]))
+                let mag = s < 0 ? -s : s
+                absSum += Int64(mag)
+                if mag > peak { peak = mag }
+                let v = Double(s) / 32_768.0
                 sumSq += v * v
             }
         }
         let rms = sqrt(sumSq / Double(sampleCount))
+        let meanAbs = Double(absSum) / Double(sampleCount)
+        let crest = Double(peak) / max(1.0, meanAbs)
         let scaled = min(1.0, max(0.0, (rms - 0.004) * 5.5))
-        let levelEmit: (Double, (@Sendable (Double) -> Void)?) = lock.withLock {
+        let (levelToEmit, handler, currentAmbient): (Double, (@Sendable (Double) -> Void)?, Double) = lock.withLock {
             smoothLevel = scaled > smoothLevel ? smoothLevel * 0.4 + scaled * 0.6 : smoothLevel * 0.78 + scaled * 0.22
+            // Track steady background/media floor (fast downward, very slow upward toward lower envelope).
+            if ambientFrames < 15 {
+                ambientFrames += 1
+                ambientRMS += (rms - ambientRMS) / Double(ambientFrames)
+            } else if rms < ambientRMS {
+                ambientRMS = ambientRMS * 0.85 + rms * 0.15
+            } else if rms < ambientRMS * 1.45 {
+                ambientRMS = min(0.20, ambientRMS * 0.992 + rms * 0.008)
+            }
             if now - lastLevelSent >= 0.04 {
                 lastLevelSent = now
-                return (smoothLevel, levelHandler)
+                return (smoothLevel, levelHandler, ambientRMS)
             }
-            return (smoothLevel, nil)
+            return (smoothLevel, nil, ambientRMS)
         }
-        levelEmit.1?(levelEmit.0)
+        handler?(levelToEmit)
 
         // 1. Acoustic Echo Cancellation when a software TTS reference is active.
         var effectivePCM = sound
@@ -977,10 +1233,26 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         }
 
         // 2. Lightweight VAD with 300 ms pre-roll ring buffer.
+        // Guard against steady compressed media raising VoiceActivityGate's peakThreshold so far
+        // that soft speech is dropped: when steady media is present (ambientRMS >= 0.015) and
+        // we see voice-like modulation or energy above the ambient bed, force the gate open
+        // (while never bypassing active TTS echo cancellation and keeping steady media alone gated).
+        let aecEchoOnly = (aecResult?.active == true) && (aecResult?.doubleTalk == false)
+        let speechOverSteadyMedia = !aecEchoOnly
+            && currentAmbient >= 0.015
+            && meanAbs > 240
+            && peak > 850
+            && (rms > currentAmbient * 1.12 || crest > 2.35)
+
         let hasPendingText = lock.withLock { !settled.isEmpty || !moving.isEmpty }
-        let (decision, speechDetected) = vad.process(pcm16: effectivePCM, aec: aecResult, forceOpen: false)
+        let (decision, speechDetected) = vad.process(pcm16: effectivePCM, aec: aecResult, forceOpen: speechOverSteadyMedia)
+        // Over continuous background media, only extend speechLoud on frames rising clearly above
+        // the ambient floor so endpointing fires promptly once the owner stops speaking.
+        let effectiveVoiced: Bool = currentAmbient >= 0.015
+            ? ((speechDetected || speechOverSteadyMedia) && (rms > currentAmbient * 1.15 || crest > 2.35))
+            : speechDetected
         let shouldWake: Bool = lock.withLock {
-            voiced = speechDetected ? voiced + 1 : 0
+            voiced = effectiveVoiced ? voiced + 1 : 0
             if voiced >= 3 {
                 speechLoud = now
                 return true
