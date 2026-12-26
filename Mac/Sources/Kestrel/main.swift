@@ -1,2 +1,5 @@
-import AppKit
-print("Kestrel for Mac")
+import KestrelMac
+
+MainActor.assumeIsolated {
+    AppCore.run()
+}
