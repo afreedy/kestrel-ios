@@ -85,7 +85,7 @@ enum MacPrompt {
         return "The screen now (" + parts.joined(separator: " | ") + "):"
     }
 
-    static let stuck = " The last few plans changed nothing. If you aren't waiting for something, try another way: a keyboard shortcut, menu bar item, search, or another app."
+    static let stuck = " The last few plans led nowhere new. If you aren't waiting for something, try another way: a keyboard shortcut, menu bar item, search, or another app."
 
     /// What became of a plan, for the next turn.
     static func report(_ steps: [(step: MacStep, outcome: MacOutcome)], unread: [String] = [], still: Bool = false) -> String {

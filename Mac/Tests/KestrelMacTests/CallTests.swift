@@ -459,6 +459,70 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         call.hangUp()
     }
 
+    // MARK: Runaways. Every plan takes 10 pretend seconds, and `cap` ends a test that would go on forever.
+
+    @MainActor private final class Clock { var now = 1_000.0 }
+
+    private func runaway(cap: Int = 120, look: ((Int) -> MacLook)? = nil,
+                         plan: @escaping @Sendable (Int) -> [String]) async -> (reply: String, plans: Int, prompts: [String]) {
+        let body = FakeBody(), state = CallState(), brain = FakeBrain(), clock = Clock()
+        body.runHandler = { _ in
+            clock.now += 10
+            if let look { body.looks = [look(body.ran.count)] }
+            return .did("ok")
+        }
+        if let look { body.looks = [look(0)] }
+        brain.handler = { _, index in
+            index >= cap ? FakeBrain.lines([#"{"do":"done","text":"Test cap."}"#]) : FakeBrain.lines(plan(index))
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice(), clock: { clock.now })
+        await call.start()
+        call.say("do the thing")
+        _ = await waitUntil(timeout: 20) { !state.reply.isEmpty && state.phase == .listening }
+        let result = (state.reply, brain.turns.count, brain.turns.map { $0.messages.last?.text ?? "" })
+        call.hangUp()
+        return result
+    }
+
+    @Test func aClickThatWorksButChangesNothingIsStopped() async {
+        let end = await runaway { _ in [#"{"do":"click","on":"Refresh"}"#] }
+        #expect(end.reply == "I got stuck on this screen, so I stopped.")
+        #expect(end.plans < 20)
+        #expect(end.prompts.contains { $0.contains("try another way") }, "it is told to try something else first")
+    }
+
+    @Test func goingBackAndForthIsStopped() async {
+        let end = await runaway(look: { FakeBody.makeLook(window: $0 % 2 == 0 ? "Inbox" : "Settings", tint: $0 % 2 == 0 ? 0.1 : 0.9) }) {
+            [$0 % 2 == 0 ? #"{"do":"click","on":"Settings"}"# : #"{"do":"click","on":"Inbox"}"#]
+        }
+        #expect(end.reply == "I got stuck on this screen, so I stopped.")
+        #expect(end.plans < 20)
+    }
+
+    @Test func repeatedWorkThatGetsSomewhereGoesOn() async {
+        // The same click 60 times, with a number that goes up: nothing is wrong here.
+        let end = await runaway(cap: 60, look: { count in
+            var look = FakeBody.makeLook()
+            look.items = [ScreenItem(words: "\(count) of 60", box: .init(x: 0.4, y: 0.4, width: 0.1, height: 0.05))]
+            return look
+        }) { _ in [#"{"do":"click","on":"Next"}"#] }
+        #expect(end.reply == "Test cap.")
+        #expect(end.plans == 61)
+    }
+
+    @Test func blankAnswersAreGivenUpOn() async {
+        let end = await runaway { _ in ["```", "  ", "```"] }
+        #expect(end.reply == "I couldn’t work that out.")
+        #expect(end.plans == 4)
+    }
+
+    @Test func aBlankAnswerNowAndThenIsForgiven() async {
+        let end = await runaway(cap: 12, look: { FakeBody.makeLook(window: "Page \($0)") }) {
+            $0 % 2 == 0 ? ["```"] : [#"{"do":"click","on":"Next"}"#]
+        }
+        #expect(end.reply == "Test cap.")
+    }
+
     @Test func brainFaultEndsInReadableFailedState() async {
         let body = FakeBody()
         let state = CallState()
