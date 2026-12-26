@@ -14,6 +14,7 @@ struct SettingsView: View {
     @AppStorage("effort") private var selectedEffort = ""
     @AppStorage("speak") private var speakReplies = true
 
+    @Bindable private var voices = VoiceStore.shared
     @State private var shortcut: HotKeySpec
     @State private var shortcutNotice = ""
     @State private var models: [ModelChoice] = []
@@ -111,7 +112,7 @@ struct SettingsView: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(maxWidth: 230)
+                            .frame(maxWidth: 230, alignment: .trailing)
                         } else {
                             Button(loadingModels ? "Loading…" : "Refresh") {
                                 Task { await reloadModels() }
@@ -143,7 +144,7 @@ struct SettingsView: View {
                                 }
                             }
                             .labelsHidden()
-                            .frame(maxWidth: 160)
+                            .frame(maxWidth: 160, alignment: .trailing)
                         }
                     }
                 }
@@ -163,6 +164,41 @@ struct SettingsView: View {
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .tint(MacFlightPalette.good)
+                    }
+
+                    if speakReplies {
+                        Rectangle()
+                            .fill(MacFlightPalette.ink.opacity(0.10))
+                            .frame(height: 1)
+                            .padding(.vertical, 10)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Who speaks")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(MacFlightPalette.ink)
+                                Text(voices.note)
+                                    .font(.system(size: 12))
+                                    .monospacedDigit()
+                                    .foregroundStyle(MacFlightPalette.detail)
+                            }
+                            Spacer()
+                            switch voices.state {
+                            case .ready:
+                                Picker("Who speaks", selection: $voices.speaker) {
+                                    ForEach(VoiceStore.speakers) { one in
+                                        Text("\(one.name) · \(one.about)").tag(one.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 230, alignment: .trailing)
+                            case .failed:
+                                Button("Try again") { voices.get() }
+                                    .buttonStyle(MacQuietButtonStyle())
+                            case .none, .loading:
+                                EmptyView()
+                            }
+                        }
+                        .task { voices.get() }
                     }
 
                     Rectangle()

@@ -12,6 +12,8 @@ import Foundation
 ///     on and off, per-channel levels, buffer counts, config-change counts, and `MacEars` levels.
 /// (d) `--media`: Offline mix of synthetic speech + music-like sound at several levels, plus steady pre-speech
 ///     media and media-only checks.
+/// (e) `--voices`: Gets the reply voices if needed, lets each say a sentence into memory, times it and
+///     checks the words with `MacEars`. Plays one at volume zero. Nothing is audible.
 @main struct KestrelCallCheck {
     static func main() async {
         let args = Set(CommandLine.arguments.dropFirst())
@@ -20,6 +22,7 @@ import Foundation
         let runMic = args.contains("--mic")
         let runMedia = args.contains("--media")
         let runBridgeLifecycle = args.contains("--bridge-lifecycle")
+        if args.contains("--voices") { exit(await checkVoices() == 0 ? 0 : 1) }
 
         var failures = 0
         if runBrain {
@@ -946,6 +949,68 @@ import Foundation
         let ok2 = externalUpBefore && !guestOwns && !models2.isEmpty && externalUpAfter
         if !ok2 { failures += 1 }
         print("  [2] \(ok2 ? "OK  " : "FAIL") pre-existing bridge on port \(port): before=\(externalUpBefore) ownsChild=\(guestOwns) models=\(models2.count) stillRunningAfterClose=\(externalUpAfter)")
+        return failures
+    }
+
+    // MARK: (e) Reply voices
+
+    @MainActor private static func checkVoices() async -> Int {
+        let store = VoiceStore(defaults: UserDefaults(suiteName: "KestrelCallCheck")!)
+        var began = ProcessInfo.processInfo.systemUptime
+        func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - began) * 1000) }
+        store.get()
+        while store.state != .ready {
+            guard store.state != .failed else { print("FAIL: couldn't get the voices"); return 1 }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        print("voices here after \(ms()) ms")
+        let ears = MacEars(locale: Locale(identifier: "en-US"))
+        guard let stream = try? await ears.openWithoutMicrophone() else { print("FAIL: no speech recognition"); return 1 }
+        defer { ears.close() }
+        let collector = HeardCollector()
+        let reader = Task { do { for try await heard in stream { collector.add(heard, at: 0) } } catch {} }
+        defer { reader.cancel() }
+        let words = "I opened your calendar and moved the dentist to Friday morning."
+        var failures = 0, last = [Float]()
+        for one in VoiceStore.speakers {
+            store.speaker = one.id
+            store.hush()
+            for round in ["first", "next"] {
+                began = ProcessInfo.processInfo.systemUptime
+                var sound = [Float](), start = 0
+                guard let pieces = await store.synthesize(words, language: "en") else { failures += 1; continue }
+                do { for try await piece in pieces { if sound.isEmpty { start = ms() }; sound += piece } } catch { failures += 1 }
+                print("\(one.name) \(round): starts after \(start) ms, \(String(format: "%.1f", Double(sound.count) / store.sampleRate)) s of sound made in \(ms()) ms")
+                last = sound
+            }
+            // 24 to 16 kHz, close enough for a speech recogniser.
+            let small = (0..<(last.count * 2 / 3)).map { n -> Int16 in
+                let at = Double(n) * 1.5, i = Int(at), next = min(i + 1, last.count - 1), part = Float(at - Double(i))
+                return Int16(max(-1, min(1, last[i] * (1 - part) + last[next] * part)) * 32_000)
+            }
+            collector.clearUtterance()
+            await feedRawSamples([Int16](repeating: 0, count: 3_200) + small + [Int16](repeating: 0, count: 16_000), into: ears)
+            for _ in 0..<20 where collector.snapshot().finals.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+            let heard = collector.snapshot().finals.map(\.text).joined(separator: " "), match = wordOverlap(expected: words, actual: heard)
+            if match < 0.8 { failures += 1 }
+            print("   heard \(Int(match * 100))%: \(heard)")
+        }
+        // The whole way a reply goes in a call, at volume zero.
+        let voice = MacVoice(defaults: UserDefaults(suiteName: "KestrelCallCheck")!, neural: store) { SoundPlayer(sampleRate: $0, volume: 0) }
+        var fellBack = false
+        voice.onBasic = { _ in fellBack = true }
+        began = ProcessInfo.processInfo.systemUptime
+        voice.say(words)
+        while voice.isSpeaking, !fellBack, ms() < 15_000 { try? await Task.sleep(for: .milliseconds(20)) }
+        let took = Double(ms()) / 1000, length = Double(last.count) / store.sampleRate
+        print(String(format: "a reply of about %.1f s took %.1f s, own voice needed: %@", length, took, fellBack ? "yes" : "no"))
+        if fellBack || abs(took - length) > 1.5 { failures += 1 }
+        voice.say(words)
+        try? await Task.sleep(for: .seconds(1))
+        voice.stop()
+        print("cut off after a second: \(voice.isSpeaking ? "still speaking" : "quiet")")
+        if voice.isSpeaking { failures += 1 }
+        print(failures == 0 ? "ALL CHECKS PASSED" : "FAILED: \(failures)")
         return failures
     }
 
