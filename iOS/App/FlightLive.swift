@@ -1244,7 +1244,8 @@ extension FlightLive {
         if fromControl {openEarly(id)}
         let name=Bundle.main.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String ?? "Kestrel"
         sharing=Task { [weak self] in
-            var presses=SharePresses(),said=false
+            var presses=SharePresses(),said=false,unread=0
+            defer {if !said,unread>0 {self?.link?.mark("share-unread",note:"\(unread) looks, turned \(self?.driver?.pose.map{String($0.turn)} ?? "unknown")")}}
             let end=(self?.now ?? 0)+14
             if let early=self?.early {try? await early.value}
             while !Task.isCancelled,!presses.over {
@@ -1255,7 +1256,7 @@ extension FlightLive {
                 if let spot=presses.next(SharePanel.read(items,app:name,pose:hands.pose),at:self.now) {
                     let sent=await hands.issue(.tap(Double(spot.x),Double(spot.y)),before:self.now+1.5)
                     if !said {said=true;self.link?.mark("share-pressed",note:"\(sent)")}
-                }
+                } else if !said {unread+=1}
                 try? await Task.sleep(for:.milliseconds(120))
             }
         }
@@ -1277,6 +1278,11 @@ extension FlightLive {
             try check(id)
             path.mark("route-early")
             try await opener.open(data,allowRecovery:false)
+            // As in the app, before the first press. A turned iPad gives the panel's
+            // places in another frame, so without this it looked like no panel at all.
+            guard DeviceForm.pad else {return}
+            if await control.readPose()==nil {await control.readPose()}
+            path.mark("pose",note:control.pose.map{"turned \($0.turn)"} ?? "unknown")
         }
         #endif
     }
