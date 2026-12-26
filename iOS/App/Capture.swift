@@ -60,9 +60,12 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     /// Sizes and turns of the newest frame on a phone that folds.
     private var detail: String?
     var note: String? { lock.withLock { detail } }
+    /// Goes up when frames start to arrive in another shape, as after a turn.
+    private var reshaped = 0
+    var shapes: Int { lock.withLock { reshaped } }
 
     /// How iOS described a frame's shape. Only a phone with two screens needs it.
-    private struct Shape {
+    private struct Shape: Equatable {
         var marked = 0
         var content = [CGRect]()
     }
@@ -496,6 +499,10 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         var shape = Shape()
         if adapts || pose?.adapts == true {
             shape = Self.shape(info, orientation: orientation)
+            if let last = newest, last.1 != shape || CVPixelBufferGetWidth(last.0) != CVPixelBufferGetWidth(pixels)
+                || CVPixelBufferGetHeight(last.0) != CVPixelBufferGetHeight(pixels) {
+                lock.withLock { reshaped &+= 1 }
+            }
             newest = (pixels, shape)
         } else {
             guard CVPixelBufferGetHeight(pixels) > CVPixelBufferGetWidth(pixels),
@@ -600,6 +607,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     var onReady: (() -> Void)?
     var onEnd: ((String?) -> Void)?
     var hasFrame: Bool { media?.hasFrame ?? false }
+    var shapes: Int { media?.shapes ?? 0 }
     var latestFrame: CGImage? { media?.latestFrame }
     var lastFrameAt: TimeInterval { media?.lastFrameAt ?? 0 }
     var lastAudioAt: TimeInterval { media?.lastAudioAt ?? 0 }

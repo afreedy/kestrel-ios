@@ -4,7 +4,7 @@ enum State { case live, background, ready }
 struct FakeApp {var applicationState=State.background;var isProtectedDataAvailable=true}
 struct Capture {
     var latestFrame:Int?=1;var lastAudioAt=0.0;var level:Float=0
-    var pose:ScreenPose?
+    var pose:ScreenPose?,shapes=0
     mutating func follow(_ next:ScreenPose){pose=next}
 }
 final class Report {
@@ -39,6 +39,7 @@ class Feed {
     let ticket=UUID(),app=FakeApp()
     var phase=State.live,now=4.0,lastContext=0.0,changed=0.0,pid:Int32=42,revision:UInt64=1
     var capture:Capture?=Capture(),driver:FlightDriver?=FlightDriver(),tunnel:Route?=Route(),session:Feed?=Feed()
+    var poseAskedAt=0.0,poseShapes=0
     var retiredReads=[String:Int](),link:Report?=Report()
     var lastApp:String?,outside:Int32=0,stranger:Int32?,stuck=false,switches=0
     var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
@@ -121,10 +122,28 @@ class Feed {
         let padPortrait=ScreenPose(id:1,width:2048,height:2732,turn:0,screens:1,rotates:true)
         let padLandscape=ScreenPose(id:1,width:2048,height:2732,turn:1,screens:1,rotates:true)
         t.link?.marks=[];t.link?.facts=[]
-        t.capture?.pose=padPortrait;phone.pose=padLandscape
+        t.capture?.pose=padPortrait;phone.pose=padPortrait
+        // Each question is a connection, so a still iPad is asked once a second.
+        t.advance(t.now+1)
+        try await Task.sleep(for:.milliseconds(700))
+        let settled=phone.asked
+        phone.pose=padLandscape
+        try await Task.sleep(for:.milliseconds(900))
+        precondition(phone.asked==settled && t.capture?.pose==padPortrait)
+        // Frames in a new shape are followed at once, on the same clock. No answer
+        // is not an answer, so it asks again.
+        phone.pose=nil;t.capture?.shapes+=1
+        for _ in 0..<200 where phone.asked<settled+2 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(phone.asked>=settled+2)
+        phone.pose=padLandscape
         for _ in 0..<200 where t.capture?.pose != padLandscape {try await Task.sleep(for:.milliseconds(25))}
         precondition(t.revision==5 && t.link?.marks==["turn"])
         precondition(t.link?.facts==["1 · using 1 · 2048x2732 turned 1"])
+        // A half turn keeps the shape. The next second finds it.
+        phone.pose=ScreenPose(id:1,width:2048,height:2732,turn:3,screens:1,rotates:true)
+        t.advance(t.now+1)
+        for _ in 0..<200 where t.capture?.pose?.turn != 3 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.capture?.pose?.turn==3 && t.revision==6)
         // Nothing asked for two minutes ends a call. Work, a question, an answer
         // being read or the owner's voice keep it, and nothing else limits it.
         t.monitor?.cancel()

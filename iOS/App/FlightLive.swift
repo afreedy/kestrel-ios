@@ -83,6 +83,7 @@ import AVFAudio
     private var lastAudit=0.0
     private var pid:Int32=0
     private var revision:UInt64=0
+    private var poseAskedAt:TimeInterval=0,poseShapes=0
     private var pending=false
     /// A requested switch changes the app in front once, a moment later.
     private var arriving=0.0
@@ -893,7 +894,7 @@ import AVFAudio
                 case .replaceDriver:front=await self.replaceDriver(id,old:driver)
                 }
                 guard self.ticket==id else {continue}
-                await self.followFold(id,driver:driver)
+                if self.poseDue {await self.followFold(id,driver:driver)}
                 guard self.ticket==id else {continue}
                 if let front,front.valid {
                     let resumed=self.recovery.paused
@@ -907,13 +908,23 @@ import AVFAudio
         }
     }
 
+    /// Each question is a connection of its own. A foldable is asked every time.
+    /// An iPad is asked at once when its frames change shape, and otherwise once
+    /// a second, for a half turn that leaves the shape alone.
+    private var poseDue:Bool {
+        capture?.pose?.folds == true || capture?.shapes != poseShapes || now-poseAskedAt >= 1
+    }
     /// Foldables and iPads can change screen or orientation at any time.
     /// Follow the lit screen, and drop what was meant for the old one.
     private func followFold(_ id:UUID,driver:FlightDriver) async {
         let known=capture?.pose
-        guard known?.adapts == true || (known == nil && DeviceForm.pad),
-              let next=await driver.readPose(),
-              ticket==id,self.driver===driver,next != known else {return}
+        guard known?.adapts == true || (known == nil && DeviceForm.pad) else {return}
+        let shapes=capture?.shapes ?? 0
+        poseAskedAt=now
+        guard let next=await driver.readPose(),ticket==id,self.driver===driver else {return}
+        // Only an answer settles a new shape. Without one, the next look asks again.
+        poseShapes=shapes
+        guard next != known else {return}
         link?.fact("Screens",next.note)
         link?.mark(next.folds ? "fold" : "turn",note:"using \(next.id) turned \(next.turn)")
         let since=now

@@ -7,14 +7,15 @@ final class AppNames:@unchecked Sendable {
     deinit {flight_names_free(list)}
 }
 
-/// Inputs run one at a time. Foreground lookups and app names have queues of
-/// their own, so a slow answer never holds up a tap. Close waits for all three.
+/// Inputs run one at a time. Foreground lookups, app names and orientation have
+/// queues of their own, so a slow answer never holds up a tap. Close waits for all.
 /// Revocation uses the native cancellation flag so a pending gesture can
 /// release its contact.
 final class FlightDriver:@unchecked Sendable {
     private let work=DispatchQueue(label:"Kestrel • paired device",qos:.userInitiated)
     private let looks=DispatchQueue(label:"Kestrel • foreground",qos:.userInitiated)
     private let labels=DispatchQueue(label:"Kestrel • app names",qos:.userInitiated)
+    private let turns=DispatchQueue(label:"Kestrel • orientation",qos:.userInitiated)
     let names:AppNames
     init(names:AppNames=AppNames()){self.names=names}
     private let link=TestRun()
@@ -74,7 +75,7 @@ final class FlightDriver:@unchecked Sendable {
     var pose:ScreenPose? {poseLock.withLock{shown}}
     /// Asks which screen is lit, beside the inputs. Touches follow the answer.
     @discardableResult func readPose(budget:UInt32=1500)async->ScreenPose? {
-        await run(on:looks) { [self] in
+        await run(on:turns) { [self] in
             guard !stopped,let device=link.device,let raw=flight_screen_read(device,budget) else {return nil}
             defer {rr_string_free(raw)}
             let n=strnlen(raw,4097)
@@ -123,6 +124,7 @@ final class FlightDriver:@unchecked Sendable {
     func close()async {
         stop()
         await run(on:labels) {}
+        await run(on:turns) {}
         await run(on:looks) { [self] in
             if let context {flight_context_free(context);self.context=nil}
         }

@@ -77,12 +77,15 @@ struct SpeedCheckView: UIViewControllerRepresentable {
             await driver.prepare()
             note("prepare", spread([now - t]))
             _ = await driver.current(budget: 3800)
+            // As in a call. Without it, drags on a turned iPad go sideways.
+            if DeviceForm.pad { await driver.readPose() }
             await lookups("lookupHere", driver)
             await taps("tap", driver)
             await scrolls("scroll", driver)
             await busy(driver)
             await typing("type", driver)
             await frames()
+            await turns(driver)
             await trip(driver)
         } catch { note("error", (error as? FlightFault)?.label ?? "\(error)") }
         await link.driver.close()
@@ -283,6 +286,16 @@ struct SpeedCheckView: UIViewControllerRepresentable {
         }
         note("frameConvert", spread(convert)); note("frameContrast", spread(contrast))
         note("frameOutline", spread(outline)); note("framePhoto", spread(photo)); note("framePrepare", spread(prepare))
+    }
+    /// What only an iPad does: ask which way up it is.
+    private func turns(_ driver: FlightDriver) async {
+        guard DeviceForm.pad else { return }
+        var asked = [Double]()
+        for _ in 0..<10 {
+            let t = now
+            if await driver.readPose() != nil { asked.append(now - t) }
+        }
+        note("padTurnRead", spread(asked))
     }
     static func picture(_ width: Int, _ height: Int) -> CVPixelBuffer? {
         var made: CVPixelBuffer?
