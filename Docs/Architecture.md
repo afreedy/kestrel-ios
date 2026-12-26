@@ -68,13 +68,13 @@ Under Advanced the owner can name any OpenRouter model and change what is sent w
 
 Setup offers both accounts. Connect ChatGPT comes first, and Use OpenRouter instead opens `RouterPage`, which signs in through OpenRouter or takes a key its owner copied, once OpenRouter accepts it.
 
-### Two screens
+### Two screens and iPad rotation
 
-An iPhone Duo has an outer and an inner screen, each with its own touch panel. Only one is lit. The panel keeps its own frame when the picture turns, so an open phone held sideways has a picture a quarter turn from its panel.
+An iPhone Duo has an outer and an inner screen, each with its own touch panel. Only one is lit. An iPad has one screen that rotates freely between portrait and landscape. In both cases, the touch panel keeps its own frame when the picture turns, so a rotated screen has a picture a quarter turn from its panel.
 
-`Screen.rs` asks the phone which of its own screens is lit, its size and its turn. On a phone with two, the session asks again after each foreground check. When the answer changes, touches go to the lit panel, steps meant for the other screen are dropped, and nothing is tapped until the model has the new picture.
+`Screen.rs` asks the device which of its own screens is lit, its size and its turn. On a foldable or iPad, the session asks again after each foreground check. When the answer changes, touches follow the active panel and turn, steps meant for the previous view are dropped, and nothing is tapped until the model has the new picture.
 
-`ScreenPose.swift` finds the lit screen in a shared frame by comparing shapes only: a plain frame, one iOS already turned, a part iOS points to, or one with black bars. iOS doesn’t document which it sends on this phone. A call keeps the picture size it began with, so the other screen gets bars around it, and taps on the bars are refused. Phones with one screen use none of this and still need to be upright.
+`ScreenPose.swift` finds the lit screen in a shared frame by comparing shapes only: a plain frame, one iOS already turned, a part iOS points to, or one with black bars. A Skydive call keeps the picture size it began with, so rotating or folding adds bars around it, and taps on the bars are refused. Single-screen iPhones use none of this and stay on their portrait fast path.
 
 The touch rules were measured on real phones by [pinky](https://github.com/DIYgod/pinky/pull/147) and [pymobiledevice3](https://github.com/doronz88/pymobiledevice3/pull/2188).
 

@@ -1,8 +1,8 @@
 <p align="center"><img src="Docs/Images/kestrel-logo.svg" alt="Kestrel logo" width="96" height="96"></p>
 
-<h1 align="center">Kestrel for iPhone</h1>
+<h1 align="center">Kestrel for iPhone &amp; iPad</h1>
 
-<p align="center">Say what you want. Kestrel taps, swipes, types and switches apps on your iPhone, using the AI you already pay for.</p>
+<p align="center">Say what you want. Kestrel taps, swipes, types and switches apps on your iPhone or iPad, using the AI you already pay for.</p>
 
 <p align="center"><a href="Docs/Setup.md"><b>Set up</b></a> · <a href="https://kestrel-lyart-ten.vercel.app">Website</a> · <a href="Docs/Planner.md">How it works</a> · <a href="Docs/Troubleshooting.md">Fix a problem</a> · <a href="PRIVACY.md">Privacy</a></p>
 
@@ -17,7 +17,7 @@
 
 ## What it does
 
-- **Runs on the iPhone.** The app sees the screen and sends taps to the same phone. No cable or test runner is needed after setup.
+- **Runs on your iPhone or iPad.** The app sees the screen and sends taps to the same device, in portrait or landscape on iPad. No cable or test runner is needed after setup.
 - **Uses the AI you have.** Claude Code, Codex or Antigravity on your Mac, a ChatGPT plan, an API key, or your own server.
 - **Keeps your voice on the phone.** Speech becomes text on the iPhone. The AI gets your words and pictures of the screen.
 - **Plans several steps at once.** The app does each step and checks it, and asks the AI again only when the screen isn't what the plan expected.
@@ -27,7 +27,7 @@ Try “Play a cooking video on YouTube”, “Find a coffee shop open near me”
 
 ## Quick start
 
-You need an Apple Silicon Mac with Xcode 27.3 and an iPhone on iOS 27 or later. The [setup guide](Docs/Setup.md) covers every step, including free Apple accounts.
+You need an Apple Silicon Mac with Xcode 27.3 and an iPhone or iPad on iOS / iPadOS 27 or later. The [setup guide](Docs/Setup.md) covers every step, including free Apple accounts.
 
 ```bash
 git clone https://github.com/afreedy/kestrel-ios.git

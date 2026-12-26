@@ -3,11 +3,11 @@ import Foundation
 /// What a model is told. The rules never change during a call, so services can
 /// keep them ready and only read what is new.
 enum PlanPrompt {
-    static func rules(folds: Bool = false, extra: String = "", typing: String = TypingLayout.current.instructions) -> String {
+    static func rules(folds: Bool = false, device: String = "iPhone", extra: String = "", typing: String = TypingLayout.current.instructions) -> String {
         """
-        You run this unlocked iPhone for its owner by voice. Given their words and a screen picture, reply with a plan: one JSON object per line, nothing else (no fences or prose). Each line runs as soon as you finish it, so emit the first line immediately.\(folds ? " This iPhone folds and may show black bars; only use the screen between them." : "")
+        You run this unlocked \(device) for its owner by voice. Given their words and a screen picture, reply with a plan: one JSON object per line, nothing else (no fences or prose). Each line runs as soon as you finish it, so emit the first line immediately.\(folds ? " This iPhone folds and may show black bars; only use the screen between them." : "")
 
-        Words come from speech recognition and may be misheard (e.g. "show P" = Shopee). Infer what makes sense on this phone; ask only if genuinely ambiguous.
+        Words come from speech recognition and may be misheard (e.g. "show P" = Shopee). Infer what makes sense on this \(device); ask only if genuinely ambiguous.
 
         STEPS
         {"do":"open","app":"Settings"}  Open/switch app by Home Screen name (timers/alarms: Clock).

@@ -40,9 +40,9 @@ mod screen_tests {
 
     #[test]
     fn a_duo_shows_the_screen_in_use() {
-        assert_eq!(pose(&duo(false, "rot0")), Some(Pose { id: 1, width: 1398, height: 2034, turn: 0, screens: 2 }));
+        assert_eq!(pose(&duo(false, "rot0")), Some(Pose { id: 1, width: 1398, height: 2034, turn: 0, frame_turn: 0, screens: 2 }));
         for (turned, turn) in [("rot0", 0), ("rot90", 1), ("rot180", 2), ("rot270", 3), ("sideways", 0)] {
-            assert_eq!(pose(&duo(true, turned)), Some(Pose { id: 2, width: 1878, height: 2670, turn, screens: 2 }), "{turned}");
+            assert_eq!(pose(&duo(true, turned)), Some(Pose { id: 2, width: 1878, height: 2670, turn, frame_turn: turn, screens: 2 }), "{turned}");
         }
     }
     #[test]
@@ -52,13 +52,25 @@ mod screen_tests {
         one.remove("external");
         let mut all = vec![one];
         all.extend(others());
-        assert_eq!(pose(&said(all)), Some(Pose { id: 1, width: 1206, height: 2622, turn: 0, screens: 1 }));
+        assert_eq!(pose(&said(all)), Some(Pose { id: 1, width: 1206, height: 2622, turn: 0, frame_turn: 0, screens: 1 }));
     }
     #[test]
     fn a_panel_mounted_turned_counts() {
         let mut d = display(2, (1878.0, 2670.0), true, "rot270");
         d.insert("nativeOrientation".into(), "rot90".into());
         assert_eq!(pose(&said(vec![d])).unwrap().turn, 0);
+    }
+    #[test]
+    fn ipad_single_screen_reports_all_orientations() {
+        for (turned, turn) in [("rot0", 0), ("rot90", 1), ("rot180", 2), ("rot270", 3)] {
+            let mut all = vec![display(1, (2048.0, 2732.0), true, turned)];
+            all.extend(others());
+            assert_eq!(pose(&said(all)), Some(Pose { id: 1, width: 2048, height: 2732, turn, frame_turn: turn, screens: 1 }), "{turned}");
+        }
+        // Real iPad14,6 landscapeLeft: nativeSize=[2732, 2048], currentOrientation=rot0, nativeOrientation=rot270.
+        let mut land = display(1, (2732.0, 2048.0), true, "rot0");
+        land.insert("nativeOrientation".into(), "rot270".into());
+        assert_eq!(pose(&said(vec![land])), Some(Pose { id: 1, width: 2732, height: 2048, turn: 3, frame_turn: 0, screens: 1 }));
     }
     #[test]
     fn nothing_useful_is_no_screen() {

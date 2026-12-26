@@ -13,8 +13,10 @@ struct Pose {
     id: i64,
     width: u32,
     height: u32,
-    /// Quarter turns clockwise that set the panel's own picture upright.
+    /// Quarter turns clockwise that map upright touches to the panel's digitizer.
     turn: u8,
+    /// Quarter turns clockwise from the framebuffer's own orientation to upright.
+    frame_turn: u8,
     /// The phone's own screens. A TV or a virtual display isn't one.
     screens: usize,
 }
@@ -37,11 +39,13 @@ fn pose(displays: &plist::Value) -> Option<Pose> {
         .iter().filter_map(|d| d.as_dictionary()).filter(own).count();
     let shown = shown_display(displays)?;
     let (width, height) = screen_size(displays)?;
+    let frame_turn = quarter(shown, "currentOrientation");
     Some(Pose {
         id: shown.get("displayId").and_then(|v| v.as_signed_integer()).unwrap_or(1),
         width,
         height,
-        turn: (quarter(shown, "nativeOrientation") + quarter(shown, "currentOrientation")) & 3,
+        turn: (quarter(shown, "nativeOrientation") + frame_turn) & 3,
+        frame_turn,
         screens,
     })
 }
@@ -93,7 +97,7 @@ pub unsafe extern "C" fn flight_screen_read(dev: *mut RRDevice, timeout_ms: u32)
         Ok(pose)
     });
     match answer {
-        Ok(p) => c_string(format!(r#"{{"ok":true,"id":{},"width":{},"height":{},"turn":{},"screens":{}}}"#, p.id, p.width, p.height, p.turn, p.screens)),
+        Ok(p) => c_string(format!(r#"{{"ok":true,"id":{},"width":{},"height":{},"turn":{},"frameTurn":{},"screens":{}}}"#, p.id, p.width, p.height, p.turn, p.frame_turn, p.screens)),
         Err(reason) => error(&reason),
     }
 }

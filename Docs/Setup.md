@@ -1,12 +1,12 @@
-# Set up Kestrel for iPhone
+# Set up Kestrel for iPhone & iPad
 
-Four parts: prepare the Mac, install the app, pair the iPhone, connect your AI. The first build compiles everything and took about five minutes on an M-series Mac with 10 cores.
+Four parts: prepare the Mac, install the app, pair the device, connect your AI. The first build compiles everything and took about five minutes on an M-series Mac with 10 cores.
 
 ## What you need
 
 - An Apple Silicon Mac with [Xcode 27.3](https://developer.apple.com/xcode/), opened once so it can finish installing
 - [Homebrew](https://brew.sh)
-- An iPhone on iOS 27 or later, and a cable
+- An iPhone or iPad on iOS / iPadOS 27 or later, and a cable
 - An Apple account. A free one works with [one extra app](#free-apple-account)
 - An AI to plan with: Claude Code, Codex or Antigravity on your Mac, a ChatGPT plan, an API key, or your own server
 

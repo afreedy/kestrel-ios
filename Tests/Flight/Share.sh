@@ -9,5 +9,5 @@ grep -q 'struct ScreenItem' "$work/Item.swift"
 sed -i '' '1i\
 import CoreGraphics
 ' "$work/Item.swift"
-swiftc -swift-version 5 -parse-as-library iOS/App/SharePress.swift "$work/Item.swift" Tests/Flight/Share.swift -o "$work/share"
+swiftc -swift-version 5 -parse-as-library iOS/App/SharePress.swift iOS/App/ScreenPose.swift "$work/Item.swift" Tests/Flight/Share.swift -o "$work/share"
 "$work/share"

@@ -103,7 +103,13 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(ScreenFinder.find("9:41", in: page) == .none, "the status bar is not the page")
         check(ScreenFinder.find("Dlsplay", in: [item("Display", 0.4)]) == ScreenFinder.find("Display", in: [item("Display", 0.4)]), "letters that look alike")
         let twice = [item("Wi-Fi", 0.3), ScreenItem(words: "Wi-Fi", box: CGRect(x: 0.05, y: 0.29, width: 0.9, height: 0.06), control: true, on: true)]
-        if case .one(let found) = ScreenFinder.find("Wi-Fi", in: twice) { check(found.on == true && found.press.x > 0.8, "a switch is pressed at its knob") } else { check(false, "read twice is one") }
+        if case .one(let found) = ScreenFinder.find("Wi-Fi", in: twice) {
+            check(found.on == true && found.press.x > 0.8, "a switch is pressed at its knob")
+            check(abs(found.press(pad: true).x - 0.91) < 0.001, "an iPad switch row presses near its right edge")
+        } else { check(false, "read twice is one") }
+        let splitRow = ScreenItem(words: "Wi-Fi", box: CGRect(x: 0.35, y: 0.3, width: 0.6, height: 0.05), control: true, on: true)
+        check(abs(splitRow.press(pad: true).x - 0.91) < 0.001, "an iPad split-view detail switch presses its knob")
+        check(PlanPrompt.rules(device: "iPad").contains("unlocked iPad") && PlanPrompt.rules().contains("unlocked iPhone"), "prompt names the device")
         check(ScreenFinder.shows("Appearance", in: [item("APPEARANCE", 0.2)]) && !ScreenFinder.shows("Appear", in: [item("Appearance", 0.2)]), "whole words, any case")
     }
 

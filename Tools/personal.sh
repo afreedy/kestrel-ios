@@ -30,8 +30,10 @@ R
 cd "$src"
 xcodegen generate --spec personal.yml >/dev/null
 log="$repo/build/personal.log"
+dest="generic/platform=iOS"
+[[ -z "${DEVICE:-}" ]] || dest="id=$DEVICE"
 xcodebuild -project Personal.xcodeproj -scheme MobileDive -configuration "${CONFIG:-Release}" \
-    -destination "generic/platform=iOS" -derivedDataPath "$repo/build/personal" \
+    -destination "$dest" -derivedDataPath "$repo/build/personal" \
     -allowProvisioningUpdates build >"$log" 2>&1 || { grep -E "error:|requires|No profiles" "$log" | sort -u | tail -20; exit 1; }
 app="$repo/build/personal/Build/Products/${CONFIG:-Release}-iphoneos/MobileDive.app"
 codesign --verify --deep --strict "$app"

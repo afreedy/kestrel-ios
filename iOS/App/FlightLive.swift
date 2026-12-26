@@ -144,7 +144,7 @@ import AVFAudio
     }
     /// The phone locked. iOS closes its controls and the screen with it.
     func locked(){
-        finish(phase == .live ? .session("Your iPhone locked, so the call ended. Start again when you’re ready."):nil,code:"locked")
+        finish(phase == .live ? .session("Your \(DeviceForm.name) locked, so the call ended. Start again when you’re ready."):nil,code:"locked")
     }
 
     // MARK: Answering Skydive
@@ -344,7 +344,7 @@ import AVFAudio
                     Task {await ready.prepare()}
                     var pose=await ready.readPose()
                     if pose==nil {pose=await ready.readPose()}
-                    if let pose,pose.folds {path.fact("Screens",pose.note)}
+                    if let pose,pose.adapts {path.fact("Screens",pose.note)}
                     try check(id)
                     if app.applicationState != .active {try await waitActive(id,limit:6)}
                     path.mark("picker")
@@ -402,7 +402,7 @@ import AVFAudio
         status="iOS can’t open controls on cellular alone. Turn on Airplane Mode in Control Center, then close Control Center. You’ll turn it off again in a moment."
         try await waitPath(id,path:path,online:false)
         restoreData=path.kind != .wifi
-        status="Checking iPhone controls…"
+        status="Checking \(DeviceForm.name) controls…"
         path.mark("retry-after-change")
     }
 
@@ -592,7 +592,7 @@ import AVFAudio
     private func present(_ id:UUID,fromControl:Bool=false){
         let service=dial(), sound=microphone
         sound.use(service.voice)
-        let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.folds ? $0:nil}){data in sound.push(data)}
+        let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.adapts ? $0:nil},adapts:DeviceForm.pad){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
         (service as? PlanCall)?.prewarm(folds:driver?.pose?.folds == true,network:!fromControl)
         if fromControl {
@@ -907,13 +907,15 @@ import AVFAudio
         }
     }
 
-    /// A phone with two screens can be folded, opened or turned at any time.
-    /// Follow the lit screen, and drop what was meant for the other one.
+    /// Foldables and iPads can change screen or orientation at any time.
+    /// Follow the lit screen, and drop what was meant for the old one.
     private func followFold(_ id:UUID,driver:FlightDriver) async {
-        guard let known=capture?.pose,known.folds,let next=await driver.readPose(),
+        let known=capture?.pose
+        guard known?.adapts == true || (known == nil && DeviceForm.pad),
+              let next=await driver.readPose(),
               ticket==id,self.driver===driver,next != known else {return}
         link?.fact("Screens",next.note)
-        link?.mark("fold",note:"using \(next.id) turned \(next.turn)")
+        link?.mark(next.folds ? "fold" : "turn",note:"using \(next.id) turned \(next.turn)")
         let since=now
         capture?.follow(next)
         guard phase == .live else {return}
@@ -927,7 +929,11 @@ import AVFAudio
         guard tunnel?.connected==true,let data=try? PairStore.read() else {return nil}
         let replacement=FlightDriver(names:old.names)
         let opened=await replacement.open(data,port:FlightPort.remembered() ?? FlightPort.usual)
-        if opened.opening == .ready,old.pose?.folds == true {await replacement.readPose()}
+        if opened.opening == .ready,old.pose?.adapts == true || DeviceForm.pad {
+            if let nextPose=await replacement.readPose(),nextPose.adapts,nextPose != capture?.pose {
+                capture?.follow(nextPose)
+            }
+        }
         guard opened.opening == .ready,
               ticket==id,!Task.isCancelled,let front=await replacement.current(budget:2000),
               front.valid,ticket==id,phase == .live,driver===old,!Task.isCancelled else {
@@ -1234,7 +1240,7 @@ extension FlightLive {
                       self.tunnel?.connected==true,let hands=self.driver else {return}
                 let items=await hands.elements(budget:900) ?? []
                 guard !Task.isCancelled,self.ticket==id,self.phase == .sharing || self.phase == .connecting else {return}
-                if let spot=presses.next(SharePanel.read(items,app:name),at:self.now) {
+                if let spot=presses.next(SharePanel.read(items,app:name,pose:hands.pose),at:self.now) {
                     let sent=await hands.issue(.tap(Double(spot.x),Double(spot.y)),before:self.now+1.5)
                     if !said {said=true;self.link?.mark("share-pressed",note:"\(sent)")}
                 }
@@ -1312,10 +1318,10 @@ extension FlightLive {
         try checkControl(id)
         path.mark(state.stage)
         guard state == .ready else {
-            throw state.fault(afterInstall:false) ?? FlightFault.session("Open Kestrel to set up iPhone controls.")
+            throw state.fault(afterInstall:false) ?? FlightFault.session("Open Kestrel to set up \(DeviceForm.name) controls.")
         }
         Task {await control.prepare()}
-        if let pose=await pose,pose.folds {
+        if let pose=await pose,pose.adapts {
             try checkControl(id)
             capture?.follow(pose)
             path.fact("Screens",pose.note)

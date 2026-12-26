@@ -57,7 +57,7 @@ struct FlightView: View {
     private var action: some View {
         Button(
             model.repairSuggested || model.fault?.fix == .pair
-                ? "Pair again" : model.paired ? "Test one tap" : "Pair this iPhone"
+                ? "Pair again" : model.paired ? "Test one tap" : "Pair this \(DeviceForm.name)"
         ) {
             if model.paired && !model.repairSuggested && model.fault?.fix != .pair { model.test() } else { model.pair() }
         }.buttonStyle(FlightButton())
@@ -71,7 +71,7 @@ struct FlightView: View {
                     VStack(spacing: 12) {
                         Text(
                             model.title.isEmpty
-                                ? (model.paired ? "Ready for a tap" : "Pair this iPhone") : model.title
+                                ? (model.paired ? "Ready for a tap" : "Pair this \(DeviceForm.name)") : model.title
                         )
                         .font(FlightFont.serif(32)).tracking(-0.4)
                         .accessibilityAddTraits(.isHeader)
@@ -79,7 +79,7 @@ struct FlightView: View {
                             model.info.isEmpty
                                 ? (model.paired
                                     ? "Keep your hands off the blue target. Kestrel will tap it for you."
-                                    : "Pair this iPhone to try one tap here.") : model.info
+                                    : "Pair this \(DeviceForm.name) to try one tap here.") : model.info
                         )
                         .font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -122,7 +122,7 @@ struct FlightView: View {
                                 Text(
                                     model.paired
                                         ? "Stay on trusted Wi-Fi. This test uses a local VPN and may disconnect another VPN."
-                                        : "Approve in iOS Settings. The pairing stays on this iPhone."
+                                        : "Approve in \(DeviceForm.os) Settings. The pairing stays on this \(DeviceForm.name)."
                                 )
                                 .font(.footnote).foregroundStyle(FlightPalette.detail).lineSpacing(2)
                                 .fixedSize(horizontal: false, vertical: true)

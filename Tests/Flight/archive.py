@@ -20,7 +20,7 @@ def verify(b,identifier):
     assert i['CFBundleIdentifier']==identifier
     assert ('NSCameraUsageDescription' in i)==(b==root)
     if int(i['CFBundleVersion'])>=6:
-        assert i['UIDeviceFamily']==[1]
+        assert i['UIDeviceFamily']==[1,2]
         assert not any(path.name in ('BuildManifest.plist', 'Image.dmg', 'DeveloperImage')
                        or path.suffix in ('.trustcache', '.cryptex_info', '.root_hash')
                        for path in b.rglob('*'))

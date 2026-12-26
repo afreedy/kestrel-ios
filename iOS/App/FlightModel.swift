@@ -157,7 +157,11 @@ final class TestRun:@unchecked Sendable {
               v.isUserInteractionEnabled,v.bounds.width>80,v.bounds.height>80 else {return nil}
         let p=v.convert(CGPoint(x:v.bounds.midX,y:v.bounds.midY),to:w)
         guard w.hitTest(p,with:nil)===v else {return nil}
-        let nx=p.x/w.bounds.width,ny=p.y/w.bounds.height
+        let space=w.windowScene?.screen.coordinateSpace ?? w.coordinateSpace
+        let sp=v.convert(CGPoint(x:v.bounds.midX,y:v.bounds.midY),to:space)
+        let bounds=space.bounds
+        guard bounds.width>0,bounds.height>0 else {return nil}
+        let nx=sp.x/bounds.width,ny=sp.y/bounds.height
         guard (0.35...0.65).contains(nx),(0.3...0.7).contains(ny) else {return nil}
         return CGPoint(x:nx,y:ny)
     }
@@ -169,7 +173,10 @@ final class TestRun:@unchecked Sendable {
     }
     func test(){
         guard !busy,!pairing,paired,center() != nil else {
-            if !busy && !pairing {title="Show the target";info="Leave the blue target visible and try again."}
+            if !busy && !pairing {
+                title="Show the target"
+                info=DeviceForm.pad ? "Make Kestrel full screen with the blue target visible and try again." : "Leave the blue target visible and try again."
+            }
             return
         }
         busy=true;hit=false;touched=false;armed=false;fault=nil;title="Preparing";info="Stay in Kestrel."
@@ -193,10 +200,10 @@ final class TestRun:@unchecked Sendable {
                 mark("route-active")
                 try await waitActive(4)
                 guard center() != nil else {throw FlightFault.panelOpen}
-                run=connector.driver;title="Connecting";info="Keep the phone upright."
+                run=connector.driver;title="Connecting";info=DeviceForm.pad ? "Keep Kestrel open." : "Keep the phone upright."
                 try await connector.open(pairing)
                 let connection=connector.driver
-                if let pose=await connection.readPose(),pose.folds {path.fact("Screens",pose.note)}
+                if let pose=await connection.readPose(),pose.adapts {path.fact("Screens",pose.note)}
                 try Task.checkCancellation()
                 repairSuggested=false
                 mark("paired-service-ready")

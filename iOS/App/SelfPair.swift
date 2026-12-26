@@ -35,7 +35,7 @@ import UIKit
         self.completion = completion
         NotificationCenter.default.addObserver(self, selector: #selector(locked),
             name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
-        background = app.beginBackgroundTask(withName: "Pair this iPhone") { [weak self] in
+        background = app.beginBackgroundTask(withName: "Pair this \(DeviceForm.name)") { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 // Once iOS runs the continued task it keeps the app awake.
@@ -107,9 +107,10 @@ import UIKit
             }
             // Bonjour may be visible to peers on Wi-Fi. Reject remote endpoints
             // before passing the socket or any bytes to the pairing SDK.
+            // On iPad, Settings can be open beside Kestrel in Split View or windowed mode.
             guard PhoneAddress.isLocal(client),
                   UIApplication.shared.isProtectedDataAvailable,
-                  UIApplication.shared.applicationState != .active else {
+                  DeviceForm.pad || UIApplication.shared.applicationState != .active else {
                 Darwin.close(client)
                 return
             }
