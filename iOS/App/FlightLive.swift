@@ -1071,6 +1071,7 @@ import AVFAudio
             path?.fact("Call","\(Int(now-started)) s · \(taps) taps · \(switches) app switches · \(session?.errors ?? 0) Skydive errors")
         }
         if let shared=capture?.note {path?.fact("Shared picture",shared)}
+        if let heard=capture?.micNote {path?.mark("microphones",note:heard)}
         path?.mark(code,note:reason?.label)
         let restore=restoreData
         let oldDriver=driver,route=tunnel,screen=capture
