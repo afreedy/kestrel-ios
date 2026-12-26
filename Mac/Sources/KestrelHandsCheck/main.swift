@@ -11,6 +11,8 @@ struct KestrelHandsCheck {
         var dumpItems = false
         var showPoints = false
         var printIdle = false
+        var checkCancelDrag = false
+        var checkOverlay = false
         var steps = [String]()
 
         for arg in CommandLine.arguments.dropFirst() {
@@ -18,6 +20,8 @@ struct KestrelHandsCheck {
             case "--dump": dumpItems = true
             case "--points": showPoints = true
             case "--idle": printIdle = true
+            case "--check-cancel-drag": checkCancelDrag = true
+            case "--check-overlay": checkOverlay = true
             default: steps.append(arg)
             }
         }
@@ -28,6 +32,18 @@ struct KestrelHandsCheck {
         }
 
         let runner = MacHandsRunner()
+        if checkCancelDrag {
+            let res = await runner.checkCancelDrag()
+            print(String(format: "[%@] (%.1f ms) %@", res.cancelled ? "pass" : "fail", res.ms, res.note))
+            fflush(stdout)
+            return
+        }
+        if checkOverlay {
+            let res = await runner.checkOverlayExcluded()
+            print(String(format: "[%@] (%.1f ms) %@", res.excluded ? "pass" : "fail", res.ms, res.note))
+            fflush(stdout)
+            return
+        }
         if showPoints {
             runner.onPoint = { pt, kind in
                 print(String(format: "  point(%@): %.1f, %.1f", kind, pt.x, pt.y))

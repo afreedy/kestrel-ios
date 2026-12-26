@@ -1,4 +1,6 @@
+import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 import Testing
 @testable import KestrelMac
@@ -87,6 +89,24 @@ import Testing
         #expect(MacFinder.menuMatches("  format ", "Format"))
         #expect(!MacFinder.menuMatches("Save", "Save As…"))
     }
+
+    @Test func matchesThousandsFormattedNumbersAndNamedOperatorControls() {
+        let display = ScreenItem(words: "1,363", box: CGRect(x: 0.5, y: 0.3, width: 0.1, height: 0.04))
+        #expect(MacFinder.shows("1363", in: [display]))
+        #expect(MacFinder.shows("1,363", in: [display]))
+        // Commas followed by spaces or between words still separate tokens.
+        #expect(MacFinder.plain("1, 2, 3") == "1 2 3")
+        #expect(MacFinder.plain("foo,bar") == "foo bar")
+
+        let multiply = ScreenItem(words: "Multiply", box: CGRect(x: 0.6, y: 0.4, width: 0.04, height: 0.04), control: true)
+        let equals = ScreenItem(words: "Equals", box: CGRect(x: 0.6, y: 0.5, width: 0.04, height: 0.04), control: true)
+        let staticMultiply = ScreenItem(words: "Multiply", box: CGRect(x: 0.2, y: 0.2, width: 0.08, height: 0.03), control: false)
+        #expect(MacFinder.find("×", in: [multiply, equals]) == .one(multiply))
+        #expect(MacFinder.find("*", in: [multiply, equals]) == .one(multiply))
+        #expect(MacFinder.find("=", in: [multiply, equals]) == .one(equals))
+        // Non-control text "Multiply" should not be matched by symbol fallback.
+        #expect(MacFinder.find("×", in: [staticMultiply]) == .none)
+    }
 }
 
 @Suite struct HandsKeysTests {
@@ -156,6 +176,56 @@ import Testing
         #expect(MacScreen.toFraction(CGRect(x: -500, y: 100, width: 0, height: 20), on: leftDisplay.bounds) == nil)
     }
 
+    @Test func clipsAXNodesToEnclosingWindowAndScrollArea() {
+        let winClip = CGRect(x: 160, y: 140, width: 860, height: 480)
+        // Finder column scrolled off the right edge of the window (even though on the display).
+        let scrolledOff = CGRect(x: 1260, y: 245, width: 132, height: 22)
+        #expect(MacAX.clipFrame(scrolledOff, to: winClip) == nil)
+
+        // Small button barely peeking (3 px inside clip) is rejected.
+        let peeking = CGRect(x: 1017, y: 245, width: 80, height: 24)
+        #expect(MacAX.clipFrame(peeking, to: winClip) == nil)
+
+        // Visible button inside window keeps its frame.
+        let inside = CGRect(x: 220, y: 245, width: 100, height: 24)
+        #expect(MacAX.clipFrame(inside, to: winClip) == inside)
+
+        // Tall scrollable text area is clipped to the visible viewport so its midpoint stays inside.
+        let tallDoc = CGRect(x: 180, y: 160, width: 500, height: 3000)
+        let clipped = MacAX.clipFrame(tallDoc, to: winClip)
+        #expect(clipped == CGRect(x: 180, y: 160, width: 500, height: 460))
+    }
+
+    @Test func accurateOCRReadsTextPromptlyWithoutStalling() {
+        let width = 400, height = 120
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            Issue.record("Failed to create CGContext")
+            return
+        }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let attr = NSAttributedString(
+            string: "Kestrel 1363",
+            attributes: [.font: NSFont.systemFont(ofSize: 36, weight: .bold), .foregroundColor: NSColor.black]
+        )
+        let line = CTLineCreateWithAttributedString(attr)
+        ctx.textPosition = CGPoint(x: 24, y: 45)
+        CTLineDraw(line, ctx)
+        guard let img = ctx.makeImage() else {
+            Issue.record("Failed to create CGImage")
+            return
+        }
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let items = MacScreen.readTextAccurate(img)
+        let elapsed = ProcessInfo.processInfo.systemUptime - t0
+        #expect(MacFinder.shows("Kestrel 1363", in: items))
+        #expect(elapsed < 2.0)
+    }
+
     @Test func unicodeChunksKeepSurrogatePairsIntact() {
         let sample = "Hello 🌍🚀👨‍👩‍👧‍👦 你好世界!"
         let chunks = MacEvents.unicodeChunks(sample, maxUTF16: 8)
@@ -166,5 +236,72 @@ import Testing
             // Every chunk must decode cleanly without dangling surrogates.
             #expect(String(utf16CodeUnits: chunk, count: chunk.count).utf16.count == chunk.count)
         }
+    }
+
+    @Test func detectsSecureFieldsByRoleSubroleOrDescription() {
+        #expect(MacAX.isSecureRole(role: "AXSecureTextField", subrole: nil, roleDescription: nil))
+        #expect(MacAX.isSecureRole(role: "AXTextField", subrole: "AXSecureTextField", roleDescription: nil))
+        #expect(MacAX.isSecureRole(role: "AXTextField", subrole: nil, roleDescription: "secure text field"))
+        #expect(MacAX.isSecureRole(role: "AXTextField", subrole: nil, roleDescription: "Password Field"))
+        #expect(!MacAX.isSecureRole(role: "AXTextField", subrole: "AXSearchField", roleDescription: "search text field"))
+        #expect(!MacAX.isSecureRole(role: "AXButton", subrole: nil, roleDescription: "password button"))
+    }
+}
+
+@Suite(.serialized) struct HandsEventsSafetyTests {
+    @Test func everyPostedEventCarriesKestrelEventMark() async {
+        let lock = NSLock()
+        var captured: [(type: CGEventType, userData: Int64)] = []
+        await MacEvents.withEventSink({ ev in
+            lock.withLock {
+                captured.append((ev.type, ev.getIntegerValueField(.eventSourceUserData)))
+            }
+        }) {
+            MacEvents.move(to: CGPoint(x: 100, y: 100))
+            _ = await MacEvents.click(at: CGPoint(x: 120, y: 120), kind: .left)
+            _ = await MacEvents.click(at: CGPoint(x: 130, y: 130), kind: .right)
+            _ = await MacEvents.click(at: CGPoint(x: 140, y: 140), kind: .double)
+            _ = await MacEvents.pressChord(MacKeys.Chord(keyCode: 0, flags: .maskCommand))
+            _ = await MacEvents.typeUnicode("Hi 🚀\n你")
+            _ = await MacEvents.scroll(way: .down, far: .little, at: CGPoint(x: 200, y: 200))
+            _ = await MacEvents.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 220, y: 100))
+        }
+        let events = lock.withLock { captured }
+        #expect(events.count >= 30)
+        #expect(events.allSatisfy { $0.userData == kestrelEventMark })
+        #expect(events.contains { $0.type == .leftMouseDown })
+        #expect(events.contains { $0.type == .leftMouseUp })
+        #expect(events.contains { $0.type == .rightMouseDown })
+        #expect(events.contains { $0.type == .rightMouseUp })
+        #expect(events.contains { $0.type == .leftMouseDragged })
+        #expect(events.contains { $0.type == .keyDown })
+        #expect(events.contains { $0.type == .keyUp })
+        #expect(events.contains { $0.type == .scrollWheel })
+    }
+
+    @Test func cancellingMidDragAlwaysReleasesMouseButton() async {
+        let lock = NSLock()
+        var types: [CGEventType] = []
+        var marks: [Int64] = []
+        let finished = await MacEvents.withEventSink({ ev in
+            lock.withLock {
+                types.append(ev.type)
+                marks.append(ev.getIntegerValueField(.eventSourceUserData))
+            }
+        }) {
+            let dragTask = Task {
+                await MacEvents.drag(from: CGPoint(x: 100, y: 100), to: CGPoint(x: 500, y: 100))
+            }
+            // Wait until leftMouseDown has been posted, then cancel mid-drag.
+            try? await Task.sleep(nanoseconds: 130_000_000)
+            dragTask.cancel()
+            return await dragTask.value
+        }
+        let recorded = lock.withLock { types }
+        let recordedMarks = lock.withLock { marks }
+        #expect(finished == false)
+        #expect(recorded.contains(.leftMouseDown))
+        #expect(recorded.last == .leftMouseUp)
+        #expect(recordedMarks.allSatisfy { $0 == kestrelEventMark })
     }
 }

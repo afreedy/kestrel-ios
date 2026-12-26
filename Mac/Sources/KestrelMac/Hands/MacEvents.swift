@@ -4,6 +4,16 @@ import Foundation
 
 /// Posts marked CGEvents (mouse, keyboard, unicode, scroll, drag) and always releases held input on cancel.
 enum MacEvents {
+    private static let sinkLock = NSLock()
+    /// Test-only interceptor for marked CGEvents so unit tests can inspect every event without moving the real pointer.
+    private static var eventSink: ((CGEvent) -> Void)?
+
+    static func withEventSink<T>(_ sink: @escaping (CGEvent) -> Void, body: () async throws -> T) async rethrows -> T {
+        sinkLock.withLock { eventSink = sink }
+        defer { sinkLock.withLock { eventSink = nil } }
+        return try await body()
+    }
+
     private static func makeSource() -> CGEventSource? {
         let src = CGEventSource(stateID: .privateState)
         src?.userData = kestrelEventMark
@@ -12,6 +22,10 @@ enum MacEvents {
 
     private static func markAndPost(_ event: CGEvent) {
         event.setIntegerValueField(.eventSourceUserData, value: kestrelEventMark)
+        if let sink = sinkLock.withLock({ eventSink }) {
+            sink(event)
+            return
+        }
         event.post(tap: .cghidEventTap)
     }
 

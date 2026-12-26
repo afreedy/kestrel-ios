@@ -10,11 +10,24 @@ enum MacFinder {
     }
 
     static func plain(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-            .map { $0.isLetter || $0.isNumber ? String($0) : $0 == "'" || $0 == "\u{2019}" ? "" : " " }
-            .joined()
-            .split(separator: " ")
-            .joined(separator: " ")
+        let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        let chars = Array(folded)
+        var out = ""
+        out.reserveCapacity(chars.count)
+        for i in chars.indices {
+            let c = chars[i]
+            if c.isLetter || c.isNumber {
+                out.append(c)
+            } else if c == "'" || c == "\u{2019}" {
+                continue
+            } else if c == ",", i > 0, i + 1 < chars.count, chars[i - 1].isNumber, chars[i + 1].isNumber {
+                // Keep thousands-grouped numbers like "1,363" intact as "1363".
+                continue
+            } else {
+                out.append(" ")
+            }
+        }
+        return out.split(separator: " ").joined(separator: " ")
     }
 
     /// Characters OCR and UI fonts commonly confuse.
@@ -45,6 +58,16 @@ enum MacFinder {
         menuTitle(wanted) == menuTitle(title)
     }
 
+    /// Spoken AX names macOS uses on operator buttons (e.g. Calculator labels "×" as "Multiply").
+    private static let symbolControlNames: [String: String] = [
+        "+": "add",
+        "-": "subtract",
+        "×": "multiply",
+        "÷": "divide",
+        "=": "equals",
+        "%": "percent",
+    ]
+
     /// Exact match, then look-alike characters, then a word-boundary prefix of at least 60%.
     static func find(_ words: String, in items: [ScreenItem], near spot: CGPoint? = nil) -> Found {
         let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,7 +79,12 @@ enum MacFinder {
             if !exact.isEmpty { return pick(exact, near: spot) }
             let wantedSym = symbol(trimmed)
             let sym = items.filter { symbol($0.words) == wantedSym }
-            return pick(sym, near: spot)
+            if !sym.isEmpty { return pick(sym, near: spot) }
+            if let altName = symbolControlNames[wantedSym] {
+                let named = items.filter { $0.control && plain($0.words) == altName }
+                if !named.isEmpty { return pick(named, near: spot) }
+            }
+            return .none
         }
         let prepared = items.map { ($0, plain($0.words)) }
         let wantedAlike = alike(wanted)

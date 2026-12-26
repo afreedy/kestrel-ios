@@ -624,7 +624,8 @@ import Foundation
         var merged = MacFinder.merge(controls: axItems, ocr: fastOCR)
         var found = MacFinder.find(words, in: merged, near: target.spot)
         if case .none = found {
-            let accOCR = await Task.detached(priority: .userInitiated) { ScreenText.read(image, fast: false) }.value
+            let nonASCII = !words.allSatisfy(\.isASCII)
+            let accOCR = await Task.detached(priority: .userInitiated) { MacScreen.readTextAccurate(image, nonASCII: nonASCII) }.value
             merged = MacFinder.merge(controls: axItems, ocr: accOCR)
             found = MacFinder.find(words, in: merged, near: target.spot)
         }
@@ -676,7 +677,8 @@ import Foundation
                     let remaining = deadline - ProcessInfo.processInfo.systemUptime
                     if !accurateChecked && (remaining < 0.8 || !words.allSatisfy(\.isASCII)) {
                         accurateChecked = true
-                        let acc = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: false) }.value
+                        let nonASCII = !words.allSatisfy(\.isASCII)
+                        let acc = await Task.detached(priority: .userInitiated) { MacScreen.readTextAccurate(img, nonASCII: nonASCII) }.value
                         if MacFinder.shows(words, in: acc) { return true }
                     }
                 }
@@ -685,7 +687,8 @@ import Foundation
                    let img = try? await MacScreen.capture(display: context.display) {
                     let fast = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: true) }.value
                     if !fast.isEmpty && !MacFinder.shows(words, in: fast) {
-                        let acc = await Task.detached(priority: .userInitiated) { ScreenText.read(img, fast: false) }.value
+                        let nonASCII = !words.allSatisfy(\.isASCII)
+                        let acc = await Task.detached(priority: .userInitiated) { MacScreen.readTextAccurate(img, nonASCII: nonASCII) }.value
                         if !acc.isEmpty && !MacFinder.shows(words, in: acc) {
                             // Confirm after a short beat so transient animation frames don't false-positive.
                             try? await Task.sleep(nanoseconds: 80_000_000)
