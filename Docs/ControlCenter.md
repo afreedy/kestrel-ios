@@ -20,7 +20,7 @@ If setup isn’t finished, a notification says so. If Kestrel is already on scre
 ## How it works
 
 - `DiveControls` is a WidgetKit extension with the button and the Live Activity. The intent needs an unlocked iPhone and always runs in the app, never in the extension.
-- Order: sharing panel, screen and microphone samples, local route, controls, service. Nothing touches the VPN or the service before the owner approves. The microphone comes only from the approved share.
+- Order: sharing panel, screen and microphone samples, local route, controls, service. Nothing touches the VPN or the service before the owner approves. The microphone is used only during the approved share. Where iOS can't take the speaker's sound out of the shared one, the app opens its own beside it (see Other sound in [Architecture](Architecture.md)).
 - Input starts after the same app has been in front for 280 ms without a gap, checked again right before the first command. Port searches, network changes and repairs still need the app.
 - The button reads one Keychain item with the state of the call and its time. The group can’t reach the pairing or sign-in. A second item with one byte tells the app whether the button has seen the call end, so it can ask again. A state expires by itself if the app is gone.
 - The Live Activity shows the state and the time, nothing from the call.
