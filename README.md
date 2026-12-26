@@ -85,11 +85,14 @@ Read [Privacy](PRIVACY.md) and [Security](SECURITY.md) for the details.
 | [Control Center and Action button](Docs/ControlCenter.md) | Starting without opening the app |
 | [Planner and Mac bridge](Docs/Planner.md) | How requests are planned, checked and sent |
 | [Architecture](Docs/Architecture.md) | Pairing, the local route, capture and input |
+| [Kestrel on a Mac](Docs/Mac.md) | Building and using the Mac app |
 | [Development](Docs/Development.md) | Tests, releases and working on the code |
 
-## Kestrel for Mac
+## On a Mac
 
-[Kestrel for Mac](https://github.com/afreedy/kestrel) is a separate tool. It lets an agent on your Mac use an iPhone over USB or Wi-Fi through MCP. This app runs on the phone and listens to you.
+The same kestrel can work your Mac: press Control + Option + K and say what you want. It is newer than the iPhone app. See [Kestrel on a Mac](Docs/Mac.md).
+
+The [Kestrel MCP tool](https://github.com/afreedy/kestrel) is something else. It lets an agent on your Mac use an iPhone over USB or Wi-Fi.
 
 ## License
 
