@@ -771,6 +771,15 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
     /// Without HFP, which would put headphones into phone call sound for every app.
     private static let loud: AVAudioSession.CategoryOptions = [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP]
+    /// Music and videos from the speaker also reach the microphone, and drowned out
+    /// requests. iOS takes them out again, along with Kestrel's own voice. It does so after
+    /// its own speaker tuning, which the app can't, as that changes the sound too much.
+    /// Asked for every time, because a new category may forget it. Without the speaker
+    /// or on an older iPhone nothing changes.
+    private static func record(_ session: AVAudioSession) throws {
+        try session.setCategory(.playAndRecord, mode: .default, options: loud)
+        if session.isEchoCancelledInputAvailable { try? session.setPrefersEchoCancelledInput(true) }
+    }
     /// Where the sound goes, and whether it had to be moved. For the report.
     var onOutput: ((String) -> Void)?
     private var moves = 0
@@ -791,7 +800,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             // The same wish twice changes nothing, so take it back first.
             try? session.overrideOutputAudioPort(.none)
             if stuck > 2 { try? session.setActive(false) }
-            try session.setCategory(.playAndRecord, mode: .default, options: Self.loud)
+            try Self.record(session)
             try session.setActive(true)
             try session.overrideOutputAudioPort(.speaker)
         } catch { refused = " (\((error as NSError).code))" }
@@ -805,7 +814,10 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private func leaveEarpiece(_ moment: String) {
         guard stage == .starting || stage == .live, !systemSpeech, Self.audioOwner === self else { return }
         let session = AVAudioSession.sharedInstance()
-        func output() -> String { session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+") }
+        func output() -> String {
+            session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
+                + (session.isEchoCancelledInputEnabled ? ", echo cancelled" : "")
+        }
         let before = output()
         guard session.currentRoute.outputs.contains(where: { $0.portType == .builtInReceiver }) else {
             onOutput?("\(moment): \(before)")
@@ -816,7 +828,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         moves += 1
         var refused = ""
         do {
-            if session.category != .playAndRecord { try session.setCategory(.playAndRecord, mode: .default, options: Self.loud) }
+            if session.category != .playAndRecord { try Self.record(session) }
             try session.setActive(true)
             try session.overrideOutputAudioPort(.speaker)
         } catch {
@@ -832,10 +844,10 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             // Started from Control Center, where only playback was allowed so far. The
             // speaker has to be asked for before the microphone is shared. Asked
             // afterwards, iOS said yes and kept the sound on the earpiece.
-            if session.category != .playAndRecord { try? session.setCategory(.playAndRecord, mode: .default, options: Self.loud) }
+            if session.category != .playAndRecord { try? Self.record(session) }
             return
         }
-        try session.setCategory(.playAndRecord, mode: .default, options: Self.loud)
+        try Self.record(session)
         step = .activate
         do {
             try session.setActive(true)

@@ -1,6 +1,6 @@
 import Foundation
 
-// The two methods below are copied from PhoneCapture by Screens.sh.
+// The methods below are copied from PhoneCapture by Screens.sh.
 // Simulate the iPhone's refusal to activate audio after the picker appears.
 @MainActor final class UIApplication {
     enum State { case active, background }
@@ -20,6 +20,9 @@ import Foundation
     var category: Category? { categories.last }
     var active = false
     var refused = false
+    var isEchoCancelledInputAvailable: Bool { category == .playAndRecord }
+    var cancelled = 0
+    func setPrefersEchoCancelledInput(_ value: Bool) throws { cancelled += value ? 1 : 0 }
     func setCategory(_ category: Category, mode: Mode, options: [CategoryOptions]) throws {
         precondition(options.contains(.mixWithOthers))
         categories.append(category)
@@ -61,6 +64,7 @@ import Foundation
         session.refused = true
         try screen.configureAudio(&step)
         precondition(!screen.systemSpeech && session.categories == [.playback,.playback,.playAndRecord])
+        precondition(session.cancelled == 1, "media would drown out requests")
         audioOwner = nil
         try session.setActive(false)
 
@@ -72,7 +76,9 @@ import Foundation
 
         session.refused = false
         let manual = VoiceCapture()
+        session.cancelled = 0
         try manual.configureAudio(&step)
+        precondition(session.cancelled == 1, "media would drown out requests")
         precondition(session.categories.last == .playAndRecord && session.active && audioOwner === manual)
         print("PASS control output before approval, fallback, failed player cleanup and manual call audio")
     }
