@@ -20,6 +20,8 @@ import os
 
     private var active = false
     private var paused = false
+    /// What it was doing when it was told to wait.
+    private var phaseHeld = CallState.Phase.thinking
     private var earsRefused = false
     private var callEpoch: UInt64 = 0
     private var pendingTyped: String?
@@ -339,12 +341,13 @@ import os
         switch word {
         case .wait:
             voice.stop()
+            if state.phase != .paused { phaseHeld = state.phase }
             paused = true
             state.phase = .paused
         case .goOn:
             paused = false
             wakeUnheldWaiters()
-            state.phase = state.step.isEmpty ? .thinking : .acting
+            if state.phase == .paused { state.phase = phaseHeld }
         case .stop:
             voice.stop()
             early?.cancel(); early = nil
@@ -492,6 +495,7 @@ import os
         wakeUnheldWaiters()
         job = Array((unfinished + [words]).suffix(4))
 
+        state.step = ""
         work = Task { [weak self] in
             // Let any in-flight step finish cleanly before starting the next request.
             await before?.value
@@ -523,8 +527,7 @@ import os
             if request == nil { request = history.last }
         }
 
-        // Failed requests in a row, and answers in a row without a plan.
-        var strikes = 0, blanks = 0
+        var strikes = 0, blanks = Blanks()
         var headway = Headway(at: now), trail = Trail(), lastSteps = [String]()
         var ready = await takeEarly(words)
         early?.cancel(); early = nil
@@ -538,8 +541,8 @@ import os
                 return
             }
 
+            // The last step stays readable until the next one.
             state.phase = .thinking
-            state.step = ""
 
             let given = ready
             ready = nil
@@ -696,8 +699,7 @@ import os
                     return
                 }
                 text = "That wasn't a plan. Answer with one JSON object on each line."
-                blanks += 1
-                if blanks > 3 {
+                if blanks.another() {
                     answered = true
                     tell("I couldn’t work that out.")
                     return
@@ -705,7 +707,7 @@ import os
                 continue
             }
 
-            blanks = 0
+            blanks.over()
             history.append(.init(owner: false, wrote.joined(separator: "\n")))
             history = ModelTurn.shortened(history, keeping: request)
 

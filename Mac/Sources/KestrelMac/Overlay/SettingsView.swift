@@ -12,7 +12,7 @@ struct SettingsView: View {
     let onOpenPermissions: () -> Void
 
     @AppStorage("model") private var selectedModel = ""
-    @AppStorage("effort") private var selectedEffort = ""
+    @AppStorage("effort") private var selectedEffort = MacBrain.defaultEffort
     @AppStorage("speak") private var speakReplies = true
 
     @Bindable private var voices = VoiceStore.shared

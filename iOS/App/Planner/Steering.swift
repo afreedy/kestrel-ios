@@ -49,6 +49,23 @@ struct Headway {
     }
 }
 
+/// Answers in a row without a plan in them. A request that got through isn't one that was understood.
+struct Blanks {
+    private var row = 0
+    /// Whether it is time to give up.
+    mutating func another() -> Bool { row += 1; return row > 3 }
+    mutating func over() { row = 0 }
+}
+/// The screens one request has been to. Going round in circles isn't getting anywhere.
+struct Screens {
+    private var seen = [[UInt8]]()
+    mutating func new(_ outline: [UInt8]) -> Bool {
+        guard !seen.contains(where: { !ScreenPatch.differs($0, outline) }) else { return false }
+        seen.append(outline)
+        return true
+    }
+}
+
 /// Replies are read out loud, and the shared microphone hears them too. What it
 /// hears is the reply again, word after word. An answer only shares some of them:
 /// "book the later one" isn't "Should I book the earlier or the later one?"

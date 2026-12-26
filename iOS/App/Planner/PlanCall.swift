@@ -610,7 +610,7 @@ import Foundation
             all.append((PlanStep(act: .look), .held("")))
         }
 
-        var strikes = 0, steps = 0, headway = Headway(at: now)
+        var strikes = 0, steps = 0, headway = Headway(at: now), blanks = Blanks(), screens = Screens()
         var ready = opened == nil && all.isEmpty ? await takeEarly(words) : nil
         early?.cancel(); early = nil
         while !Task.isCancelled {
@@ -631,6 +631,7 @@ import Foundation
             }
             headway.sees()
             hands.saw(given?.image ?? image?.full)
+            let unseen = (given?.image ?? image?.full).map { screens.new(ScreenPatch.outline($0)) } ?? true
             let asking = now
             // Keep the exact sent prompt text byte-identical in history so automatic
             // prefix caching hits 100% on subsequent turns across all providers.
@@ -726,13 +727,13 @@ import Foundation
                 answered = !said.isEmpty
                 if answered { tell(said); return }
                 text = "That wasn't a plan. Answer with one JSON object on each line. The screen now:"
-                strikes += 1
-                if strikes > 3 { answered = true; tell("I couldn’t work that out."); return }
+                if blanks.another() { answered = true; tell("I couldn’t work that out."); return }
                 continue
             }
             history.append(.init(owner: false, wrote.joined(separator: "\n")))
             history = ModelTurn.shortened(history, keeping: request)
-            headway.turn(moved: changedAt >= asking && trace.contains { $0.step.acts && $0.outcome.fine }, at: now)
+            blanks.over()
+            headway.turn(moved: unseen && changedAt >= asking && trace.contains { $0.step.acts && $0.outcome.fine }, at: now)
             all += trace
             if trace.contains(where: { $0.step.acts && $0.outcome.fine }) { onStep?(trace.allSatisfy(\.outcome.fine) ? .success : .failed) }
             if let last = trace.last, last.step.ends {

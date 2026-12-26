@@ -523,6 +523,31 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(end.reply == "Test cap.")
     }
 
+    @Test func theLastStepStaysUpWhileTheNextPlanIsMade() async {
+        let state = CallState(), brain = FakeBrain(), body = FakeBody()
+        brain.handler = { _, index in
+            switch index {
+            case 0: FakeBrain.lines([#"{"do":"open","app":"Notes"}"#, #"{"do":"look"}"#])
+            case 1: FakeBrain.lines([#"{"do":"done","text":"Notes is open."}"#], delayMS: 300)
+            default: FakeBrain.lines([#"{"do":"done","text":"Second."}"#], delayMS: 300)
+            }
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        await call.start()
+        call.say("open Notes")
+        #expect(await waitUntil { brain.turns.count == 2 && state.phase == .thinking })
+        #expect(state.step == "Open Notes", "no flash between two plans")
+        call.pause()
+        #expect(state.phase == .paused)
+        call.resume()
+        #expect(state.phase == .thinking, "back to what it was doing")
+        #expect(await waitUntil { state.reply == "Notes is open." && state.step.isEmpty })
+        call.say("and another")
+        #expect(state.step.isEmpty, "a new request starts clean")
+        #expect(await waitUntil { state.reply == "Second." })
+        call.hangUp()
+    }
+
     @Test func brainFaultEndsInReadableFailedState() async {
         let body = FakeBody()
         let state = CallState()

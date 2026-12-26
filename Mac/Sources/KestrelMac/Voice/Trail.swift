@@ -5,14 +5,13 @@ import Foundation
 struct Trail {
     /// Moving pictures always look new. The same steps may go on that long with nothing else new.
     static let patience = 40
-    private var words = Set<String>(), pictures = [[UInt8]](), done = Set<String>(), onlyPicture = 0
+    private var words = Set<String>(), screens = Screens(), done = Set<String>(), onlyPicture = 0
 
     /// Whether this screen shows anything new. `steps` are what was just done to get here.
     mutating func leads(to look: MacLook, outline: [UInt8], after steps: [String]) -> Bool {
         var fresh = false
         for word in Self.words(look) where words.insert(word).inserted { fresh = true }
-        let picture = !pictures.contains { !ScreenPatch.differs($0, outline) }
-        if picture { pictures.append(outline) }
+        let picture = screens.new(outline)
         let other = !steps.isEmpty && done.insert(steps.joined(separator: "\n")).inserted
         if fresh || (picture && other) { onlyPicture = 0; return true }
         guard picture else { return false }

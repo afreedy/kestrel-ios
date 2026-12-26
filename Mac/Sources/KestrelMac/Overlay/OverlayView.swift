@@ -72,7 +72,9 @@ struct OverlayView: View {
         case .thinking, .acting:
             let step = state.step.trimmingCharacters(in: .whitespacesAndNewlines)
             if !step.isEmpty { return .step(step) }
-            return .none
+            // Until the first step, what is being worked on.
+            let heard = state.heard.trimmingCharacters(in: .whitespacesAndNewlines)
+            return heard.isEmpty ? .none : .heard(heard)
         case .listening:
             let heard = state.heard.trimmingCharacters(in: .whitespacesAndNewlines)
             if !heard.isEmpty { return .heard(heard) }
