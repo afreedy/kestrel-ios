@@ -97,8 +97,10 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
     private var _onLevel: (@Sendable (Double) -> Void)?
     private var feed: AsyncThrowingStream<MacHeard, Error>.Continuation?
     var prewarmed = 0
+    var openCount = 0
     var closed = 0
     var openError: Error?
+    var openGate: (() async throws -> Void)?
     var lastLoud = 0.0
 
     var muted: Bool {
@@ -114,6 +116,8 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
     func prewarm() async { lock.withLock { prewarmed += 1 } }
 
     func open() async throws -> AsyncThrowingStream<MacHeard, Error> {
+        lock.withLock { openCount += 1 }
+        if let gate = openGate { try await gate() }
         if let openError { throw openError }
         return AsyncThrowingStream { cont in
             lock.withLock { self.feed = cont }
@@ -652,5 +656,245 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         ears.emit("goodbye kestrel", final: true)
         #expect(await waitUntil { state.phase == .idle })
         #expect(ears.closed >= 1)
+    }
+
+    @Test func secondCallAfterHangingUpStartsFresh() async {
+        let body = FakeBody()
+        let state = CallState()
+        let brain = FakeBrain()
+        let ears = FakeEars()
+        let voice = FakeVoice()
+
+        brain.handler = { _, idx in
+            if idx == 0 {
+                return FakeBrain.lines([
+                    #"{"do":"open","app":"Safari"}"#,
+                    #"{"do":"done","text":"First call done."}"#,
+                ])
+            }
+            return FakeBrain.lines([
+                #"{"do":"open","app":"Notes"}"#,
+                #"{"do":"done","text":"Second call done."}"#,
+            ])
+        }
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: voice)
+        await call.start()
+        ears.emit("open Safari", final: true)
+        #expect(await waitUntil { state.reply == "First call done." && state.phase == .listening })
+        #expect(state.steps == 1)
+
+        call.hangUp()
+        #expect(state.phase == .idle)
+
+        await call.start()
+        #expect(state.phase == .listening)
+        #expect(state.steps == 0)
+        #expect(state.reply.isEmpty)
+        #expect(call.history.isEmpty)
+
+        ears.emit("open Notes", final: true)
+        #expect(await waitUntil { state.reply == "Second call done." && state.phase == .listening })
+        #expect(state.steps == 1)
+        // Second call must not carry over conversation history from the first call.
+        #expect(brain.turns.count == 2)
+        #expect(brain.turns[1].messages.count == 1)
+        call.hangUp()
+    }
+
+    @Test func callAfterFailureRecoversCleanly() async {
+        let body = FakeBody()
+        let state = CallState()
+        let brain = FakeBrain()
+        let ears = FakeEars()
+        let voice = FakeVoice()
+
+        var shouldFail = true
+        brain.handler = { _, _ in
+            if shouldFail {
+                return FakeBrain.failing(ProviderFault(kind: .allowance, code: "mac-allowance"))
+            }
+            return FakeBrain.lines([
+                #"{"do":"open","app":"Calculator"}"#,
+                #"{"do":"done","text":"Calculator ready."}"#,
+            ])
+        }
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: voice)
+        await call.start()
+        call.say("open Calculator")
+        #expect(await waitUntil {
+            if case .failed = state.phase { return true }
+            return false
+        })
+        #expect(!state.live)
+
+        // Start a fresh call after the failure.
+        shouldFail = false
+        await call.start()
+        #expect(state.phase == .listening)
+        #expect(state.live)
+        #expect(state.reply.isEmpty)
+
+        call.say("open Calculator")
+        #expect(await waitUntil { state.reply == "Calculator ready." && state.phase == .listening })
+        #expect(body.ran.count == 1)
+        call.hangUp()
+    }
+
+    @Test func hangUpWhileMicrophoneIsStillOpeningCancelsCleanly() async {
+        let body = FakeBody()
+        let state = CallState()
+        let brain = FakeBrain()
+        let ears = FakeEars()
+        let voice = FakeVoice()
+
+        var releaseOpen: CheckedContinuation<Void, Never>?
+        var openEntered = false
+        ears.openGate = {
+            openEntered = true
+            await withCheckedContinuation { cont in
+                releaseOpen = cont
+            }
+        }
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: voice)
+        let startTask = Task { await call.start() }
+        #expect(await waitUntil { openEntered && state.phase == .starting })
+
+        // Hang up while ears.open() is still suspended.
+        call.hangUp()
+        #expect(state.phase == .idle)
+
+        // Now let ears.open() finish; MacCall must immediately close ears and stay idle.
+        releaseOpen?.resume()
+        await startTask.value
+
+        #expect(state.phase == .idle)
+        #expect(ears.closed >= 2) // Once on hangUp(), once when late open() returned.
+        ears.emit("open Safari", final: true)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(brain.turns.isEmpty)
+        #expect(state.phase == .idle)
+    }
+
+    @Test func typedRequestsWorkWithMicrophoneMuted() async {
+        let body = FakeBody()
+        let state = CallState()
+        let brain = FakeBrain()
+        let ears = FakeEars()
+        let voice = FakeVoice()
+
+        brain.handler = { _, _ in
+            FakeBrain.lines([
+                #"{"do":"open","app":"Safari"}"#,
+                #"{"do":"done","text":"Opened Safari while muted."}"#,
+            ])
+        }
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: voice)
+        await call.start()
+        call.muted = true
+        #expect(state.muted == true)
+        #expect(ears.muted == true)
+        #expect(state.level == 0)
+
+        call.say("open Safari")
+        #expect(await waitUntil { state.reply == "Opened Safari while muted." && state.phase == .listening })
+        #expect(body.ran.count == 1)
+        #expect(state.muted == true)
+        #expect(state.level == 0)
+        call.hangUp()
+    }
+
+    @Test func typedRequestWorksWhenMicrophoneIsRefused() async {
+        let body = FakeBody()
+        let state = CallState()
+        let brain = FakeBrain()
+        let ears = FakeEars()
+        let voice = FakeVoice()
+
+        ears.openError = MacEars.Failure.micDenied
+        brain.handler = { _, _ in
+            FakeBrain.lines([
+                #"{"do":"open","app":"Safari"}"#,
+                #"{"do":"done","text":"Opened Safari without mic."}"#,
+            ])
+        }
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: voice)
+        await call.start()
+        // Call stays live in muted typed-only mode and explains microphone is off.
+        #expect(state.phase == .listening)
+        #expect(state.live)
+        #expect(state.muted == true)
+        #expect(state.reply.contains("Microphone access is turned off"))
+
+        // Typed request must still work end-to-end.
+        call.say("open Safari")
+        #expect(await waitUntil { state.reply == "Opened Safari without mic." && state.phase == .listening })
+        #expect(body.ran.count == 1)
+        #expect(state.steps == 1)
+        #expect(state.muted == true)
+        call.hangUp()
+    }
+
+    @Test func pauseThenNewRequestRunsAndEndsInListening() async {
+        let body = FakeBody()
+        let state = CallState()
+        let brain = FakeBrain()
+        let ears = FakeEars()
+        let voice = FakeVoice()
+
+        var step1Started = false
+        body.runHandler = { step in
+            if case .open("Notes") = step.act {
+                step1Started = true
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            return .did("ok")
+        }
+        brain.handler = { _, idx in
+            if idx == 0 {
+                return FakeBrain.lines([
+                    #"{"do":"open","app":"Notes"}"#,
+                    #"{"do":"keys","keys":"cmd+n"}"#,
+                    #"{"do":"done","text":"Notes done."}"#,
+                ])
+            }
+            if idx == 1 {
+                return FakeBrain.lines([
+                    #"{"do":"open","app":"Calculator"}"#,
+                    #"{"do":"done","text":"Opened Calculator."}"#,
+                ])
+            }
+            return FakeBrain.lines([
+                #"{"do":"open","app":"Finder"}"#,
+                #"{"do":"done","text":"Opened Finder."}"#,
+            ])
+        }
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: voice)
+        await call.start()
+
+        // (a) Pause mid-plan, then issue a new request -> replaces paused plan and finishes in .listening.
+        call.say("open Notes and make a new note")
+        #expect(await waitUntil { step1Started })
+        call.pause()
+        #expect(state.phase == .paused)
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(body.ran.count == 1)
+
+        call.say("open Calculator instead")
+        #expect(await waitUntil { state.reply == "Opened Calculator." && state.phase == .listening })
+        #expect(body.ran.count == 2)
+
+        // (b) Pause while idle, then issue a new request -> unpauses and completes.
+        call.pause()
+        #expect(state.phase == .paused)
+        call.say("open Finder")
+        #expect(await waitUntil { state.reply == "Opened Finder." && state.phase == .listening })
+        #expect(body.ran.count == 3)
+        call.hangUp()
     }
 }
