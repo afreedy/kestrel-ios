@@ -12,7 +12,7 @@ struct SettingsView: View {
 
     @AppStorage("model") private var selectedModel = ""
     @AppStorage("effort") private var selectedEffort = ""
-    @AppStorage("speakReplies") private var speakReplies = true
+    @AppStorage("speak") private var speakReplies = true
 
     @State private var shortcut: HotKeySpec
     @State private var shortcutNotice = ""

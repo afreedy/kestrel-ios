@@ -56,12 +56,11 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         }()
 
         let state = CallState()
-        let core = AppCore(
-            state: state,
-            makeCall: { FakeCall(state: $0, pinnedPhase: pinnedPhase) },
-            models: { FakeCall.demoModels }
-        )
-        core.demoMode = isDemo || pinnedPhase != nil
+        let demo = isDemo || pinnedPhase != nil
+        let core = demo
+            ? AppCore(state: state, makeCall: { FakeCall(state: $0, pinnedPhase: pinnedPhase) }, models: { FakeCall.demoModels })
+            : AppCore(state: state, makeCall: { MacCall(body: MacBody(), state: $0) }, models: { await MacBrain().models() })
+        core.demoMode = demo
         core.demoTyping = arguments.contains("--demo-typing")
         core.startIdle = arguments.contains("--idle")
         core.openFirstRunOnLaunch = arguments.contains("--first-run")
@@ -209,6 +208,8 @@ public final class AppCore: NSObject, NSApplicationDelegate {
 
         switch state.phase {
         case .idle:
+            // The call may have ended by itself, on a spoken goodbye.
+            activeCall = nil
             takeOverMonitor.stop()
             pointerOverlay.hide()
             overlay.hide()
@@ -242,8 +243,10 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     }
 
     func startCall() {
+        if case .failed = state.phase { activeCall?.hangUp(); activeCall = nil }
         if activeCall == nil {
             activeCall = makeCall(state)
+            state.phase = .starting
         }
         overlay.presentation.tookOver = false
         overlay.show()
