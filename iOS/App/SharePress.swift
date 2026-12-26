@@ -14,6 +14,18 @@ enum SharePanel: Equatable {
     /// Beside the panel, away from every button on it.
     static let beside = CGPoint(x: 0.07, y: 0.6)
 
+    /// On a turned iPad the panel's places come in the panel's own frame. Only a
+    /// reading in the right order counts, so trying both can't press elsewhere.
+    static func read(_ items: [ScreenItem], app: String, pose: ScreenPose?) -> SharePanel {
+        let plain = read(items, app: app)
+        guard plain == .gone, let pose, pose.rotates, pose.turn & 3 != 0 else { return plain }
+        return read(items.map { item in
+            var turned = item
+            turned.box = pose.uprighted(item.box)
+            return turned
+        }, app: app)
+    }
+
     static func read(_ items: [ScreenItem], app: String) -> SharePanel {
         func named(_ words: String) -> ScreenItem? { items.first { $0.words.caseInsensitiveCompare(words) == .orderedSame } }
         // Both have to be there: iOS's title and this app's own row under it.

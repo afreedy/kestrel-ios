@@ -65,6 +65,8 @@ async fn read(state:&mut State,budget:Duration)->Status<String> {
 const SWITCHES:[i64;2]=[40,41];
 const SELECTED:u64=1<<3;
 fn is_switch(e:&Element)->bool {e.traits & trait_bit::SWITCH != 0 || SWITCHES.contains(&e.xc_type)}
+/// The sharing panel's microphone is a button whose value says On or Off.
+fn is_sound(e:&Element)->bool {e.label=="Microphone" && e.traits & trait_bit::BUTTON != 0}
 /// Something with a name on the lit page. Keyboard keys and the status bar aren't.
 fn shown(e:&Element,pid:i64,width:f64,height:f64)->bool {
     let Some((x,y,w,h))=e.frame else {return false};
@@ -91,7 +93,7 @@ async fn elements(state:&mut State,budget:Duration)->Status<String> {
     for e in list.iter().skip(1).filter(|e|shown(e,root.pid,width,height)).take(250) {
         let (x,y,w,h)=e.frame.unwrap_or_default();
         let mut on="";
-        if is_switch(e) {
+        if is_switch(e) || is_sound(e) {
             let value=if !e.value.is_empty() {
                 e.value.clone()
             } else if e.object.is_some() {
@@ -102,7 +104,7 @@ async fn elements(state:&mut State,budget:Duration)->Status<String> {
             } else {
                 String::new()
             };
-            match value.as_str() {"1"=>on=r#","on":true"#,"0"=>on=r#","on":false"#,_=>{}}
+            match value.as_str() {"1"|"On"=>on=r#","on":true"#,"0"|"Off"=>on=r#","on":false"#,_=>{}}
         }
         let picked=if e.traits & SELECTED != 0 {r#","picked":true"#} else {""};
         let label:String=e.label.chars().take(160).collect();

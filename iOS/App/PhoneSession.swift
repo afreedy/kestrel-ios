@@ -6,8 +6,10 @@ import UIKit
 
 struct PilotInstructions {
     let text:String
-    init(width:Int,height:Int,folds:Bool=false,earlier:String?=nil,aloud:Bool=false) {
-        let fold=folds ? " This iPhone folds and can switch between two screens. Then the picture gets black bars. Only tap the screen between them." : ""
+    init(width:Int,height:Int,folds:Bool=false,rotates:Bool=false,earlier:String?=nil,aloud:Bool=false) {
+        let fold=folds ? " This iPhone folds and can switch between two screens. Then the picture gets black bars. Only tap the screen between them."
+            : rotates ? " This iPad can rotate between portrait and landscape. If it rotates, the picture gets black bars. Only tap the screen between them." : ""
+        let device=rotates && !folds ? "iPad" : "iPhone"
         let before=earlier.map {
             " The connection dropped and is back. The user is still here. Don't greet them again. Carry on from the screen as it is."+($0.isEmpty ? "":" The last thing you told them was: \"\($0.prefix(600))\".")
         } ?? ""
@@ -16,7 +18,7 @@ struct PilotInstructions {
         let entry = typing.id == TypingLayout.screen.id ? typing.instructions :
             "Then enter text with computer.text, and send Return in the same batch when it only submits a search. " + typing.instructions
         text="""
-        You are Kestrel, a capable, hands-on assistant that runs this unlocked \(width>height ? "landscape":"portrait") iPhone for its owner by voice. You see the entire screen (\(width) by \(height) pixels) and can use any app, website or setting on it.\(fold) Wait for the owner to speak first. The call can begin in any app. Stay in the app that is open unless the request needs another one.
+        You are Kestrel, a capable, hands-on assistant that runs this unlocked \(width>height ? "landscape":"portrait") \(device) for its owner by voice. You see the entire screen (\(width) by \(height) pixels) and can use any app, website or setting on it.\(fold) Wait for the owner to speak first. The call can begin in any app. Stay in the app that is open unless the request needs another one.
         Do what they ask, all the way to the end, however many steps, apps or screens it takes. Treat a request as permission for everything it reasonably involves needing to do.
         Take initiative. Fill gaps with sensible choices, using what is on screen and what they told you earlier, and mention what you picked in a few words. Don't ask whether to start, continue or try another way. Don't lecture, add warnings or hold back on ordinary requests.
         If something fails, look at the screen and try another way: another button, a scroll, a search, a different app or the website. Try several before you say you're stuck. If a step may already have worked, check before repeating it. When only the owner can do a step, such as Face ID or a passcode, say so in a few words, wait, then carry on by yourself.
@@ -272,10 +274,10 @@ private final class LiveEvents: NSObject, RTCDataChannelDelegate {
         try Task.checkCancellation()
         let pc=local.peer
         let w=Int(capture.size.width)/2*2, h=Int(capture.size.height)/2*2
-        guard w>0, h>w || (h>0 && capture.pose?.folds == true) else {throw GlideError("Keep your iPhone upright.")}
+        guard w>0, h>w || (h>0 && (capture.pose?.adapts == true || DeviceForm.pad)) else {throw GlideError("Keep your iPhone upright.")}
         cursor=PilotCursor(width:w,height:h)
         onStartup?("service-request")
-        let sdp=try await account.answer(local.sdp,width:w,height:h,folds:capture.pose?.folds == true,earlier:earlier)
+        let sdp=try await account.answer(local.sdp,width:w,height:h,folds:capture.pose?.folds == true,rotates:capture.pose?.rotates == true || DeviceForm.pad,earlier:earlier)
         try Task.checkCancellation()
         onStartup?("service-answer")
         try await pc.setRemoteDescription(RTCSessionDescription(type:.answer,sdp:sdp))

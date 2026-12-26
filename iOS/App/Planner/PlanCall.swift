@@ -96,13 +96,13 @@ import Foundation
     /// model/Mac bridge while the owner is dismissing the sharing panel.
     func prewarm(folds: Bool = false, network: Bool = true) {
         Task { await LocalEars.prewarm() }
-        if network { line.prewarm(rules: PlanPrompt.rules(folds: folds)) }
+        if network { line.prewarm(rules: PlanPrompt.rules(folds: folds, device: DeviceForm.name)) }
     }
 
     func connect(account: GlideAccount, capture: PhoneCapture, earlier: String?) async throws {
         guard line.book.order.contains(where: { ProviderVault.ready($0, line.book) }) else { throw GlideError.account("Connect \(line.book.chosen.name) first.") }
         self.capture = capture
-        line.prewarm(rules: PlanPrompt.rules(folds: capture.pose?.folds == true))
+        line.prewarm(rules: PlanPrompt.rules(folds: capture.pose?.folds == true, device: DeviceForm.name))
         var greeted = false, failures = 0
         while true {
             let ears = LocalEars(microphone)
@@ -142,7 +142,7 @@ import Foundation
                 if error is CancellationError || error is GlideError { throw error }
                 failures += 1
                 errors += 1
-                if !greeted || failures > 4 { throw error is FlightFault ? error : FlightFault.service("Speech on this iPhone stopped working.", by: "Apple") }
+                if !greeted || failures > 4 { throw error is FlightFault ? error : FlightFault.service("Speech on this \(DeviceForm.name) stopped working.", by: "Apple") }
                 onTrouble?("ears \(failures)")
                 try await Task.sleep(for: .milliseconds(200 * failures * failures))
             }
@@ -434,7 +434,7 @@ import Foundation
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, promptText: String)? in
             guard let self, let image = await self.picture(), !Task.isCancelled else { return nil }
-            let turn = ModelTurn(rules: PlanPrompt.rules(folds: self.capture?.pose?.folds == true),
+            let turn = ModelTurn(rules: PlanPrompt.rules(folds: self.capture?.pose?.folds == true, device: DeviceForm.name),
                                  messages: before + [.init(owner: true, promptText, image: image.small)])
             let stream = self.line.ask(turn)
             let queue = PlanLineQueue()
@@ -670,7 +670,7 @@ import Foundation
                     queue = given.queue
                     producer = given.producer
                 } else {
-                    let answer = line.ask(ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true),
+                    let answer = line.ask(ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true, device: DeviceForm.name),
                                                     messages: history + [.init(owner: true, sentPrompt, image: image?.small)]))
                     let q = PlanLineQueue()
                     queue = q
@@ -793,7 +793,7 @@ import Foundation
     static func explain(_ fault: ProviderFault, _ kind: ProviderKind) -> FlightFault {
         switch fault.kind {
         case .key where fault.code == "mac-account": .account("That account is signed out on your Mac. Pick another under Your AI.", at: kind.name)
-        case .key: kind == .mac ? .account("Your Mac didn’t accept this iPhone. Pair it again.", at: kind.name) : .account("\(kind.name) needs you to connect again.", at: kind.name)
+        case .key: kind == .mac ? .account("Your Mac didn’t accept this \(DeviceForm.name). Pair it again.", at: kind.name) : .account("\(kind.name) needs you to connect again.", at: kind.name)
         case .allowance: .service("Your \(kind.name) allowance has run out for now.", by: kind.name)
         case .model: .service("\(kind.name) can’t use that model. Choose another one.", by: kind.name)
         case .unreachable where fault.code == "mac-denied": .service("Kestrel isn’t allowed to reach your Mac. Turn on Local Network for it in Settings, Privacy & Security.", by: kind.name)

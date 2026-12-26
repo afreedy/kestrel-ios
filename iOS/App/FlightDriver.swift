@@ -78,13 +78,14 @@ final class FlightDriver:@unchecked Sendable {
             guard !stopped,let device=link.device,let raw=flight_screen_read(device,budget) else {return nil}
             defer {rr_string_free(raw)}
             let n=strnlen(raw,4097)
-            guard n>0,n<=4096,let next=try? JSONDecoder().decode(ScreenPose.self,from:Data(bytes:raw,count:n)) else {return nil}
+            guard n>0,n<=4096,var next=try? JSONDecoder().decode(ScreenPose.self,from:Data(bytes:raw,count:n)) else {return nil}
+            if DeviceForm.pad {next.rotates=true}
             poseLock.withLock{shown=next}
             return next
         }
     }
     private func spot(_ point:CGPoint)->CGPoint {
-        guard let pose,pose.folds else {return point}
+        guard let pose,pose.adapts else {return point}
         return pose.touch(point)
     }
     func support() async -> FlightSupport {

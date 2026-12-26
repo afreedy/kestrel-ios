@@ -231,13 +231,15 @@ extension PlanPhone {
             }
             guard case .one(let item) = found else { return nil }
             let before = phone.now
-            guard await send([.tap(item.press.x, item.press.y)], epoch: token) else { return nil }
+            let spot = item.press(pad: DeviceForm.pad)
+            guard await send([.tap(spot.x, spot.y)], epoch: token) else { return nil }
             await settle(since: before, least: 0.08, most: 0.6, rest: 0.08)
             return .did("")
         case .set(let target, let on):
             guard let words = target.words, let found = toggle(words, in: await phone.controls()) else { return nil }
             if found.on == on { return .already("\(words) was already \(on ? "on" : "off").") }
-            guard await send([.tap(found.press.x, found.press.y)], epoch: token) else { return nil }
+            let spot = found.press(pad: DeviceForm.pad)
+            guard await send([.tap(spot.x, spot.y)], epoch: token) else { return nil }
             return await met(on ? .on(words) : .off(words), within: 2, y: found.box.midY) ? .did("\(words) is \(on ? "on" : "off").")
                 : .unsure("\(words) was tapped, but it doesn't read as \(on ? "on" : "off").")
         default:
@@ -335,7 +337,7 @@ extension PlanPhone {
                     guard await further(0.2) else { break }
                     continue
                 }
-                return .success(item.press)
+                return .success(item.press(pad: DeviceForm.pad))
             case .several(let count): several = count
             case .none: several = 0
             }
@@ -371,7 +373,8 @@ extension PlanPhone {
             return .unsure("It was tapped, but its state can't be read. Check it on the new picture.")
         }
         if found.on == on { return .already("\(words) was already \(on ? "on" : "off").") }
-        guard await send([.tap(found.press.x, found.press.y)], epoch: epoch) else { return .held("The tap didn't arrive.") }
+        let spot = found.press(pad: DeviceForm.pad)
+        guard await send([.tap(spot.x, spot.y)], epoch: epoch) else { return .held("The tap didn't arrive.") }
         return await met(on ? .on(words) : .off(words), within: 2, y: found.box.midY) ? .did("\(words) is \(on ? "on" : "off").")
             : .unsure("\(words) was tapped, but it doesn't read as \(on ? "on" : "off").")
     }
@@ -394,7 +397,8 @@ extension PlanPhone {
             while let next = items.first(where: { wanted($0) && $0.on != sweep.on }) {
                 any = true
                 guard changed < 32 else { return .unsure("32 changed. There may be more.") }
-                guard await send([.tap(next.press.x, next.press.y)], epoch: epoch) else { return .unsure("\(changed) changed, then a tap didn't arrive.") }
+                let spot = next.press(pad: DeviceForm.pad)
+                guard await send([.tap(spot.x, spot.y)], epoch: epoch) else { return .unsure("\(changed) changed, then a tap didn't arrive.") }
                 guard await met(sweep.on ? .on(next.words) : .off(next.words), within: 2, y: next.box.midY) else {
                     return .unsure("\(changed) changed. \(next.words) was tapped, but doesn't read as \(sweep.on ? "on" : "off").")
                 }

@@ -15,7 +15,11 @@ struct ScreenItem: Equatable, Sendable {
     var picked = false
     var middle: CGPoint { CGPoint(x: box.midX, y: box.midY) }
     /// A switch in a list is described as its whole row. Only the knob reacts.
-    var press: CGPoint { on != nil && box.width > 0.5 ? CGPoint(x: min(box.maxX - 0.09, 0.95), y: box.midY) : middle }
+    var press: CGPoint { press(pad: false) }
+    func press(pad: Bool) -> CGPoint {
+        guard on != nil, box.width > (pad ? 0.35 : 0.5) else { return middle }
+        return CGPoint(x: min(box.maxX - (pad ? 0.04 : 0.09), pad ? 0.97 : 0.95), y: box.midY)
+    }
 }
 
 enum ScreenText {
@@ -127,7 +131,8 @@ enum ScreenFinder {
             let exact = items.filter { $0.words.trimmingCharacters(in: .whitespaces) == words }
             return pick(exact, near: spot)
         }
-        let body = items.filter { $0.box.midY > 0.055 }.map { ($0, plain($0.words)) }
+        let top = DeviceForm.pad ? 0.026 : 0.055
+        let body = items.filter { $0.box.midY > top }.map { ($0, plain($0.words)) }
         for test in [
             { (label: String) in label == wanted },
             { alike($0) == alike(wanted) },
@@ -154,7 +159,8 @@ enum ScreenFinder {
     static func shows(_ words: String, in items: [ScreenItem]) -> Bool {
         let wanted = plain(words)
         guard !wanted.isEmpty else { return items.contains { $0.words.contains(words) } }
-        let body = items.filter { $0.box.midY > 0.055 }.map { " " + plain($0.words) + " " }
+        let top = DeviceForm.pad ? 0.026 : 0.055
+        let body = items.filter { $0.box.midY > top }.map { " " + plain($0.words) + " " }
         return body.contains { $0.contains(" " + wanted + " ") } || body.contains { alike($0).contains(" " + alike(wanted) + " ") }
     }
 }

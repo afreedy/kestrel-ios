@@ -43,6 +43,12 @@ import Foundation
         check(inner(1).size(within:1536)==CGSize(width:1536,height:1080),"an open phone is wide")
         check(outer.size(within:1536)==CGSize(width:1056,height:1536),"a closed one is tall")
         check(ScreenPose(id:1,width:1206,height:2622,turn:0,screens:1).folds==false,"other phones don't fold")
+        check(ScreenPose(id:1,width:1206,height:2622,turn:0,screens:1).adapts==false,"single-screen phones stay on their own path")
+        let padPortrait=ScreenPose(id:1,width:2048,height:2732,turn:0,screens:1,rotates:true)
+        let padLandscape=ScreenPose(id:1,width:2048,height:2732,turn:1,screens:1,rotates:true)
+        check(!padPortrait.folds && padPortrait.adapts,"iPads adapt without folding")
+        check(padPortrait.size(within:1536)==CGSize(width:1152,height:1536),"portrait iPad size")
+        check(padLandscape.size(within:1536)==CGSize(width:1536,height:1152),"landscape iPad size")
         // Measured on an open iPhone Duo: where raw panel points landed.
         for (panel,seen) in [((0.25,0.25),(713.0,167.0)),((0.75,0.25),(713,501)),((0.25,0.75),(237,167))] {
             let at=inner(1).touch(CGPoint(x:seen.0/951,y:seen.1/669))
@@ -80,7 +86,11 @@ import Foundation
     static func pictures() {
         let media=Media()
         let aims=[CGPoint(x:0.2,y:0.3),CGPoint(x:0.8,y:0.15),CGPoint(x:0.35,y:0.9)]
-        for pose in [outer,inner(0),inner(1),inner(2),inner(3)] {
+        for pose in [outer,inner(0),inner(1),inner(2),inner(3),
+                     ScreenPose(id:1,width:2048,height:2732,turn:0,screens:1,rotates:true),
+                     ScreenPose(id:1,width:2048,height:2732,turn:1,screens:1,rotates:true),
+                     ScreenPose(id:1,width:2048,height:2732,turn:2,screens:1,rotates:true),
+                     ScreenPose(id:1,width:2048,height:2732,turn:3,screens:1,rotates:true)] {
             for aim in aims {
                 let panel=spot(pose.touch(aim),CGSize(width:pose.width/3,height:pose.height/3))
                 func find(_ image:CIImage,_ shape:Media.Shape,_ what:String) {
@@ -164,11 +174,33 @@ import Foundation
             }
             check(near(p,aim,0.012),"seen and tapped in the same place: \(p)")
         }
-        for size in [CGSize(width:1536,height:1080),CGSize(width:1056,height:1536)] {
+        for size in [CGSize(width:1536,height:1080),CGSize(width:1056,height:1536),CGSize(width:1536,height:1152),CGSize(width:1152,height:1536)] {
             let half=CIImage(color:.white).cropped(to:CGRect(x:0,y:0,width:size.width/2,height:size.height))
                 .composited(over:CIImage(color:.black).cropped(to:CGRect(origin:.zero,size:size)))
             check(ScreenFrame.hasContrast(CIContext().createCGImage(half,from:half.extent)!),"a wide screen is a screen")
         }
+        // An iPad starting in landscape and rotating to portrait keeps taps aligned.
+        let padCanvas=(w:1536,h:1152)
+        for padPose in [ScreenPose(id:1,width:2048,height:2732,turn:1,screens:1,rotates:true),
+                        ScreenPose(id:1,width:2048,height:2732,turn:0,screens:1,rotates:true)] {
+            let size=padPose.size(within:1536),aim=CGPoint(x:0.25,y:0.75)
+            let picture=CIContext().createCGImage(spot(aim,size),from:CGRect(origin:.zero,size:size))!
+            let sent=await SkydiveRenderer(width:padCanvas.w,height:padCanvas.h).prepare(picture,time:Date(),compareWith:nil)!
+            let image=CIContext().createCGImage(CIImage(cvPixelBuffer:sent.buffer),from:CGRect(x:0,y:0,width:padCanvas.w,height:padCanvas.h))!
+            let seen=brightest(image)
+            var cursor=PilotCursor(width:padCanvas.w,height:padCanvas.h).showing(ScreenFit.area(of:size,in:CGSize(width:padCanvas.w,height:padCanvas.h)))
+            guard case .action(.tap(let p))?=try? cursor.decode(["type":"computer.click","x":Double(seen.x)*Double(padCanvas.w),"y":Double(seen.y)*Double(padCanvas.h)],now:0) else {
+                return check(false,"iPad tap in a call")
+            }
+            check(near(p,aim,0.012),"iPad seen and tapped in the same place: \(p)")
+        }
+        // Real iPad14,6 landscapeLeft: framebuffer is already 2732x2048 (frameTurn=0) while digitizer is rot270 (turn=3).
+        let padLand=ScreenPose(id:1,width:2732,height:2048,turn:3,frameTurn:0,screens:1,rotates:true)
+        check(padLand.upright==CGSize(width:2732,height:2048),"iPad landscape framebuffer stays landscape: \(padLand.upright)")
+        let landPlan=ScreenFit.plan(CGSize(width:2732,height:2048),marked:0,content:[],pose:padLand,dark:{_ in false})
+        check(landPlan.turn==0,"iPad landscape frame is not rotated sideways: \(landPlan.turn)")
+        let landTouch=padLand.touch(CGPoint(x:0.966,y:0.06))
+        check(near(landTouch,CGPoint(x:0.94,y:0.966),0.002),"iPad landscape touch still maps via nativeOrientation rot270: \(landTouch)")
     }
 }
 

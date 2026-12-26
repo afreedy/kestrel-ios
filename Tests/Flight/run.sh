@@ -53,7 +53,7 @@ options:
 settings:
   base:
     SUPPORTED_PLATFORMS: iphonesimulator
-    TARGETED_DEVICE_FAMILY: '1'
+    TARGETED_DEVICE_FAMILY: '1,2'
     GENERATE_INFOPLIST_FILE: YES
     SWIFT_VERSION: '5.0'
     SWIFT_STRICT_CONCURRENCY: minimal
@@ -101,9 +101,10 @@ for runtime,devices in json.load(sys.stdin)["devices"].items():
         continue
     for device in devices:
         if (device.get("udid","").upper()==uid.upper() and device.get("isAvailable")
-            and device.get("state")=="Booted" and ".iPhone-" in device.get("deviceTypeIdentifier","")):
+            and device.get("state")=="Booted"
+            and (".iPhone-" in device.get("deviceTypeIdentifier","") or ".iPad-" in device.get("deviceTypeIdentifier",""))):
             sys.exit(0)
-sys.exit("FLIGHT_SIM_ID must identify a booted iOS 27 iPhone simulator")' "$sim"
+sys.exit("FLIGHT_SIM_ID must identify a booted iOS 27 iPhone or iPad simulator")' "$sim"
     echo "Reusing supplied simulator $sim"
 else
     # The tests don't depend on each other, so two phones share them.

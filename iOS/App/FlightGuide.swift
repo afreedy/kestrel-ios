@@ -29,21 +29,21 @@ struct FlightGuide: View {
     private var title: String {
         if device.pairing || device.busy { return device.title }
         if let fault { return fault.title }
-        if repair && !busy { return "Pair this iPhone again" }
+        if repair && !busy { return "Pair this \(DeviceForm.name) again" }
         if model.signingIn { return "Finish signing in" }
         if let t = model.supportStep.title { return t }
         if model.phase == .stopping { return model.status.isEmpty ? "Finishing up" : "Checking controls" }
         if model.phase != .idle { return "Checking controls" }
-        if !device.paired { return device.title.isEmpty ? "Your iPhone, by voice" : device.title }
+        if !device.paired { return device.title.isEmpty ? "Your \(DeviceForm.name), by voice" : device.title }
         if verified { return "Controls verified" }
-        return "Check this iPhone"
+        return "Check this \(DeviceForm.name)"
     }
     private var subtitle: String {
         if device.pairing || device.busy { return device.info }
         if let fault { return fault.message }
         if repair && !busy {
             return
-                "iOS didn’t accept the saved pairing. Your AI stays connected."
+                "\(DeviceForm.os) didn’t accept the saved pairing. Your AI stays connected."
         }
         if model.signingIn { return "Return here after approving in Safari." }
         if offer { return "One small download lets \(helper) tap, type and switch apps." }
@@ -67,12 +67,12 @@ struct FlightGuide: View {
         if fault != nil { return "" }
         if repair { return "Approve Kestrel in Settings → Privacy & Security → Developer Mode." }
         let files = "Setup may download 20.5\u{00A0}MB and send device details to Apple."
-        if !device.paired { return "Pairing stays on your iPhone. " + files }
+        if !device.paired { return "Pairing stays on your \(DeviceForm.name). " + files }
         if offer { return "20.5 MB from GitHub or jsDelivr. Apple receives device details to approve setup." }
         if verified && !model.signedIn {
             return model.brain == .skydive ? "Independent app. Sign-in may say Codex." : "Independent app."
         }
-        if complete { return "iOS asks to share your screen each time you start. Turn on Microphone and choose Share Entire Screen." }
+        if complete { return "\(DeviceForm.os) asks to share your screen each time you start. Turn on Microphone and choose Share Entire Screen." }
         return "Uses a local VPN, which may disconnect yours. " + files
     }
     private var mood: BirdMood { busy ? .working : complete ? .done : .low }
@@ -95,7 +95,7 @@ struct FlightGuide: View {
             } else if let fault {
                 FaultSteps(fault: fault)
             } else if device.pairing {
-                Text("If iOS needs a restart, confirm Developer Mode after unlocking, then pair again.").font(.subheadline)
+                Text("If \(DeviceForm.os) needs a restart, confirm Developer Mode after unlocking, then pair again.").font(.subheadline)
             }
             if !note.isEmpty {
                 Text(note).font(.footnote).opacity(0.85).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
@@ -177,12 +177,12 @@ struct FlightGuide: View {
                 button("Try again", "prepare", action: model.prepareControls)
             default:
                 if device.paired { button("Try again", "verify", action: check) }
-                else { button("Pair this iPhone", "pair", action: device.pair) }
+                else { button("Pair this \(DeviceForm.name)", "pair", action: device.pair) }
             }
         } else if repair {
             button("Pair again", "repair", action: device.pair)
         } else if !device.paired {
-            button("Pair this iPhone", "pair", action: device.pair)
+            button("Pair this \(DeviceForm.name)", "pair", action: device.pair)
         } else if offer {
             button("Download and install", "prepare", action: model.prepareControls)
         } else if !verified {

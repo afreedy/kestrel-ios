@@ -243,9 +243,9 @@ struct LiveView: View {
         switch model.phase {
         case .idle:
             if interrupted, let fault = model.fault { return fault.title }
-            if !setup.paired { return setup.title.isEmpty ? "Your iPhone, by voice" : setup.title }
+            if !setup.paired { return setup.title.isEmpty ? "Your \(DeviceForm.name), by voice" : setup.title }
             if model.checked { return "Controls verified" }
-            if shouldCheck { return "Check iPhone controls" }
+            if shouldCheck { return "Check \(DeviceForm.name) controls" }
             if !model.signedIn { return "Connect your account" }
             return micDenied ? "Microphone is off" : ""
         case .waking, .connecting: return model.checking ? "Checking controls" : "Warming up"
@@ -362,7 +362,7 @@ struct LiveView: View {
         } else if interrupted, let fault = model.fault, fault.fix == .pair {
             primary("Pair again", id: "repair", perform: setup.pair)
         } else if !setup.paired {
-            primary("Pair this iPhone", id: "pair", perform: setup.pair)
+            primary("Pair this \(DeviceForm.name)", id: "pair", perform: setup.pair)
         } else if shouldCheck {
             primary("Check connection", id: "verify", perform: model.checkConnection)
         } else if !model.signedIn {

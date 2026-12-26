@@ -93,6 +93,6 @@ enum FlightReport {
     }
     static var device:String {
         let v=ProcessInfo.processInfo.operatingSystemVersion
-        return "\(system("hw.machine")) · iOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion) (\(system("kern.osversion")))"
+        return "\(system("hw.machine")) · \(DeviceForm.os) \(v.majorVersion).\(v.minorVersion).\(v.patchVersion) (\(system("kern.osversion")))"
     }
 }

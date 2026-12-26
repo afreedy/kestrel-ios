@@ -20,6 +20,34 @@ import Foundation
         guard case .microphone = SharePanel.read(share + [item("Microphone", 0.7, w: 0.2, on: false)], app: "Kestrel") else { fatalError("microphone") }
         guard case .share = SharePanel.read(share + [item("Microphone", 0.7, w: 0.2, on: true)], app: "Kestrel") else { fatalError("microphone on") }
 
+        // As iPadOS 27 gave it in landscape on an iPad Pro: places on the 1024 x 1366
+        // panel, over the upright 1366 x 1024. The share button is at 683, 586.
+        func placed(_ words: String, _ x: Double, _ y: Double, _ w: Double, _ h: Double, on: Bool? = nil) -> ScreenItem {
+            ScreenItem(words: words, box: CGRect(x: x / 1366, y: y / 1024, width: w / 1366, height: h / 1024), control: true, on: on)
+        }
+        let pad = [placed("Screen Sharing", 532.5, 536, 20.5, 294), placed("Kestrel", 464, 536, 52, 294),
+                   placed("Share Entire Screen", 411.5, 536, 52, 294)]
+        func held(_ turn: Int, rotates: Bool = true) -> ScreenPose {
+            ScreenPose(id: 1, width: 2732, height: 2048, turn: turn, frameTurn: 0, screens: 1, rotates: rotates)
+        }
+        guard case .share(let there) = SharePanel.read(pad + [placed("Microphone", 160, 640.5, 91, 85, on: true)], app: "Kestrel", pose: held(3)) else { fatalError("landscape") }
+        precondition(abs(there.x * 1366 - 683) < 0.5 && abs(there.y * 1024 - 586.5) < 0.5)
+        guard case .microphone(let sound) = SharePanel.read(pad + [placed("Microphone", 160, 640.5, 91, 85, on: false)], app: "Kestrel", pose: held(3)) else { fatalError("landscape microphone") }
+        precondition(abs(sound.x * 1366 - 683) < 0.5 && abs(sound.y * 1024 - 818.5) < 0.5)
+        // Held the other way round, the same places are upside down: never pressed.
+        precondition(SharePanel.read(pad, app: "Kestrel", pose: held(1)) == .gone)
+        precondition(SharePanel.read(pad, app: "Kestrel", pose: held(3, rotates: false)) == .gone)
+        precondition(SharePanel.read(pad, app: "Other", pose: held(3)) == .gone)
+        // An upright panel reads as it always did.
+        precondition(SharePanel.read(share, app: "Kestrel", pose: held(3)) == SharePanel.read(share, app: "Kestrel"))
+        // Every turn undoes what a touch does.
+        for turn in 0..<4 {
+            let pose = ScreenPose(id: 1, width: 1000, height: 1000, turn: turn, frameTurn: 0, screens: 1, rotates: true)
+            let spot = pose.touch(CGPoint(x: 0.3, y: 0.8))
+            let back = pose.uprighted(CGRect(x: spot.x - 0.05, y: spot.y - 0.05, width: 0.1, height: 0.1))
+            precondition(abs(back.midX - 0.3) < 0.001 && abs(back.midY - 0.8) < 0.001)
+        }
+
         // Pressed once, waited for, closed once, and then left alone.
         var run = SharePresses()
         precondition(run.next(.gone, at: 100) == nil && !run.over)

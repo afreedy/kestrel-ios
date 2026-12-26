@@ -1,22 +1,50 @@
 import CoreGraphics
 import Foundation
 
-/// The lit screen of this phone. An iPhone Duo has two, each with a touch panel
-/// that keeps its own frame when the picture on it turns.
+/// Identifies iPad vs iPhone without touching UIKit or MainActor, so background
+/// capture, driver, and offline macOS tests share one thread-safe check.
+enum DeviceForm {
+    static let pad: Bool = {
+        if let sim = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"], !sim.isEmpty {
+            return sim.hasPrefix("iPad")
+        }
+        var size = 0
+        guard sysctlbyname("hw.machine", nil, &size, nil, 0) == 0, (1..<256).contains(size) else { return false }
+        var bytes = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.machine", &bytes, &size, nil, 0) == 0 else { return false }
+        return String(cString: bytes).hasPrefix("iPad")
+    }()
+    static var name: String { pad ? "iPad" : "iPhone" }
+    static var os: String { pad ? "iPadOS" : "iOS" }
+}
+
+/// The lit screen of this device. An iPhone Duo has two, and an iPad rotates
+/// freely; in both cases the touch panel keeps its own frame when the picture turns.
 struct ScreenPose: Equatable, Sendable, Decodable {
     let id: Int
     /// The panel in pixels, in its own frame.
     let width: Int
     let height: Int
-    /// Quarter turns clockwise that set the panel's own picture upright.
+    /// Quarter turns clockwise that map upright touches onto the hardware digitizer.
     let turn: Int
-    /// The phone's own screens.
+    /// Quarter turns clockwise from the framebuffer's own orientation to upright (currentOrientation).
+    var frameTurn: Int? = nil
+    /// The device's own screens.
     let screens: Int
+    /// True when a single-screen device rotates freely (iPad).
+    var rotates: Bool = false
+
+    private enum CodingKeys: String, CodingKey { case id, width, height, turn, frameTurn, screens }
 
     var folds: Bool { screens > 1 }
+    /// Whether capture, touches and supervision must follow screen or orientation changes.
+    var adapts: Bool { folds || rotates }
+    /// Quarter turns for the captured picture: iPadOS rotates nativeSize/framebuffer in place
+    /// (currentOrientation = rot0) while keeping the digitizer in nativeOrientation (e.g. rot270).
+    var pictureTurn: Int { (rotates && !folds) ? (frameTurn ?? turn) : turn }
     var panel: CGSize { CGSize(width: width, height: height) }
     /// The screen as its owner sees it.
-    var upright: CGSize { turn % 2 == 0 ? panel : CGSize(width: height, height: width) }
+    var upright: CGSize { pictureTurn % 2 == 0 ? panel : CGSize(width: height, height: width) }
     /// The upright screen with its longer side at most `limit`, in even pixels.
     func size(within limit: CGFloat) -> CGSize {
         let scale = min(1, limit / max(upright.width, upright.height))
@@ -31,6 +59,19 @@ struct ScreenPose: Equatable, Sendable, Decodable {
         case 2: return CGPoint(x: 1 - p.x, y: 1 - p.y)
         case 3: return CGPoint(x: 1 - p.y, y: p.x)
         default: return p
+        }
+    }
+    /// The reverse of `touch`, for a control iPadOS placed on the panel instead of
+    /// the upright screen. Its own pages do that in landscape, while still giving
+    /// the upright size, so the fractions came from the wrong sides.
+    func uprighted(_ box: CGRect) -> CGRect {
+        let sides = turn % 2 == 0 || upright.height <= 0 || upright.width <= 0 ? 1 : upright.width / upright.height
+        let b = CGRect(x: box.minX * sides, y: box.minY / sides, width: box.width * sides, height: box.height / sides)
+        switch turn & 3 {
+        case 1: return CGRect(x: 1 - b.maxY, y: b.minX, width: b.height, height: b.width)
+        case 2: return CGRect(x: 1 - b.maxX, y: 1 - b.maxY, width: b.width, height: b.height)
+        case 3: return CGRect(x: b.minY, y: 1 - b.maxX, width: b.height, height: b.width)
+        default: return box
         }
     }
     /// For the report: numbers and fixed words only.
@@ -64,7 +105,7 @@ enum ScreenFit {
                 return alike(turned, pose.upright) ? marked : nil
             }
             // An unmarked frame in the panel's shape is the panel's own.
-            if alike(shape, pose.panel) { return pose.turn }
+            if alike(shape, pose.panel) { return pose.pictureTurn }
             return alike(shape, pose.upright) ? 0 : nil
         }
         for part in content + [full] {
@@ -79,7 +120,7 @@ enum ScreenFit {
         // Stretched to the frame. Fractions of it still match the screen.
         if marked != 0 { return Plan(crop: full, turn: marked) }
         let sideways = (size.width > size.height) != (pose.panel.width > pose.panel.height)
-        return Plan(crop: full, turn: pose.turn % 2 != 0 && sideways ? 0 : pose.turn)
+        return Plan(crop: full, turn: pose.pictureTurn % 2 != 0 && sideways ? 0 : pose.pictureTurn)
     }
     static func alike(_ a: CGSize, _ b: CGSize) -> Bool {
         guard a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return false }

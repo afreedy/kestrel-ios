@@ -174,7 +174,10 @@ private final class SkyArtist: NSObject, MTKViewDelegate {
         work.addCompletedHandler { [free] _ in free.signal() }
         turn = (turn + 1) % 3
         let buffer = buffers[turn], all = buffer.contents().assumingMemoryBound(to: SkyVertex.self)
-        let scale = size.width / 393, wide = Double(size.width), high = Double(size.height)
+        let wide = Double(size.width), high = Double(size.height)
+        let scale = wide / 393
+        // Keep the exact iPhone scale on phones; cap bird scale by height on wider iPad layouts.
+        let birdScale = min(scale, high / 852 * 1.05)
         func quad(_ start: Int, _ x: Double, _ y: Double, _ w: Double, _ h: Double, _ lean: Double) {
             for (n, corner) in [(0.0, 0.0), (1, 0), (0, 1), (1, 0), (1, 1), (0, 1)].enumerated() {
                 all[start + n] = SkyVertex(place: SIMD2(Float(x + corner.0 * w + (1 - corner.1) * lean), Float(y + corner.1 * h)), from: SIMD2(Float(corner.0), Float(corner.1)), light: 1)
@@ -184,12 +187,15 @@ private final class SkyArtist: NSObject, MTKViewDelegate {
         quad(0, (wide - sw) / 2, (high - sh) / 2, sw, sh, 0)
         // Wider than the screen, so its edges stay out of sight as it sways.
         let gw = 444 * scale, gh = gw * Double(grass.height) / Double(grass.width)
-        quad(6, (wide - gw) / 2, high - gh, gw, gh, still ? 0 : -tan(frame.grass * .pi / 180) * gh)
-        // Taller phones get more sky above and below the bird.
+        let grassShown = min(gh, high * 0.34)
+        quad(6, (wide - gw) / 2, high - grassShown, gw, gh, still ? 0 : -tan(frame.grass * .pi / 180) * grassShown)
+        // Taller screens get more sky above and below the bird; wider landscape screens keep it clear of top guide copy.
         var placed = frame
-        placed.pose.y = frame.pose.y * high / (852 * scale)
-        BirdRig.write(placed, scale: scale, to: all + Self.flat)
-        let dotted = still ? 0 : trail(placed, scale: scale, density: Float(view.contentScaleFactor), to: all + Self.flat + BirdRig.vertexCount)
+        placed.pose.x = (frame.pose.x - 196.5) + wide / (2 * birdScale)
+        let birdY = frame.pose.y * high / (852 * birdScale)
+        placed.pose.y = wide > high ? max(birdY, high * 0.46 / birdScale) : birdY
+        BirdRig.write(placed, scale: birdScale, to: all + Self.flat)
+        let dotted = still ? 0 : trail(placed, scale: birdScale, density: Float(view.contentScaleFactor), to: all + Self.flat + BirdRig.vertexCount)
 
         var room = SIMD2(Float(wide), Float(high))
         pen.setVertexBuffer(buffer, offset: 0, index: 0)

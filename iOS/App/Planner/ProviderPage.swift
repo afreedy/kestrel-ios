@@ -17,7 +17,7 @@ struct ProviderSections: View {
             .id("\(book.chosen) \(accounts.chosen)")
         }
         if book.chosen == .mac, ProviderDesk.ready(.mac) { MacAccountRows(accounts: $accounts, model: book[.mac].model) }
-        FlightSection(title: "Who plans", footer: "\(book.chosen.maker) gets a picture of your screen and your words as text. Your voice stays on this iPhone.") {
+        FlightSection(title: "Who plans", footer: "\(book.chosen.maker) gets a picture of your screen and your words as text. Your voice stays on this \(DeviceForm.name).") {
             ForEach(ProviderKind.allCases, id: \.self) { kind in
                 NavigationLink { ProviderDetail(kind: kind, book: $book, signIn: signIn, changed: changed) } label: {
                     FlightRow(title: LocalizedStringKey(kind.name), note: LocalizedStringKey(kind.note)) {

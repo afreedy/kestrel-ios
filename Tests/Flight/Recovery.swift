@@ -117,6 +117,14 @@ class Feed {
         let asked=phone.asked
         for _ in 0..<200 where phone.asked<asked+2 {try await Task.sleep(for:.milliseconds(25))}
         precondition(t.capture?.pose==inner && t.revision==4)
+        // Rotating a single-screen iPad mid-call also updates the pose and bumps the view.
+        let padPortrait=ScreenPose(id:1,width:2048,height:2732,turn:0,screens:1,rotates:true)
+        let padLandscape=ScreenPose(id:1,width:2048,height:2732,turn:1,screens:1,rotates:true)
+        t.link?.marks=[];t.link?.facts=[]
+        t.capture?.pose=padPortrait;phone.pose=padLandscape
+        for _ in 0..<200 where t.capture?.pose != padLandscape {try await Task.sleep(for:.milliseconds(25))}
+        precondition(t.revision==5 && t.link?.marks==["turn"])
+        precondition(t.link?.facts==["1 · using 1 · 2048x2732 turned 1"])
         // Nothing asked for two minutes ends a call. Work, a question, an answer
         // being read or the owner's voice keep it, and nothing else limits it.
         t.monitor?.cancel()

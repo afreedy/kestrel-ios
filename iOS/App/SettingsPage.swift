@@ -45,7 +45,7 @@ struct SettingsPage: View {
         FlightPage(title: "Settings", close: close) {
             SettingsSummary(paired: paired, signedIn: signedIn, muted: microphone == .denied, brain: brain)
             FlightSection {
-                Status(title: "This iPhone", state: paired ? "Paired" : "Pair", good: paired,
+                Status(title: "This \(DeviceForm.name)", state: paired ? "Paired" : "Pair", good: paired,
                     id: "settings.pair") { go(.pair) }
                 Button { choosing = true } label: {
                     FlightRow(title: "Your AI", note: "\(brain == .plan ? "Plans with \(brain.account)" : brain.routed ? "Your own mix with \(mix.hands.name)" : "Skydive by OpenAI")") { RowArrow() }
@@ -53,7 +53,7 @@ struct SettingsPage: View {
                 .buttonStyle(RowButton()).accessibilityIdentifier("settings.brain")
                 Status(title: LocalizedStringKey(brain.account), state: signedIn ? "Connected" : "Connect", good: signedIn,
                     id: "account") { go(canSignIn ? .signIn : paired ? .guide : .pair) }
-                Status(title: "Microphone", note: microphone == .undetermined ? "iOS asks when you start your first call" : nil, state: microphone == .granted ? "On" : microphone == .denied ? "Turn on" : nil,
+                Status(title: "Microphone", note: microphone == .undetermined ? "\(DeviceForm.os) asks when you start your first call" : nil, state: microphone == .granted ? "On" : microphone == .denied ? "Turn on" : nil,
                     good: microphone == .granted ? true : microphone == .denied ? false : nil, leaves: true, id: "settings.mic",
                     action: AppSettings.open)
                 Status(title: "Notifications", note: "So \(brain.name) can ask you things while you use other apps",
@@ -66,10 +66,12 @@ struct SettingsPage: View {
                 Switch(title: "Share the screen for me", note: "Kestrel presses Share Entire Screen when a call starts", on: $presses)
                     .accessibilityIdentifier("flight.press")
                 StayChoice(brain: brain)
-                DisclosureGroup { Text(ActionButton.steps) } label: {
-                    FlightRow(title: "Action button", note: "Start a call with one press")
+                if !DeviceForm.pad {
+                    DisclosureGroup { Text(ActionButton.steps) } label: {
+                        FlightRow(title: "Action button", note: "Start a call with one press")
+                    }
+                    .disclosureGroupStyle(FlightDisclosure()).accessibilityIdentifier("flight.action")
                 }
-                .disclosureGroupStyle(FlightDisclosure()).accessibilityIdentifier("flight.action")
                 DisclosureGroup { Text(ControlButton.steps) } label: {
                     FlightRow(title: "Control Center", note: "Start a call without leaving your app")
                 }
@@ -80,7 +82,7 @@ struct SettingsPage: View {
             if paired {
                 FlightSection(title: "Something not working?",
                     footer: "Checks use a local VPN that may disconnect another VPN. No screen sharing or call.") {
-                    Step(title: "Check connection", note: "See if this iPhone can be controlled", id: "check") { go(.check) }
+                    Step(title: "Check connection", note: "See if this \(DeviceForm.name) can be controlled", id: "check") { go(.check) }
                     Step(title: "Test one tap", note: "Watch Kestrel tap a target", id: "test") { go(.test) }
                     Step(title: "Pair again", note: "If iOS stopped accepting this pairing", id: "settings.repair") { go(.pair) }
                     Step(title: "Setup guide", note: "Go through setup from the start", id: "guide") { go(.guide) }
@@ -123,7 +125,7 @@ private struct SettingsSummary: View {
     let muted: Bool
     let brain: Brain
     private var words: LocalizedStringKey {
-        if !paired { return "Pair this iPhone first" }
+        if !paired { return "Pair this \(DeviceForm.name) first" }
         if !signedIn { return "Connect \(brain.account) to start talking" }
         return muted ? "The microphone is off" : "Ready to go"
     }
@@ -198,7 +200,7 @@ private struct KeyboardChoice: View {
                     } footer: {
                         Text("Taps the keys you see. Slower, but works in any language.")
                     }
-                    Section("Match your iPhone’s keyboard") {
+                    Section("Match your \(DeviceForm.name)’s keyboard") {
                         ForEach(TypingLayout.layouts.filter {
                             query.isEmpty || $0.name.localizedStandardContains(query) || $0.id.hasPrefix(query.lowercased())
                         }) { choice($0) }
@@ -344,7 +346,7 @@ private struct SettingsPrivacy: View {
                 .confirmationDialog("Remove the pairing and local VPN?", isPresented: $removing, titleVisibility: .visible) {
                     Button("Remove pairing", role: .destructive, action: forget)
                 } message: {
-                    Text("Kestrel can’t control this iPhone until you pair again.")
+                    Text("Kestrel can’t control this \(DeviceForm.name) until you pair again.")
                 }
             }
         }

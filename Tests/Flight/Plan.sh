@@ -17,7 +17,7 @@ enum ProviderVault {
 }
 S
 sed '/^\/\/\/ Holds the sign-in/,$d' iOS/App/Planner/ChatGPTPlan.swift > "$work/ChatGPTPlan.swift"
-swiftc -swift-version 5 -parse-as-library iOS/App/{LaunchName,Channel,TypingLayout,FlightPolicy,PhoneMove,ScreenPatch,ThermalEnvelope}.swift \
+swiftc -swift-version 5 -parse-as-library iOS/App/{LaunchName,Channel,TypingLayout,FlightPolicy,PhoneMove,ScreenPatch,ScreenPose,ThermalEnvelope}.swift \
     iOS/App/Planner/{PlanStep,ScreenText,PlanExecutor,RouteMemory,PlanPrompt,Provider,Steering,VoiceGate}.swift \
     "$work/End.swift" "$work/Vault.swift" iOS/App/Planner/MacLink.swift "$work/ChatGPTPlan.swift" Tests/Flight/Plan.swift -o "$work/plan"
 if command -v node >/dev/null; then

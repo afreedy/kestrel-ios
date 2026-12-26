@@ -45,6 +45,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     }
 
     private let audio = CaptureAudio()
+    private let adapts: Bool
     private let fail: (String?, String?) -> Void
     private let lock = NSLock()
     private let renderLock = NSLock()
@@ -165,9 +166,9 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         let width = CVPixelBufferGetWidth(pixels)
         let height = CVPixelBufferGetHeight(pixels)
         guard width > 0, height > 0 else { return nil }
-        let ratio = min(1.0, 1536.0 / Double(height))
-        let dstW = ratio < 1.0 ? max(2, Int((Double(width) * ratio).rounded())) : width
-        let dstH = ratio < 1.0 ? max(2, Int((Double(height) * ratio).rounded())) : height
+        let ratio = min(1.0, 1536.0 / Double(max(width, height)))
+        let dstW = ratio < 1.0 ? max(2, Int((Double(width) * ratio / 2.0).rounded()) * 2) : width
+        let dstH = ratio < 1.0 ? max(2, Int((Double(height) * ratio / 2.0).rounded()) * 2) : height
         let dstRowBytes = dstW * 4
         let byteCount = dstRowBytes * dstH
 
@@ -285,11 +286,22 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         )
     }
 
-    init(pose: ScreenPose?, pcm: @escaping (Data) -> Void, fail: @escaping (String?, String?) -> Void) {
+    init(pose: ScreenPose?, adapts: Bool = false, pcm: @escaping (Data) -> Void, fail: @escaping (String?, String?) -> Void) {
+        self.adapts = adapts || pose?.adapts == true
         shown = pose
         sink = pcm
         self.fail = fail
         super.init()
+    }
+    /// Single-screen upright buffers without rotation/bars can use the fast Accelerate path.
+    private func canRenderFast(_ pixels: CVPixelBuffer, shape: Shape, pose: ScreenPose?) -> Bool {
+        guard adapts || pose?.adapts == true else { return true }
+        guard shape.marked == 0 else { return false }
+        guard let pose else { return true }
+        guard !pose.folds, shape.content.isEmpty else { return false }
+        let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+        if pose.turn == 0 { return ScreenFit.alike(size, pose.upright) }
+        return pose.turn % 2 == 1 && ScreenFit.alike(size, pose.upright) && !ScreenFit.alike(size, pose.panel)
     }
     var pose: ScreenPose? { lock.withLock { shown } }
     /// The phone was folded, opened or turned. Read the newest frame again.
@@ -332,20 +344,28 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                     return frame.rendered
                 }
             }
-            // Prefer Accelerate/vImage directly on BGRA buffers (background-safe,
-            // zero GPU, ~10x faster than software CIContext). Foldables fall back
-            // to CoreImage for dynamic black-bar cropping and rotation.
+            // Prefer Accelerate/vImage directly on BGRA/YUV buffers (background-safe,
+            // zero GPU, ~10x faster than software CIContext). Foldables and frames
+            // needing dynamic black-bar cropping or rotation fall back to CoreImage.
             let output: CGImage
-            if activePose?.folds != true, let fastImage = renderFast(pixels) {
+            if canRenderFast(pixels, shape: frame.shape, pose: activePose), let fastImage = renderFast(pixels) {
+                if let activePose, activePose.adapts {
+                    let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+                    described(ScreenFit.note(size, marked: frame.shape.marked, content: frame.shape.content,
+                                             plan: ScreenFit.Plan(crop: CGRect(origin: .zero, size: size), turn: 0)))
+                }
                 output = fastImage
             } else {
                 let image = CIImage(cvPixelBuffer: pixels)
                 let scaled: CIImage
-                if let activePose, activePose.folds {
+                if let activePose, activePose.adapts {
                     scaled = screen(image, frame.shape, pose: activePose)
                 } else {
-                    let ratio = min(1, 1536 / image.extent.height)
-                    scaled = ratio < 1 ? image.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio)) : image
+                    let turns: [CGImagePropertyOrientation] = [.up, .right, .down, .left]
+                    let oriented = frame.shape.marked == 0 ? image : image.oriented(turns[frame.shape.marked & 3])
+                    let ratio = min(1, 1536 / max(oriented.extent.width, oriented.extent.height))
+                    let origin = oriented.transformed(by: CGAffineTransform(translationX: -oriented.extent.minX, y: -oriented.extent.minY))
+                    scaled = ratio < 1 ? origin.transformed(by: CGAffineTransform(scaleX: ratio, y: ratio)) : origin
                 }
                 guard let rendered = renderer.createCGImage(scaled, from: scaled.extent.integral,
                                                             format: .RGBA8, colorSpace: space) else {
@@ -359,7 +379,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                 if current === frame && shown == activePose {
                     frame.rendered = output
                     frame.pose = activePose
-                    if activePose?.folds != true { frame.pixels = nil }
+                    if !adapts && activePose?.adapts != true { frame.pixels = nil }
                 }
                 return output
             }
@@ -474,7 +494,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         guard sample.dataReadiness == .ready, let pixels = sample.imageBuffer else { return }
         let orientation = (info?[.videoOrientation] as? NSNumber)?.uint32Value
         var shape = Shape()
-        if pose?.folds == true {
+        if adapts || pose?.adapts == true {
             shape = Self.shape(info, orientation: orientation)
             newest = (pixels, shape)
         } else {
@@ -646,10 +666,12 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         #endif
     }
 
-    /// Set for a phone with two screens. Others stay as they are.
+    /// Set for foldables and rotating devices (iPad). Single-screen iPhones stay nil.
     private(set) var pose: ScreenPose?
-    init(pose: ScreenPose? = nil, pcm: @escaping (Data) -> Void) {
+    private let adapts: Bool
+    init(pose: ScreenPose? = nil, adapts: Bool = DeviceForm.pad, pcm: @escaping (Data) -> Void) {
         self.pose = pose
+        self.adapts = adapts || pose?.adapts == true
         self.pcm = pcm
         super.init()
     }
@@ -881,19 +903,20 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             appliedInterval = initialInterval
             captureActive = true
             let points = filter.contentRect.size
-            if pose?.folds == true || points.width >= points.height {
+            let dynamic = adapts || pose?.adapts == true
+            if dynamic || points.width >= points.height {
                 content = "\(Int(points.width.rounded()))x\(Int(points.height.rounded())) at \(filter.pointPixelScale)x"
             }
-            if pose?.folds == true {
-                // Which screen this describes isn't certain, and the other one
-                // may light up later. Take whole frames and find it in them.
+            if dynamic {
+                // Which screen or orientation this describes may change later.
+                // Take whole frames and find the lit upright screen in them.
             } else if points.width > 0, points.height > 0 {
                 guard points.height > points.width else { end("Turn your iPhone upright and try again."); return }
                 let scale = min(max(1, CGFloat(filter.pointPixelScale)), 1536 / points.height)
                 config.width = max(2, Int((points.width * scale / 2).rounded()) * 2)
                 config.height = max(2, Int((points.height * scale / 2).rounded()) * 2)
             }
-            let output = PhoneMedia(pose: pose, pcm: pcm) { [weak self] message, diagnostic in
+            let output = PhoneMedia(pose: pose, adapts: dynamic, pcm: pcm) { [weak self] message, diagnostic in
                 Task { @MainActor in
                     guard let self, self.stage != .ended else { return }
                     self.streamError = diagnostic
@@ -929,8 +952,8 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                     } else {
                         unavailableSince = nil
                     }
-                    // Folding switches one screen off and the other on.
-                    let gap: TimeInterval = pose?.folds == true ? 6 : 2
+                    // Folding or rotating can pause frames briefly.
+                    let gap: TimeInterval = (adapts || pose?.adapts == true) ? 6 : 2
                     if (stage == .starting && now - start > 12) || now - (unavailableSince ?? now) > gap {
                         end("Screen sharing paused. Return to the app and try again.")
                         return
@@ -994,7 +1017,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         })
         notices.append(center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
                                            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.end("Your iPhone locked, so the call ended. Start again when you’re ready.") }
+            Task { @MainActor in self?.end("Your \(DeviceForm.name) locked, so the call ended. Start again when you’re ready.") }
         })
     }
 
