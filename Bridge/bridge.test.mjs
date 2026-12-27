@@ -1,6 +1,6 @@
 // Offline. The engines are stand-ins, so nobody's allowance is used.
 import { Antigravity, group } from './antigravity.mjs';
-import { Claude, content, ending, isContinuation, named, reason } from './claude.mjs';
+import { Claude, content, continuationScreen, ending, isContinuation, named, reason } from './claude.mjs';
 import { brief, Codex, lean, lump, newest, servers } from './codex.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,6 +37,15 @@ function makeFakeBin(dir, name, source) {
   return file;
 }
 
+test('only an identical image on a continuing session is omitted', () => {
+  const message = { owner: true, text: 'Look at this page.', image: Buffer.from([1, 2, 3]) };
+  const first = continuationScreen(message);
+  assert.equal(first.message, message);
+  assert.equal(continuationScreen({ ...message, image: 'AQID' }, first.id).message.image, null);
+  const changed = { ...message, image: Buffer.from([1, 2, 4]) };
+  assert.equal(continuationScreen(changed, first.id).message, changed);
+  assert.equal(continuationScreen(message).message.image, message.image);
+});
 test('the bridge answers its phone and nobody else', { timeout: 10_000 }, async t => {
   const server = serve(key, engines).listen(0, '127.0.0.1');
   t.after(() => server.close());

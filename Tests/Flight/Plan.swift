@@ -25,6 +25,7 @@ private func refused(_ line: String) -> String? {
     var pages = [String: Page](), at = "", sent = [Gesture](), spoken = [String](), describes = true
     /// Accepted by the phone but without any effect.
     var dead = false
+    var inputUnconfirmed = false
     var due: (Double, String)?
     private static func paint(_ shade: Double) -> CGImage {
         let page = CGContext(data: nil, width: 100, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -45,6 +46,7 @@ private func refused(_ line: String) -> String? {
     func perform(_ gesture: Gesture) async -> Bool {
         sent.append(gesture)
         now += 0.03
+        if inputUnconfirmed { return false }
         if dead { return true }
         switch gesture {
         case .open(let app): guard pages[app] != nil else { return false }; view += 1; due = (now + 0.2, app)
@@ -65,7 +67,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         format()
         finder()
         await executor()
-        try await memory()
+        try await memory(); try await directReceipt()
         try services()
         try signIn()
         try seal()
@@ -182,6 +184,36 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(!staleOk && p.sent.count == before, "stale fencing token rejected")
         let freshOk = await p.perform(.tap(0.2, 0.3), epoch: 5)
         check(freshOk && p.sent.count == before + 1, "current fencing token accepted")
+    }
+
+    @MainActor static func directReceipt() async throws {
+        let p = DrawnPhone()
+        p.pages["Settings"] = .init(items: [
+            ScreenItem(words: "Bluetooth", box: CGRect(x: 0.2, y: 0.3, width: 0.5, height: 0.1), control: true, on: false),
+        ])
+        p.go("Settings")
+        let hands = PlanExecutor(p)
+        let step = try PlanStep.read(#"{"do":"tap","on":"Bluetooth","set":"on"}"#)
+        p.inputUnconfirmed = true
+        let result = await hands.tryDirect(step)
+        if case .unsure = result { check(p.sent.count == 1, "uncertain toggle never posted twice") }
+        else { check(false, "uncertain input remains distinguishable from a lookup miss") }
+        p.inputUnconfirmed = false
+        p.dead = true
+        let unverified = await hands.tryDirect(step)
+        if case .unsure = unverified { check(p.sent.count == 2, "accepted toggle needs proof of state") }
+        else { check(false, "a posted toggle without proof needs a receipt") }
+        p.dead = false
+        p.pages["Settings"]?.items.append(
+            ScreenItem(words: "Software Update", box: CGRect(x: 0.6, y: 0.5, width: 0.3, height: 0.1), control: false)
+        )
+        hands.remembered = true
+        let navigation = try PlanStep.read(#"{"do":"tap","on":"General","expect":"Software Update"}"#)
+        let alreadyThere = await hands.run(navigation)
+        if case .already = alreadyThere { check(p.sent.count == 2, "split Settings already proved the destination") }
+        else { check(false, "verified open destination can be reused without tapping") }
+        check(PlanExecutor.directStep("Tap Send") == nil, "no instant send")
+        check(PhoneMove.scrollCommand("scroll down a page")?.far == "page", "bounded page scroll")
     }
 
     static func memory() async throws {

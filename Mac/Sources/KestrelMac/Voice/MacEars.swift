@@ -60,6 +60,10 @@ struct MacEarsEnd: Sendable {
             core.removeLast()
         }
         let joined = core.joined(separator: " ")
+        if PhoneMove.scrollCommand(joined) != nil ||
+            ["another page", "one more page", "scroll again", "scroll another page", "a little more", "scroll a little more"].contains(joined) {
+            return .immediateCommand
+        }
 
         if ["stop", "stop it", "stop that", "cancel", "cancel it", "never mind", "nevermind", "forget it",
             "wait", "wait a second", "wait a sec", "hold on", "hang on", "pause", "pause it",

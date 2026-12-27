@@ -14,12 +14,14 @@ final class AppNames:@unchecked Sendable {
 final class FlightDriver:@unchecked Sendable {
     private let work=DispatchQueue(label:"Kestrel • paired device",qos:.userInitiated)
     private let looks=DispatchQueue(label:"Kestrel • foreground",qos:.userInitiated)
+    private let pageReads=DispatchQueue(label:"Kestrel • accessibility",qos:.userInitiated)
     private let labels=DispatchQueue(label:"Kestrel • app names",qos:.userInitiated)
     private let turns=DispatchQueue(label:"Kestrel • orientation",qos:.userInitiated)
     let names:AppNames
     init(names:AppNames=AppNames()){self.names=names}
     private let link=TestRun()
     private var context:OpaquePointer? // Only touched on `looks`.
+    private var pageContext:OpaquePointer? // Only touched on `pageReads` (iPad).
     private let lock=NSLock()
     private var cancelled=false
     private var stopped:Bool { lock.withLock{cancelled} }
@@ -125,9 +127,13 @@ final class FlightDriver:@unchecked Sendable {
         stop()
         await run(on:labels) {}
         await run(on:turns) {}
-        await run(on:looks) { [self] in
+        async let foreground: Void = run(on:looks) { [self] in
             if let context {flight_context_free(context);self.context=nil}
         }
+        async let accessibility: Void = run(on:pageReads) { [self] in
+            if let pageContext {flight_context_free(pageContext);self.pageContext=nil}
+        }
+        _=await (foreground, accessibility)
         await serial { [self] in link.close()}
     }
     // Fixed category counters only, never screen content or app identities.
@@ -173,11 +179,14 @@ final class FlightDriver:@unchecked Sendable {
         struct Item:Decodable {let words:String,x:Double,y:Double,w:Double,h:Double;let on:Bool?,picked:Bool?}
         let ok:Bool,items:[Item]?
     }
-    /// What iOS says is on the page in front. Takes turns with the foreground
-    /// lookups, and gives up early so they never wait long.
+    /// What iOS says is on the page in front. On iPad the page walk has its
+    /// own channel, so it can finish beside the foreground reads.
     func elements(budget:UInt32=600)async->[ScreenItem]? {
-        await run(on:looks) { [self] in
-            guard !stopped,let context,let d=link.device,let raw=flight_elements_read(context,d,budget) else {return nil}
+        let separate=DeviceForm.pad
+        return await run(on:separate ? pageReads : looks) { [self] in
+            guard !stopped,let d=link.device else {return nil}
+            if separate,pageContext==nil {pageContext=flight_context_new()}
+            guard let reader=separate ? pageContext:context,let raw=flight_elements_read(reader,d,budget) else {return nil}
             defer {rr_string_free(raw)}
             guard let page=try? JSONDecoder().decode(Page.self,from:Data(bytes:raw,count:strnlen(raw,262144))),page.ok else {return nil}
             return page.items?.map {ScreenItem(words:$0.words,box:CGRect(x:$0.x,y:$0.y,width:$0.w,height:$0.h),control:true,on:$0.on,picked:$0.picked ?? false)}

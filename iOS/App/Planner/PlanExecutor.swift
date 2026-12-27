@@ -10,6 +10,7 @@ import Foundation
     var view: UInt64 { get }
     /// Monotonic fencing token incremented on barge-in, steer stop/wait, view change, or fence().
     var epoch: UInt64 { get }
+    var inputUnconfirmed: Bool { get }
     /// When the picture last looked different, and when one last arrived.
     var changedAt: Double { get }
     var seenAt: Double { get }
@@ -30,6 +31,7 @@ import Foundation
 
 extension PlanPhone {
     var epoch: UInt64 { 0 }
+    var inputUnconfirmed: Bool { false }
     func text(fast: Bool) async -> [ScreenItem] { await text() }
     func perform(_ gesture: Gesture, epoch: UInt64) async -> Bool {
         guard self.epoch == epoch else { return false }
@@ -60,6 +62,7 @@ extension PlanPhone {
     /// Something changed the page since that picture, so its places are void.
     private var left = false
     private(set) var acted = false
+    private var inputUnconfirmed = false
     /// A remembered route. Nobody looked at the screen before it, so a step that
     /// looks done already goes back to the model instead.
     var remembered = false
@@ -73,10 +76,20 @@ extension PlanPhone {
 
     func run(_ step: PlanStep, next: PlanStep? = nil) async -> Outcome {
         guard phone.alive else { return .held("The phone can't be reached right now.") }
+        inputUnconfirmed = false
         let before = phone.now, shown = step.check == nil ? nil : phone.frame
         if remembered, let check = step.check, step.acts {
             // An app may well open where its owner left it.
-            if case .open = step.act {} else if await holds(check) { return .held("The screen already showed \(check.words).") }
+            if case .open = step.act {
+                // Opening establishes the app for the rest of the recipe.
+            } else if case .tap = step.act, case .shows(let words) = check {
+                // iPad Settings can already show this destination beside
+                // its sidebar. Use the same check that would follow the tap.
+                let token = phone.epoch
+                if await holds(check), token == phone.epoch, !Task.isCancelled {
+                    return .already("The screen already shows \(words).")
+                }
+            } else if await holds(check) { return .held("The screen already showed \(check.words).") }
         }
         /// Consecutive same-screen actions (keypad taps, multiple toggles, tap-then-type)
         /// skip full page-transition settles to maximize verified action chunking speed.
@@ -90,28 +103,30 @@ extension PlanPhone {
             }
         }()
         let token = phone.epoch
+        var inputAfter: Double?
         switch step.act {
         case .open(let app):
-            guard await send([.open(app)], epoch: token) else { return .held("No app opened under the name \(app).") }
+            inputAfter = phone.now
+            guard await send([.open(app)], epoch: token) else { return deliveryFailure("No app opened under the name \(app).") }
             left = true
             // When an explicit check follows, let event-driven `met(check)` detect the new page immediately.
-            await settle(since: before, least: step.check == nil ? 0.18 : 0.05, most: step.check == nil ? 1.6 : 0.18, rest: step.check == nil ? 0.09 : 0.05)
+            if step.check == nil { await settle(since: before, least: 0.18, most: 1.6, rest: 0.09) }
         case .tap(let target):
             switch await place(target) {
             case .failure(let why): return .held(why.why)
-            case .success(let spot): guard await send([.tap(spot.x, spot.y)], epoch: token) else { return .held("The tap didn't arrive.") }
+            case .success(let spot):
+                inputAfter = phone.now
+                guard await send([.tap(spot.x, spot.y)], epoch: token) else { return deliveryFailure("The tap didn't arrive.") }
             }
             if sameScreenBurstNext {
                 await settle(since: before, least: 0.02, most: 0.05, rest: 0.02)
-            } else if step.check != nil {
-                await settle(since: before, least: 0.03, most: 0.09, rest: 0.04)
-            } else {
+            } else if step.check == nil {
                 await settle(since: before, least: 0.07, most: 0.8, rest: 0.09)
             }
         case .hold(let target, let seconds):
             switch await place(target) {
             case .failure(let why): return .held(why.why)
-            case .success(let spot): guard await send([.hold(spot.x, spot.y, seconds)], epoch: token) else { return .held("It didn't arrive.") }
+            case .success(let spot): guard await send([.hold(spot.x, spot.y, seconds)], epoch: token) else { return deliveryFailure("It didn't arrive.") }
             }
             await settle(since: before, least: 0.07, most: 0.85, rest: 0.09)
         case .set(let target, let on): return await flip(target, on: on, epoch: token)
@@ -119,21 +134,21 @@ extension PlanPhone {
             if let into {
                 switch await place(into) {
                 case .failure(let why): return .held(why.why)
-                case .success(let spot): guard await send([.tap(spot.x, spot.y)], epoch: token) else { return .held("The field wasn't tapped.") }
+                case .success(let spot): guard await send([.tap(spot.x, spot.y)], epoch: token) else { return deliveryFailure("The field wasn't tapped.") }
                 }
                 await settle(since: before, least: 0.10, most: 0.40, rest: 0.07)
             }
             guard let strokes = PhoneMove.typing(text) else { return .held("The keyboard doesn't have those characters.") }
             for (index, stroke) in (strokes + (submit ? [.enter] : [])).enumerated() {
                 guard await send([stroke], epoch: token) else {
-                    return index == 0 && into == nil ? .held("The text didn't arrive.") : .unsure("Only part of the text may have arrived. Look before typing more.")
+                    return index == 0 && into == nil ? deliveryFailure("The text didn't arrive.") : .unsure("Only part of the text may have arrived. Look before typing more.")
                 }
             }
             if submit { left = true }
             await settle(since: phone.now - 0.01, least: 0.04, most: submit && step.check == nil ? 1.3 : 0.30, rest: 0.07)
         case .move(let gestures):
             for (index, gesture) in gestures.enumerated() {
-                guard await send([gesture], epoch: token) else { return index == 0 ? .held("It didn't arrive.") : .unsure("Only \(index) of \(gestures.count) arrived.") }
+                guard await send([gesture], epoch: token) else { return index == 0 ? deliveryFailure("It didn't arrive.") : .unsure("Only \(index) of \(gestures.count) arrived.") }
             }
             left = true
             let burstMove: Bool = {
@@ -161,7 +176,7 @@ extension PlanPhone {
             }
             var limit = 2.5
             if case .open = step.act { limit = 5 }
-            guard await met(check, within: limit, resting: true) else {
+            guard await met(check, within: limit, resting: true, after: inputAfter) else {
                 let why = "It was sent, but \(describe(check)) didn't come true."
                 return step.acts ? .unsure(why) : .held(why)
             }
@@ -176,7 +191,8 @@ extension PlanPhone {
 
     /// Parses an unambiguous single-step on-screen command ("tap General",
     /// "turn off Wi-Fi") that can be executed locally without calling a model.
-    static func directStep(_ words: String) -> PlanStep? {
+    nonisolated static func directStep(_ words: String) -> PlanStep? {
+        guard !words.contains("?") else { return nil }
         var plain = words.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "&" || $0 == "-" }
             .split(separator: " ").joined(separator: " ")
         var changed = true
@@ -197,15 +213,15 @@ extension PlanPhone {
         }
         for verb in ["tap ", "click ", "hit ", "select ", "press "] where plain.hasPrefix(verb) {
             guard let target = cleanTarget(String(plain.dropFirst(verb.count))),
-                  !["home", "back", "return", "enter", "delete", "search", "spotlight"].contains(target) else { return nil }
+                  !["home", "back", "return", "enter", "delete", "search", "spotlight"].contains(target), RouteMemory.safeLabel(target) else { return nil }
             return PlanStep(act: .tap(.init(words: target)))
         }
         for verb in ["turn on ", "enable ", "switch on "] where plain.hasPrefix(verb) {
-            guard let target = cleanTarget(String(plain.dropFirst(verb.count))) else { return nil }
+            guard let target = cleanTarget(String(plain.dropFirst(verb.count))), RouteMemory.safeLabel(target) else { return nil }
             return PlanStep(act: .set(.init(words: target), true))
         }
         for verb in ["turn off ", "disable ", "switch off "] where plain.hasPrefix(verb) {
-            guard let target = cleanTarget(String(plain.dropFirst(verb.count))) else { return nil }
+            guard let target = cleanTarget(String(plain.dropFirst(verb.count))), RouteMemory.safeLabel(target) else { return nil }
             return PlanStep(act: .set(.init(words: target), false))
         }
         return nil
@@ -217,7 +233,9 @@ extension PlanPhone {
     /// caller can hand it to the model seamlessly.
     func tryDirect(_ step: PlanStep) async -> Outcome? {
         guard phone.alive else { return nil }
+        inputUnconfirmed = false
         let token = phone.epoch
+        let revision = phone.changedAt
         switch step.act {
         case .tap(let target):
             guard let words = target.words else { return nil }
@@ -229,17 +247,23 @@ extension PlanPhone {
                 items = await accurate + (await known ?? [])
                 found = ScreenFinder.find(words, in: items)
             }
-            guard case .one(let item) = found else { return nil }
+            guard case .one(let item) = found, ScreenFinder.plain(item.words) == ScreenFinder.plain(words),
+                  revision == phone.changedAt else { return nil }
             let before = phone.now
             let spot = item.press(pad: DeviceForm.pad)
-            guard await send([.tap(spot.x, spot.y)], epoch: token) else { return nil }
+            guard await send([.tap(spot.x, spot.y)], epoch: token) else {
+                return inputUnconfirmed ? deliveryFailure("The tap did not confirm.") : nil
+            }
             await settle(since: before, least: 0.08, most: 0.6, rest: 0.08)
             return .did("")
         case .set(let target, let on):
-            guard let words = target.words, let found = toggle(words, in: await phone.controls()) else { return nil }
+            guard let words = target.words, let found = toggle(words, in: await phone.controls()),
+                  revision == phone.changedAt, token == phone.epoch else { return nil }
             if found.on == on { return .already("\(words) was already \(on ? "on" : "off").") }
             let spot = found.press(pad: DeviceForm.pad)
-            guard await send([.tap(spot.x, spot.y)], epoch: token) else { return nil }
+            guard await send([.tap(spot.x, spot.y)], epoch: token) else {
+                return inputUnconfirmed ? deliveryFailure("The tap did not confirm.") : nil
+            }
             return await met(on ? .on(words) : .off(words), within: 2, y: found.box.midY) ? .did("\(words) is \(on ? "on" : "off").")
                 : .unsure("\(words) was tapped, but it doesn't read as \(on ? "on" : "off").")
         default:
@@ -270,12 +294,19 @@ extension PlanPhone {
 
     // MARK: Acting
 
+    private func deliveryFailure(_ note: String) -> Outcome {
+        inputUnconfirmed ? .unsure("The input may have been sent. Check the current screen before acting again.") : .held(note)
+    }
+
     private func send(_ gestures: [Gesture], epoch: UInt64? = nil) async -> Bool {
         let token = epoch ?? phone.epoch
         for gesture in gestures {
             guard phone.alive, !Task.isCancelled, phone.epoch == token else { return false }
             acted = true
-            guard await phone.perform(gesture, epoch: token) else { return false }
+            guard await phone.perform(gesture, epoch: token) else {
+                inputUnconfirmed = phone.inputUnconfirmed
+                return false
+            }
         }
         return true
     }
@@ -368,13 +399,13 @@ extension PlanPhone {
             // Without its state, tapping could turn it the wrong way.
             guard !remembered, let spot = target.spot else { return .held("Couldn't read whether \"\(target.words ?? "it")\" is on. Look at the screen.") }
             guard case .success(let at) = await place(.init(words: nil, spot: spot)) else { return .held("The screen changed there. Look at the new screen.") }
-            guard await send([.tap(at.x, at.y)], epoch: epoch) else { return .held("The tap didn't arrive.") }
+            guard await send([.tap(at.x, at.y)], epoch: epoch) else { return deliveryFailure("The tap didn't arrive.") }
             await settle(since: phone.now - 0.01, least: 0.15, most: 0.8)
             return .unsure("It was tapped, but its state can't be read. Check it on the new picture.")
         }
         if found.on == on { return .already("\(words) was already \(on ? "on" : "off").") }
         let spot = found.press(pad: DeviceForm.pad)
-        guard await send([.tap(spot.x, spot.y)], epoch: epoch) else { return .held("The tap didn't arrive.") }
+        guard await send([.tap(spot.x, spot.y)], epoch: epoch) else { return deliveryFailure("The tap didn't arrive.") }
         return await met(on ? .on(words) : .off(words), within: 2, y: found.box.midY) ? .did("\(words) is \(on ? "on" : "off").")
             : .unsure("\(words) was tapped, but it doesn't read as \(on ? "on" : "off").")
     }
@@ -437,10 +468,10 @@ extension PlanPhone {
         case .off(let words): return toggle(words, in: await phone.controls(), y: y)?.on == false
         }
     }
-    func met(_ check: PlanStep.Check, within limit: Double, y: Double? = nil, resting: Bool = false) async -> Bool {
+    func met(_ check: PlanStep.Check, within limit: Double, y: Double? = nil, resting: Bool = false, after: Double? = nil) async -> Bool {
         let start = phone.now, end = phone.now + limit
         while phone.alive, !Task.isCancelled {
-            if await holds(check, y: y) {
+            if after.map({ phone.seenAt > $0 }) != false, await holds(check, y: y) {
                 if case .gone = check {
                     // Words can vanish for a moment in the middle of an animation.
                     await phone.pause(0.10)

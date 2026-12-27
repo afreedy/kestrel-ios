@@ -67,6 +67,9 @@ struct Connection: Codable {
         runner==other.runner && id==other.id && mode==other.mode
     }
 }
+/// The driver attempted input, but could not confirm whether it reached the UI.
+struct UnconfirmedInput: Error {}
+
 enum Gesture:Codable, Equatable {
     case tap(Double,Double), hold(Double,Double,Double), drag(Double,Double,Double,Double,Double), text(String), enter, erase
     case home, spotlight, switcher, open(String)

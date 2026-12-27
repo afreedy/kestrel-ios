@@ -38,6 +38,8 @@ import os
     /// Conversation history across requests within one call (text only; only the newest turn carries a picture).
     private(set) var history = [ModelTurn.Message]()
     private var job = [String]()
+    private var recipes = RouteMemory.load()
+    private var lastScroll: (way: MacStep.Way, token: String, at: Double)?
     private var spoken = [Echo]()
     private var interimSteered: (steer: Steer, at: Double)?
     private var ends = EndGuard()
@@ -85,6 +87,7 @@ import os
         let myEpoch = callEpoch
         heldUntil = 0
         history = []
+        lastScroll = nil
         job = []
         spoken = []
         interimSteered = nil
@@ -214,8 +217,9 @@ import os
         if let word = Steer.read(words), steer(word) { return }
         voice.stop()
         spoken.removeAll()
+        let canActLocally = !ends.waiting
         ends.moved()
-        begin(words)
+        begin(words, canActLocally: canActLocally)
     }
 
     func pause() {
@@ -316,8 +320,9 @@ import os
         if let word = finalSteer, steer(word) { return }
         spoken.removeAll()
         voice.stop()
+        let canActLocally = !ends.waiting
         ends.moved()
-        begin(words)
+        begin(words, canActLocally: canActLocally)
     }
 
     private func echoes(_ heard: String, interim: Bool) -> Bool {
@@ -436,6 +441,11 @@ import os
     private func planEarly(_ words: String) {
         let normalized = Self.plain(words)
         guard active, !normalized.isEmpty, early?.words != normalized, Steer.read(words) == nil else { return }
+        if work == nil, !ends.waiting, body.acceptsLocalCommands,
+           MacCommand.read(words) != nil || MacRecipes.recall(words, from: recipes) != nil {
+            early?.cancel(); early = nil
+            return
+        }
         early?.cancel()
         let during = work == nil ? [] : job
         var before = history
@@ -486,7 +496,7 @@ import os
     private static let dropped = ModelTurn.Message(owner: false, #"{"do":"say","text":"I stopped there, because the owner said something new."}"#)
     private typealias Trace = [(step: MacStep, outcome: MacOutcome)]
 
-    private func begin(_ words: String) {
+    private func begin(_ words: String, canActLocally: Bool) {
         work?.cancel()
         let before = work
         let unfinished = work == nil ? [] : job
@@ -501,7 +511,7 @@ import os
             await before?.value
             guard !Task.isCancelled, let self, self.active else { return }
             self.paused = false
-            await self.serve(words, during: unfinished, wasPaused: wasPaused)
+            await self.serve(words, during: unfinished, wasPaused: wasPaused, canActLocally: canActLocally)
             guard !Task.isCancelled else { return }
             self.work = nil
             self.job.removeAll()
@@ -513,9 +523,78 @@ import os
         }
     }
 
-    private func serve(_ words: String, during unfinished: [String], wasPaused: Bool) async {
+    private func local(_ command: MacCommand) async -> MacOutcome {
+        let resolved: MacCommand
+        let foreground = body.foregroundToken
+        if case .repeatScroll(let far) = command {
+            guard let lastScroll, foreground == lastScroll.token, now - lastScroll.at < 15 else {
+                return .held("There is no recent scroll here.")
+            }
+            resolved = .step(MacStep(act: .scroll(lastScroll.way, far ?? .half, at: nil)))
+        } else {
+            resolved = command
+        }
+        _ = await waited()
+        guard active, !Task.isCancelled else { return .held("Cancelled.") }
+        state.phase = .acting
+        if case .step(let step) = resolved { state.step = step.told ?? "" }
+        let result = await body.runLocal(resolved)
+        if case .held = result {} else {
+            lookEpoch &+= 1
+            prewarmedLook = nil
+        }
+        if result.fine {
+            if case .step(let step) = resolved, case .scroll(let way, _, _) = step.act,
+               let foreground, foreground == body.foregroundToken {
+                lastScroll = (way, foreground, now)
+            } else { lastScroll = nil }
+            state.steps += 1
+        }
+        return result
+    }
+
+    private func recordLocal(_ words: String) {
+        history += [.init(owner: true, MacPrompt.asked(words)), .init(owner: false, #"{"do":"done"}"#)]
+        history = ModelTurn.shortened(history, keeping: nil)
+    }
+
+    private func serve(_ words: String, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
         var during = unfinished
         var text = MacPrompt.asked(words, during: during)
+        var completed = Trace()
+        if canActLocally, unfinished.isEmpty, body.acceptsLocalCommands, let command = MacCommand.read(words) {
+            early?.cancel(); early = nil
+            switch await local(command) {
+            case .did, .already: recordLocal(words); return
+            case .unsure(let receipt): tell(receipt); return
+            case .held(let why):
+                if case .repeatScroll = command { tell(why); return }
+            }
+        }
+        if canActLocally, unfinished.isEmpty, body.acceptsLocalCommands, let route = MacRecipes.recall(words, from: recipes) {
+            early?.cancel(); early = nil
+            for step in route {
+                if case .done = step.act {
+                    recipes.result(words, worked: true); recipes.save()
+                    recordLocal(words)
+                    return
+                }
+                _ = await waited()
+                guard active, !Task.isCancelled else { return }
+                state.phase = .acting
+                state.step = step.told ?? ""
+                let outcome = await body.runLocal(.step(step))
+                lookEpoch &+= 1
+                prewarmedLook = nil
+                guard active, !Task.isCancelled else { return }
+                completed.append((step, outcome))
+                if !outcome.fine { break }
+                state.steps += 1
+            }
+            recipes.result(words, worked: false); recipes.save()
+            text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
+        }
+        lastScroll = nil
         var kept = false, answered = false
         defer {
             if kept, !answered { history.append(Self.dropped) }
@@ -711,6 +790,7 @@ import os
             history.append(.init(owner: false, wrote.joined(separator: "\n")))
             history = ModelTurn.shortened(history, keeping: request)
 
+            completed += trace.filter { if case .look = $0.step.act { return false }; return true }
             let actedOK = trace.contains { $0.step.acts && $0.outcome.fine }
             lastSteps = trace.filter { $0.step.acts && $0.outcome.fine }.map(\.step.line)
             headway.turn(moved: somewhereNew, at: now)
@@ -718,13 +798,18 @@ import os
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
                 case .done(let said):
+                    if body.acceptsLocalCommands, unfinished.isEmpty, completed.allSatisfy({ $0.outcome.fine }),
+                       MacRecipes.replayable(completed.map(\.step)) {
+                        recipes.store(words, lines: completed.map(\.step.line))
+                        recipes.save()
+                    }
                     answered = true
                     if !said.isEmpty { tell(said) }
                     return
                 case .answer(let said):
                     // Model can only answer from a picture it already saw, not after acting blindly.
                     guard !trace.contains(where: \.step.acts) else {
-                        text = MacPrompt.report(Array(trace.dropLast())) + " Your answer wasn't given, because you hadn't seen this picture yet. Read it now."
+                        text = MacPrompt.report(Array(trace.dropLast()), compact: true) + " Your answer wasn't given, because you hadn't seen this picture yet. Read it now."
                         continue
                     }
                     answered = true
@@ -761,7 +846,7 @@ import os
             }
 
             let sent = trace.contains { $0.step.acts }
-            text = MacPrompt.report(trace, still: sent && !actedOK) + (headway.stalled ? MacPrompt.stuck : "")
+            text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : "")
         }
     }
 
@@ -870,7 +955,7 @@ import os
 
     /// Prevents a model from hanging up immediately after asking the owner a question.
     private struct EndGuard {
-        private var waiting = false
+        private(set) var waiting = false
         private var refused = 0
         mutating func said(question: Bool) { waiting = question }
         mutating func moved() { waiting = false; refused = 0 }

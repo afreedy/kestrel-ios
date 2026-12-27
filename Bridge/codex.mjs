@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { ending, flat, imageBase64, isContinuation, stripImages, waitDrain } from './claude.mjs';
+import { continuationScreen, ending, flat, imageBase64, isContinuation, stripImages, waitDrain } from './claude.mjs';
 
 const off = ['shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks', 'multi_agent', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser',
   'image_generation', 'memories', 'goals', 'tool_suggest', 'workspace_dependencies', 'skill_mcp_dependency_install', 'code_mode_host', 'shell_snapshot', 'view_image', 'sleep_tool', 'model_catalog_in_context'];
@@ -276,7 +276,7 @@ export class Codex {
       signal.addEventListener('abort', stop, { once: true });
       let saved = false, retryFresh = false;
       try {
-        const last = messages.at(-1);
+        const { message: last, id: screen } = continuationScreen(messages.at(-1), reuse ? prev.screen : null);
         const text = (reuse ? last.text : flat(messages.slice(0, -1)) + last.text) + (this.lumps ? brief(last.text) : '');
         const input = [{ type: 'text', text, text_elements: [] }];
         const imageData = imageBase64(last.image);
@@ -289,7 +289,7 @@ export class Codex {
           await new Promise(go => { wake = go; });
         }
         if (session && !turn.aborted && !failure && full.length > 0 && this.child && !this.closed) {
-          this.sessions.set(session, { threadId, key, effort: eff, messages: stripImages(messages), reply: full, settled, at: Date.now() });
+          this.sessions.set(session, { threadId, key, effort: eff, messages: stripImages(messages), reply: full, screen, settled, at: Date.now() });
           this.pruneSessions();
           saved = true;
         }

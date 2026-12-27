@@ -63,10 +63,11 @@ enum PlanPrompt {
     private static func quoted(_ requests: [String]) -> String { requests.map { "\"\($0)\"" }.joined(separator: ", then ") }
     static let stuck = " The last few plans changed nothing. If you aren't waiting for something, try another way: search, another page or another app."
     /// What became of a plan, for the next one.
-    static func report(_ steps: [(step: PlanStep, outcome: PlanExecutor.Outcome)], unread: [String] = [], still: Bool = false) -> String {
+    static func report(_ steps: [(step: PlanStep, outcome: PlanExecutor.Outcome)], unread: [String] = [], still: Bool = false, compact: Bool = false) -> String {
         var lines = steps.enumerated().map { index, pair -> String in
             let word = switch pair.outcome { case .did: "ok"; case .already: "already so"; case .held: "NOT DONE"; case .unsure: "SENT, NOT CONFIRMED" }
-            return "\(index + 1). \(pair.step.line): \(word)\(pair.outcome.note.isEmpty ? "" : ". " + pair.outcome.note)"
+            let step = compact || pair.step.line.isEmpty ? (pair.step.told ?? "Step") : pair.step.line
+            return "\(index + 1). \(step): \(word)\(pair.outcome.note.isEmpty ? "" : ". " + pair.outcome.note)"
         }
         if !unread.isEmpty { lines.append("Not started: " + unread.prefix(12).joined(separator: " ")) }
         return (lines.isEmpty ? "" : "What happened:\n" + lines.joined(separator: "\n") + "\n") + "The screen now" + (still ? ". Nothing changed since your last step, so it may still be loading." : ".") + " Plan what is left:"

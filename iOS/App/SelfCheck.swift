@@ -8,7 +8,7 @@ import Darwin
 ///
 ///     xcrun devicectl device process launch --device <id> <bundle id> -- -selfcheck link
 enum SelfCheck: String {
-    case link, tap, check, pair, speed
+    case link, tap, check, pair, speed, commands
     static var requested: Self? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "-selfcheck"), args.indices.contains(index + 1) else { return nil }
@@ -35,7 +35,10 @@ struct SelfCheckView: View {
             try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: "selfcheck.json"))
             try? await Task.sleep(for: .seconds(1.2))
             if kind == .speed { return }
-            if kind == .tap {
+            if kind == .commands {
+                guard await ready() else { save(["done": true, "error": "Kestrel call did not become ready"]); return }
+                save(await live.checkLocalCommands())
+            } else if kind == .tap {
                 model.test()
                 while model.busy { try? await Task.sleep(for: .milliseconds(100)) }
                 save(["done": true, "title": model.title, "info": model.info, "hit": model.hit, "fault": model.fault?.label ?? "none", "report": model.report])
@@ -60,6 +63,19 @@ struct SelfCheckView: View {
                 await SelfCheckRun { lines.append($0) }.all()
             }
         }
+    }
+
+    private func ready() async -> Bool {
+        guard live.brain == .plan, live.signedIn else { return false }
+        live.start()
+        let deadline = ContinuousClock.now + .seconds(35)
+        while ContinuousClock.now < deadline, !Task.isCancelled {
+            if live.phase == .live { return true }
+            if live.phase == .idle, live.fault != nil { return false }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        live.stop()
+        return false
     }
 }
 
