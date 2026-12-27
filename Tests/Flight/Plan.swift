@@ -236,11 +236,35 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         for bad in [#"{"do":"type","text":"secret"}"#, #"{"do":"tap","at":[1,1],"expect":"A"}"#, #"{"do":"tap","on":"Buy"}"#, #"{"do":"scroll"}"#] {
             var other = RouteMemory()
             other.learn("x", [good[0], try PlanStep.read(bad), good[2]], outcomes: fine)
-            check(other.routes.isEmpty, "not kept: \(bad)")
+            check(other.recall("x") == nil, "not replayed: \(bad)")
         }
+        let clock = try [
+            #"{"do":"open","app":"Clock","expect":"Stopwatch","replay":true}"#,
+            #"{"do":"tap","on":"Stopwatch","expect":"Lap","replay":true,"at":[620,920]}"#,
+            #"{"do":"done","text":"Stopwatch is open."}"#,
+        ].map { try PlanStep.read($0) }
+        memory.learn("Show the stopwatch in Clock", clock, outcomes: fine)
+        let decoded = try JSONDecoder().decode(RouteMemory.self, from: JSONEncoder().encode(memory))
+        let replay = decoded.recall("Please show the stopwatch in Clock")
+        check(replay?.count == 3 && replay?[1].act == .tap(.init(words: "Stopwatch")), "non-Settings workflow survives reload and drops its coordinates")
+
+        let search = try [
+            #"{"do":"open","app":"Music"}"#,
+            #"{"do":"tap","on":"Search","expect":"Artists"}"#,
+            #"{"do":"type","into":"Search","text":"private test input","submit":true,"expect":"Results","at":[500,100]}"#,
+            #"{"do":"done","text":"private test reply"}"#,
+        ].map { try PlanStep.read($0) }
+        let searchRequest = "Find a track in Music"
+        memory.learn(searchRequest, search, outcomes: search.map { _ in .did("") })
+        check(memory.recall(searchRequest) == nil, "typing remains with the planner")
+        let context = memory.plannerContext(searchRequest)
+        check(context.contains("Music") && context.contains("Results") && !context.contains("private test") &&
+              !context.contains("500"), "guidance retains UI steps and drops typed input, coordinates and reply")
+        memory.learn("Open Stopwatch again", clock, outcomes: [.did(""), .unsure(""), .did("")])
+        check(memory.recall("Open Stopwatch again") == nil, "uncertain steps cannot become replay")
         var shaky = RouteMemory()
         shaky.learn("x", good, outcomes: [.did(""), .unsure(""), .did("")])
-        check(shaky.routes.isEmpty, "only what went right")
+        check(shaky.recall("x") == nil, "only what went right can replay")
         memory.result("open display settings", worked: false)
         check(memory.recall("open display settings") != nil, "one bad day")
         memory.result("open display settings", worked: false)

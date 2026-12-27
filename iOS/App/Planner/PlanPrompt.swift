@@ -33,6 +33,9 @@ enum PlanPrompt {
         Add "expect" to any step opening a page or changing state: "expect":"Appearance" (text only on next page), {"gone":"Cancel"}, {"on":"Dark"} (switch or selected option), {"off":"Wi-Fi"} (switch). Use sure text in the phone's language; without it, the plan proceeds once the screen settles.
         Steps run automatically until the first failure/surprise, then you get a report and new picture. Plan only what's left; never repeat a sent step.
 
+        WORKFLOW MEMORY
+        For a reusable workflow that opens a named app and only navigates or sets reversible preferences, put "replay":true on the open and each safe action (taps, waits, or explicit switch states). Use an "expect" label unique to the page reached by each open, tap, click, or menu choice. Do not mark steps that depend on a selected document, account, website, or other changing context. Never mark actions that commit a transaction, send, share, delete, or change private data. Completed workflows can inform future plans even without replay markers.
+
         RULES
         - Maximize verified action chunking: emit the complete multi-step sequence in one plan across all known pages (Apple and popular apps), chaining open, taps with expect checkpoints, typing, switch sets, and done so you finish in 1 turn whenever possible. Use "at" only for the current picture; on unseen pages omit "at" and use exact text (or end with look only when the next screen is genuinely unpredictable).
         - Emit all actions on the same picture in one burst (keypads, multiple switches, tap+type+submit).

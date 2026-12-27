@@ -38,7 +38,8 @@ import os
     /// Conversation history across requests within one call (text only; only the newest turn carries a picture).
     private(set) var history = [ModelTurn.Message]()
     private var job = [String]()
-    private var recipes = RouteMemory.load()
+    private var recipes: RouteMemory
+    private let recipeFile: URL
     private var lastScroll: (way: MacStep.Way, token: String, at: Double)?
     private var spoken = [Echo]()
     private var interimSteered: (steer: Steer, at: Double)?
@@ -55,7 +56,8 @@ import os
         ears: (any MacEarsListening)? = nil,
         voice: (any MacVoiceSpeaking)? = nil,
         clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
-        rules: @escaping () -> String = { MacPrompt.rules() }
+        rules: @escaping () -> String = { MacPrompt.rules() },
+        recipeFile: URL = RouteMemory.file
     ) {
         self.body = body
         self.state = state
@@ -64,6 +66,8 @@ import os
         self.voice = voice ?? MacVoice()
         self.clock = clock
         self.rulesProvider = rules
+        self.recipeFile = recipeFile
+        self.recipes = RouteMemory.load(from: recipeFile)
     }
 
     var muted: Bool {
@@ -450,13 +454,14 @@ import os
         let during = work == nil ? [] : job
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
+        let previous = during.isEmpty ? recipes.plannerContext(words) : ""
         let rules = rulesProvider()
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, look: MacLook, promptText: String)? in
             guard let self, self.active, !Task.isCancelled else { return nil }
             guard let look = try? await self.body.planningLook(), !Task.isCancelled else { return nil }
             guard let encoded = await self.encode(look), !Task.isCancelled else { return nil }
-            let promptText = MacPrompt.asked(words, during: during) + "\n" + MacPrompt.context(look)
+            let promptText = MacPrompt.asked(words, during: during) + previous + "\n" + MacPrompt.context(look)
             let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText, image: encoded.data)])
             let stream = self.brain.ask(turn)
             let queue = PlanLineQueue()
@@ -575,11 +580,13 @@ import os
             }
         }
         lastScroll = nil
+        if standalone, route == nil { text += recipes.plannerContext(words) }
         if let route {
             early?.cancel(); early = nil
+            var foreground: String?
             for step in route {
                 if case .done = step.act {
-                    recipes.result(words, worked: true); recipes.save()
+                    recipes.result(words, worked: true); recipes.save(to: recipeFile)
                     recordLocal(words)
                     return
                 }
@@ -587,7 +594,13 @@ import os
                 guard active, !Task.isCancelled else { return }
                 state.phase = .acting
                 state.step = step.told ?? ""
-                let outcome = await body.runLocal(.step(step))
+                let outcome: MacOutcome
+                if let foreground, body.foregroundToken != foreground {
+                    outcome = .held("The foreground app changed during replay.")
+                } else {
+                    outcome = await body.runLocal(.step(step))
+                }
+                if case .open = step.act { foreground = body.foregroundToken }
                 lookEpoch &+= 1
                 prewarmedLook = nil
                 guard active, !Task.isCancelled else { return }
@@ -595,7 +608,7 @@ import os
                 if !outcome.fine { break }
                 state.steps += 1
             }
-            recipes.result(words, worked: false); recipes.save()
+            recipes.result(words, worked: false); recipes.save(to: recipeFile)
             text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
         }
         var kept = false, answered = false
@@ -801,10 +814,11 @@ import os
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
                 case .done(let said):
-                    if body.acceptsLocalCommands, unfinished.isEmpty, completed.allSatisfy({ $0.outcome.fine }),
-                       MacRecipes.replayable(completed.map(\.step)) {
-                        recipes.store(words, lines: completed.map(\.step.line))
-                        recipes.save()
+                    if standalone, completed.contains(where: { $0.step.acts && $0.outcome.fine }) {
+                        let confirmed = completed.filter { $0.outcome.fine }.map(\.step.line)
+                        let replay = completed.allSatisfy { $0.outcome.fine } && MacRecipes.replayable(completed.map(\.step))
+                        recipes.store(words, lines: confirmed, replay: replay)
+                        recipes.save(to: recipeFile)
                     }
                     answered = true
                     if !said.isEmpty { tell(said) }

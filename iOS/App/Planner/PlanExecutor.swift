@@ -80,6 +80,7 @@ extension PlanPhone {
         guard phone.alive else { return .held("The phone can't be reached right now.") }
         inputUnconfirmed = false
         let before = phone.now, shown = step.check == nil ? nil : phone.frame
+        let exactLabel = remembered && step.replay
         if remembered, let check = step.check, step.acts {
             // An app may well open where its owner left it.
             if case .open = step.act {
@@ -114,7 +115,7 @@ extension PlanPhone {
             // When an explicit check follows, let event-driven `met(check)` detect the new page immediately.
             if step.check == nil { await settle(since: before, least: 0.18, most: 1.6, rest: 0.09) }
         case .tap(let target):
-            switch await place(target) {
+            switch await place(target, exact: exactLabel) {
             case .failure(let why): return .held(why.why)
             case .success(let spot):
                 inputAfter = phone.now
@@ -172,7 +173,7 @@ extension PlanPhone {
         case .look, .ask, .answer, .done, .ignore, .hangUp: break
         }
         if let check = step.check {
-            if case .on(let words) = check, case .tap(let target) = step.act, target.words == words,
+            if !exactLabel, case .on(let words) = check, case .tap(let target) = step.act, target.words == words,
                await chosen(words, since: before, shown: shown) {
                 return .did("The screen changed. iOS doesn't say whether \"\(words)\" is on.")
             }
@@ -316,7 +317,7 @@ extension PlanPhone {
     private struct Lost: Error { let why: String }
     /// A place on the picture counts while that part still looks the same. After
     /// that, or on a page the model hasn't seen, only words can find it.
-    private func place(_ target: PlanStep.Target) async -> Result<CGPoint, Lost> {
+    private func place(_ target: PlanStep.Target, exact: Bool = false) async -> Result<CGPoint, Lost> {
         if let spot = target.spot, !left, let picture, picture.view == phone.view, let frame = phone.frame,
            let change = ScreenPatch.change(picture.image, frame, x: spot.x, y: spot.y), change <= 34 {
             return .success(spot)
@@ -348,24 +349,24 @@ extension PlanPhone {
             }
             // Tier 1: ~7x faster OCR first.
             var items = await phone.text(fast: true)
-            var found = ScreenFinder.find(words, in: items, near: left ? nil : target.spot)
+            var found = ScreenFinder.find(words, in: items, near: left ? nil : target.spot, exact: exact)
             var named = words
-            if found == .none, let other = ScreenFinder.renamed(words) {
-                let again = ScreenFinder.find(other, in: items, near: left ? nil : target.spot)
+            if !exact, found == .none, let other = ScreenFinder.renamed(words) {
+                let again = ScreenFinder.find(other, in: items, near: left ? nil : target.spot, exact: exact)
                 if again != .none { found = again; named = other }
             }
             // Tier 2: If fast OCR missed or saw duplicates, run accurate OCR and
             // iOS accessibility controls in parallel instead of serially.
-            if found == .none || several > 0 {
-                let needControls = !asked || phone.changedAt > end - 2.5
+            if exact || found == .none || several > 0 {
+                let needControls = exact || !asked || phone.changedAt > end - 2.5
                 async let accurate = phone.text(fast: false)
                 async let known: [ScreenItem]? = needControls ? phone.controls() : nil
                 let accurateItems = await accurate
                 let controlItems = await known
                 if needControls, controlItems != nil { asked = true }
                 items = accurateItems + (controlItems ?? [])
-                found = ScreenFinder.find(named, in: items, near: left ? nil : target.spot)
-                if found == .none, let other = ScreenFinder.renamed(words) { found = ScreenFinder.find(other, in: items, near: left ? nil : target.spot) }
+                found = ScreenFinder.find(named, in: items, near: left ? nil : target.spot, exact: exact)
+                if !exact, found == .none, let other = ScreenFinder.renamed(words) { found = ScreenFinder.find(other, in: items, near: left ? nil : target.spot, exact: exact) }
                 if found == .none { looks += 1 }
             }
             switch found {

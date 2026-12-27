@@ -41,6 +41,9 @@ enum MacPrompt {
         - Use "open" to switch apps instead of clicking the Dock.
         - Use "at" only for the current picture; on unseen screens omit "at" and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
 
+        WORKFLOW MEMORY
+        For a reusable workflow that opens a named app and only navigates or sets reversible preferences, put "replay":true on the open and each safe action (left clicks, menu choices, waits, or explicit checkbox or switch states). Use an "expect" label unique to the page reached by each open, tap, click, or menu choice. Do not mark steps that depend on a selected document, account, website, or other changing context. Never mark actions that commit a transaction, send, share, delete, or change private data. Completed workflows can inform future plans even without replay markers.
+
         RULES
         - Maximize verified action chunking: emit the complete multi-step plan in one answer, chaining open/url/keys/menu/click/type with expect checkpoints and done so you finish in 1 turn whenever possible.
         - Emit all actions on the same picture in one burst (click+type+submit, multiple checkboxes, shortcut sequences).
