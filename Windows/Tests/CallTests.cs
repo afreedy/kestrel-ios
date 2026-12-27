@@ -31,10 +31,8 @@ sealed class FakeBody : IBody
 sealed class FakeBrain(params object[] plans) : IBrain
 {
     readonly Queue<object> plans = new(plans); public readonly List<ModelTurn> Turns = [];
-    public string MemoryReply = "";
     public void NewSession() { }
     public Task WarmAsync(string rules) => Task.CompletedTask;
-    public Task<string> MemoryAsync(string words, CancellationToken stop) => Task.FromResult(MemoryReply);
     public async IAsyncEnumerable<string> AskAsync(ModelTurn turn, [EnumeratorCancellation] CancellationToken stop)
     {
         object plan; lock (Turns) { Turns.Add(turn); plan = plans.Count > 0 ? plans.Dequeue() : """{"do":"done","text":"out of plans"}"""; }
@@ -72,17 +70,6 @@ public class CallTests
         public Set(params object[] plans) { Brain = new(plans); Call = new(Body, State, Brain, Ears, new SilentVoice(), _ => [1]); }
     }
     static async Task Until(Func<bool> done) { var late = DateTime.UtcNow.AddSeconds(8); while (!done()) { if (DateTime.UtcNow > late) throw new TimeoutException("It never came to that."); await Task.Delay(5); } }
-
-    [Fact] public void MemoryRepliesWithoutPlanning() => Pump.Run(async () =>
-    {
-        var s = new Set { Brain = { MemoryReply = "Your name is Jun." } };
-        await s.Call.StartAsync();
-        s.Call.Say("What’s my name?");
-        await Until(() => s.State.Reply == "Your name is Jun.");
-        Assert.Empty(s.Brain.Turns);
-        Assert.Empty(s.Body.Ran);
-        s.Call.HangUp();
-    });
 
     [Fact] public void DoesWhatWasSaid() => Pump.Run(async () =>
     {

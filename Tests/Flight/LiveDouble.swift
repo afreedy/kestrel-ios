@@ -51,6 +51,8 @@ enum SelfCheck {
         return nil
     }
     static func remove(_ kind: ProviderKind) -> String? { saved.remove(kind); return nil }
+    static func memory() async -> (facts: [MemoryFact], note: String?) { ([MemoryFact(id: "1", text: "The owner's name is Jun.")], nil) }
+    static func forget(_ id: String) async {}
     static func models(_ kind: ProviderKind) async -> [ModelChoice] {
         [ModelChoice(id: "claude:sonnet", name: "Sonnet", maker: "Claude Code", efforts: ["low", "medium", "high"]),
          ModelChoice(id: "antigravity:gemini-4-carbon", name: "Gemini Carbon", maker: "Antigravity", efforts: ["low", "medium", "high"]),

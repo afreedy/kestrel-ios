@@ -109,6 +109,8 @@ sys.exit("FLIGHT_SIM_ID must identify a booted iOS 27 iPhone or iPad simulator")
 else
     # The tests don't depend on each other, so two phones share them.
     sims=(); many=${FLIGHT_SIMS:-2}; [[ "$mode" == preview ]] && many=1
+    # A phone without a test to run would stop the rest.
+    [[ -z "${FLIGHT_TESTS:-}" ]] || (( $(wc -w <<<"$FLIGHT_TESTS") >= many )) || many=$(wc -w <<<"$FLIGHT_TESTS")
     cleanupFlightSim(){
         for sim in ${sims[@]+"${sims[@]}"}; do
             xcrun simctl shutdown "$sim" >/dev/null 2>&1 || true

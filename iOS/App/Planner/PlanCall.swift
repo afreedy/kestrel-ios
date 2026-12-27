@@ -12,20 +12,18 @@ import Foundation
     private(set) var mayRejoin = true
     #if DEBUG
     var checkingLocalCommands = false
-    var commandCheckPlan: [String]?
+    /// A check has its request already. The room must not add to it.
+    var deaf = false
     private(set) var commandCheckFailure: String?
     func prepareCommandCheck() {
         checkingLocalCommands = true
         memory = RouteMemory()
     }
-
-    /// Exercise the persisted format without replacing the owner's routes.
-    func reloadCommandCheckMemory() throws {
-        memory = try JSONDecoder().decode(RouteMemory.self, from: JSONEncoder().encode(memory))
-    }
     #endif
     private let line: ModelLine
-    init(book: ProviderBook = .saved) { line = ModelLine(book) }
+    /// What the owner told Kestrel, here or on another device.
+    private let notes: SharedMemory
+    init(book: ProviderBook = .saved, notes: SharedMemory = .phone) { line = ModelLine(book); self.notes = notes }
 
     var valid: (() -> Bool)?
     var clear: (() -> Bool)?
@@ -83,7 +81,11 @@ import Foundation
         let told = step.told
         if let told { dive.start(told) }
         let start = now
-        let outcome = await hands.run(step, next: next)
+        let outcome: PlanExecutor.Outcome = switch step.act {
+        case .remember(let fact): await notes.remember(fact).map { .held($0) } ?? .did("")
+        case .forget(let id): await notes.forget(id).map { .held($0) } ?? .did("")
+        default: await hands.run(step, next: next)
+        }
         // Where the time goes, for the report: the steps here and the model below.
         counters["stepMS", default: 0] += Int((now - start) * 1000)
         counters["steps", default: 0] += 1
@@ -131,6 +133,7 @@ import Foundation
     func connect(account: GlideAccount, capture: PhoneCapture, earlier: String?) async throws {
         guard line.book.order.contains(where: { ProviderVault.ready($0, line.book) }) else { throw GlideError.account("Connect \(line.book.chosen.name) first.") }
         self.capture = capture
+        shareRoutes()
         line.prewarm(rules: PlanPrompt.rules(folds: capture.pose?.folds == true, device: DeviceForm.name))
         var greeted = false, failures = 0
         while true {
@@ -234,6 +237,9 @@ import Foundation
     private var interimSteered: (steer: Steer, at: Double)?
 
     private func listen(_ heard: LocalEars.Words) {
+        #if DEBUG
+        guard !deaf else { return }
+        #endif
         spoken.removeAll { $0.over(at: now) }
         // Said right behind an answer, both can be written down as one sentence.
         let behind = spoken.lazy.compactMap { $0.after(heard.text) }.first
@@ -458,7 +464,6 @@ import Foundation
         #if DEBUG
         guard !checkingLocalCommands else { return }
         #endif
-        if SharedMemory.matches(words) { early?.cancel(); early = nil; return }
         guard ThermalEnvelope.shared.policy.allowPreemptive,
               alive, ahead == nil, early?.words != Self.plain(words),
               Steer.read(words) == nil, PhoneMove.opening(words) == nil else { return }
@@ -488,11 +493,15 @@ import Foundation
         let during = work == nil ? [] : job
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
-        let promptText = PlanPrompt.asked(words, during: during)
-            + (during.isEmpty ? memory.plannerContext(words) : "") + "\nThe screen now:"
+        let asked = PlanPrompt.asked(words, during: during) + (during.isEmpty ? memory.plannerContext(words) : "")
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, promptText: String)? in
-            guard let self, let image = await self.picture(), !Task.isCancelled else { return nil }
+            guard let self else { return nil }
+            async let news: Void = self.notes.refresh()
+            let image = await self.picture()
+            await news
+            guard let image, !Task.isCancelled else { return nil }
+            let promptText = asked + self.notes.news(after: before) + "\nThe screen now:"
             let turn = ModelTurn(rules: PlanPrompt.rules(folds: self.capture?.pose?.folds == true, device: DeviceForm.name),
                                  messages: before + [.init(owner: true, promptText, image: image.small)])
             let stream = self.line.ask(turn)
@@ -533,8 +542,6 @@ import Foundation
     /// The request being worked on, and what was heard since it began.
     private var job = [String]()
     private func begin(_ words: String, canActLocally: Bool = true) {
-        let personal = SharedMemory.matches(words)
-        if personal { early?.cancel(); early = nil }
         epoch &+= 1
         work?.cancel()
         let before = work, ahead = ahead, unfinished = work == nil ? [] : job, waiting = dive.paused
@@ -551,20 +558,8 @@ import Foundation
             dive.paused = false
             if !alive, unfinished.isEmpty { dive = DiveLog(asked: words) }
             guard await outside(after: 0) else { return blind() }
-            if personal {
-                let answer: String
-                if let pair = MacPair.saved {
-                    answer = (try? await SharedMemory.reply(to: words, through: pair)) ?? SharedMemory.unavailable
-                } else {
-                    answer = SharedMemory.unpaired
-                }
-                guard !Task.isCancelled else { return }
-                tell(answer)
-                job = []
-            } else {
-                await follow()
-                await serve(words, ahead: ahead, during: unfinished, waiting: waiting, canActLocally: canActLocally)
-            }
+            await follow()
+            await serve(words, ahead: ahead, during: unfinished, waiting: waiting, canActLocally: canActLocally)
             guard !Task.isCancelled else { return }
             if ignored { dive = DiveLog() } else { workedAt = now; dive.over = true }
             work = nil
@@ -614,6 +609,18 @@ import Foundation
         guard !checkingLocalCommands else { return }
         #endif
         memory.save()
+    }
+
+    /// Workflows learned here go to the owner's other iPhone and iPad, and theirs come here.
+    private func shareRoutes() {
+        #if DEBUG
+        guard !checkingLocalCommands else { return }
+        #endif
+        Task { [weak self] in
+            guard let self, let others = await notes.sync(memory.shared) else { return }
+            memory.merge(others)
+            saveMemory()
+        }
     }
 
     private func rememberLocal(_ words: String) {
@@ -691,6 +698,10 @@ import Foundation
         }
 
         if standalone, route == nil { text += memory.plannerContext(words) }
+        if route == nil {
+            await notes.refresh()
+            text += notes.news(after: history)
+        }
         if let route {
             guard await outside(after: Self.look), !Task.isCancelled else { return blind() }
             counters["recalled", default: 0] += 1
@@ -720,12 +731,12 @@ import Foundation
             }
             hands.remembered = false
             if alive { memory.result(words, worked: false); saveMemory() }
-            text += "\nKestrel started from what worked last time. " + PlanPrompt.report(all)
+            text += "\nKestrel started from what worked last time. " + PlanPrompt.report(all) + notes.news(after: history)
             all.append((PlanStep(act: .look), .held("")))
         }
 
         #if DEBUG
-        if checkingLocalCommands, commandCheckPlan == nil { return }
+        if checkingLocalCommands { return }
         #endif
         var strikes = 0, steps = 0, headway = Headway(at: now), blanks = Blanks(), screens = Screens()
         var ready = opened == nil && all.isEmpty ? await takeEarly(words) : nil
@@ -797,23 +808,7 @@ import Foundation
                 } else {
                     let turn = ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true, device: DeviceForm.name),
                                          messages: history + [.init(owner: true, sentPrompt, image: image?.small)])
-                    let answer: AsyncThrowingStream<String, Error>
-                    #if DEBUG
-                    if checkingLocalCommands, let script = commandCheckPlan {
-                        answer = AsyncThrowingStream { stream in
-                            stream.yield(script.joined(separator: "\n"))
-                            stream.finish()
-                        }
-                        commandCheckPlan = nil
-                    } else if checkingLocalCommands {
-                        answered = true
-                        return
-                    } else {
-                        answer = line.ask(turn)
-                    }
-                    #else
-                    answer = line.ask(turn)
-                    #endif
+                    let answer = line.ask(turn)
                     let q = PlanLineQueue()
                     queue = q
                     producer = Task {
@@ -891,6 +886,7 @@ import Foundation
                     if canActLocally, unfinished.isEmpty {
                         memory.learn(words, kept.map(\.step), outcomes: kept.map(\.outcome))
                         saveMemory()
+                        shareRoutes()
                     }
                     note("done in \(steps) steps", since: started)
                     if !said.isEmpty { tell(said) }
@@ -949,7 +945,7 @@ import Foundation
     private static func kind(_ act: PlanStep.Act) -> String {
         switch act {
         case .open: "open"; case .tap: "tap"; case .set: "set"; case .hold: "hold"; case .type: "type"; case .move: "move"; case .wait: "wait"
-        case .all: "all"; case .look: "look"; case .say: "say"; case .ask: "ask"; case .answer: "answer"
+        case .all: "all"; case .look: "look"; case .say: "say"; case .remember: "remember"; case .forget: "forget"; case .ask: "ask"; case .answer: "answer"
         case .done: "done"; case .ignore: "ignore"; case .hangUp: "hangup"
         }
     }

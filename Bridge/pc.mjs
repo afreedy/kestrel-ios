@@ -12,10 +12,9 @@ import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
-import { askMemory, checkMemoryLink } from './memory-link.mjs';
 
 const makers = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
-const known = ['allowance', 'key', 'busy', 'model', 'account', 'pair', 'memory-off'];
+const known = ['allowance', 'key', 'busy', 'model', 'account'];
 
 /** An app started from the taskbar may not have the folders a terminal has. */
 export function locate(name, extra, path = process.env.PATH ?? '') {
@@ -36,12 +35,6 @@ export function desk(engines, say) {
     return id;
   };
   const kinds = {
-    async pairMemory(ask, tell, signal) {
-      await checkMemoryLink(ask.link, signal);
-    },
-    async memory(ask, tell, signal) {
-      tell({ text: await askMemory(ask.link, ask.words, signal) });
-    },
     async accounts(ask, tell) {
       const all = await Promise.all(Object.entries(engines).map(async ([maker, engine]) => (await engine.accounts(true).catch(() => [])).map(({ id, name, email, plan }) => ({ maker, service: makers[maker] ?? maker, id, name, email, plan }))));
       tell({ accounts: all.flat() });

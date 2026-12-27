@@ -17,6 +17,7 @@ import {
 import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
+import { sharedMemory } from './memory.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 
 const makers = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
@@ -167,12 +168,9 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     // Which account to use for each maker, by the names `accounts` gave.
     const account = name => { const id = ask.accounts && Object.hasOwn(ask.accounts, name) ? ask.accounts[name] : undefined; if (id !== undefined && !/^[a-z0-9-]{1,60}$/.test(id)) throw new Error('account'); return id; };
     try {
-      if (ask.kind === 'memoryStatus') {
-        say({ text: JSON.stringify(await memory?.status?.() ?? { enabled: false }) });
-      } else if (ask.kind === 'memory') {
-        const message = Array.isArray(ask.messages) && ask.messages.length === 1 ? ask.messages[0] : null;
-        if (message?.owner !== true || message.image != null) throw new Error('service');
-        say({ text: memory ? await memory.reply(message.text) : 'Shared memory is off on the Mac bridge.' });
+      if (ask.kind === 'memory') {
+        if (!memory) throw new Error('service');
+        say({ text: memory(ask.messages?.[0]?.text) });
       } else if (ask.kind === 'accounts') {
         const all = await Promise.all(Object.entries(engines).map(async ([name, engine]) => (await engine.accounts?.(true).catch(() => []) ?? []).map(a => ({ maker: name, service: makers[name] ?? name, id: a.id, name: a.name, email: a.email, plan: a.plan }))));
         say({ accounts: all.flat() });
@@ -241,34 +239,6 @@ function address() {
   return (all.find(a => a.name === 'en0') ?? all.find(a => a.name.startsWith('en')) ?? all[0])?.address;
 }
 
-export function memoryHost(folder, away = '') {
-  const setting = join(folder, 'shared-memory');
-  let store;
-  const enabled = () => {
-    try { return readFileSync(setting, 'utf8') === 'on'; }
-    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
-  };
-  const database = () => store ??= import('./memory.mjs')
-    .then(({ sharedMemory }) => sharedMemory(join(folder, 'memory.sqlite')))
-    .catch(error => { store = undefined; throw error; });
-  return {
-    async status() {
-      if (!enabled()) return { enabled: false };
-      try {
-        await database();
-        return { enabled: enabled(), host: address(), away };
-      } catch { return { enabled: false, unavailable: true }; }
-    },
-    async reply(words) {
-      if (enabled()) {
-        const db = await database();
-        if (enabled()) return db.reply(words);
-      }
-      return 'Shared memory is off. Turn it on in Kestrel Settings on your Mac.';
-    },
-  };
-}
-
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const folder = process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'Library/Application Support/Mobile Dive');
   const port = Number(process.env.PORT || 8765), key = pairing(folder);
@@ -282,7 +252,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   // Set by Tools/anywhere.sh: the address Tailscale Funnel answers at, and the port here it hands on to.
   const away = process.env.AWAY || '', awayPort = Number(process.env.AWAY_PORT || port + 1), door = new Door(key);
   const log = line => console.log(new Date().toLocaleTimeString(), line);
-  const memory = memoryHost(folder, away);
+  const memory = sharedMemory(folder, () => ({ host: address(), away }));
   const server = serve(key, engines, { log, away, door, memory });
   if (away) {
     // The same door, so a question used at one can't be used again at the other.

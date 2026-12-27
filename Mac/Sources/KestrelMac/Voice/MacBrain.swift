@@ -5,7 +5,7 @@ import os
 protocol MacBrainServing: AnyObject, Sendable {
     func warm(rules: String) async
     func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error>
-    func memory(_ words: String) async -> String
+    func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply
     func models() async -> [ModelChoice]
     func explain(_ error: Error) -> String
     func close()
@@ -20,7 +20,6 @@ enum MacBrainFault: Error, Equatable, Sendable {
 }
 
 enum MacMemoryFault: Error {
-    case unavailable
     case off
     case network
 }
@@ -129,12 +128,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
     }
 
-    func memory(_ words: String) async -> String {
-        do {
-            let pair = try await ensureBridge()
-            try Task.checkCancellation()
-            return try await SharedMemory.reply(to: words, through: pair)
-        } catch { return SharedMemory.unavailable }
+    func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply {
+        try await SharedMemory.ask(ask, through: ensureBridge())
     }
 
     private var memorySetting: URL {
@@ -145,22 +140,15 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         (try? String(contentsOf: memorySetting, encoding: .utf8)) == "on"
     }
 
-    private func memoryStatus(_ pair: MacPair) async throws -> SharedMemory.Status {
-        let status = try await SharedMemory.status(through: pair)
-        guard status.unavailable != true else { throw MacMemoryFault.unavailable }
-        return status
-    }
-
     func setSharedMemory(_ enabled: Bool) async throws {
         if !enabled {
             try Data("off".utf8).write(to: memorySetting, options: .atomic)
             return
         }
         lock.withLock { closed = false }
-        let pair = try await ensureBridge()
         try Data("on".utf8).write(to: memorySetting, options: .atomic)
         do {
-            guard try await memoryStatus(pair).enabled else { throw MacMemoryFault.off }
+            guard try await memory(.init()).on else { throw MacMemoryFault.off }
         } catch {
             try Data("off".utf8).write(to: memorySetting, options: .atomic)
             throw error
@@ -176,8 +164,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     func memoryPairingLink() async throws -> String {
         lock.withLock { closed = false }
         let pair = try await ensureBridge()
-        let status = try await memoryStatus(pair)
-        guard status.enabled else { throw MacMemoryFault.off }
+        let status = try await SharedMemory.ask(.init(), through: pair)
+        guard status.on else { throw MacMemoryFault.off }
         guard let host = status.host, !host.isEmpty else { throw MacMemoryFault.network }
         let key = pair.key.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")

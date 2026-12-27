@@ -11,8 +11,8 @@ import Foundation
                 var pair = try MacPair(text)
                 do {
                     if sharedMemory {
-                        let status = try await SharedMemory.status(through: pair)
-                        guard status.enabled else { return "Turn on Shared memory in Kestrel Settings on your Mac." }
+                        let status = try await SharedMemory.ask(.init(), through: pair)
+                        guard status.on else { return "Turn on Shared memory in Kestrel Settings on your Mac." }
                         if let away = status.away, MacPair.place(away) != nil { pair.away = away }
                     } else {
                         for try await _ in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) {}
@@ -28,6 +28,18 @@ import Foundation
     static func remove(_ kind: ProviderKind) -> String? {
         do { try ProviderVault.remove(kind); return nil } catch { return (error as? GlideError)?.message ?? "Couldn’t remove it." }
     }
+    /// The saved facts, or why there are none to show.
+    static func memory() async -> (facts: [MemoryFact], note: String?) {
+        let notes = SharedMemory.phone
+        await notes.sync()
+        let note: String? = switch notes.state {
+        case .off: "Shared memory is off. Turn it on in Kestrel Settings on your Mac."
+        case .unreachable, .unknown: "Couldn’t reach your Mac. This is the copy on this \(DeviceForm.name)."
+        case .on, .unpaired: nil
+        }
+        return (notes.facts, note)
+    }
+    static func forget(_ id: String) async { _ = await SharedMemory.phone.forget(id) }
     static func models(_ kind: ProviderKind) async -> [ModelChoice] {
         let list = (try? await ModelLine.choices(kind)) ?? []
         ModelChoice.keep(list, kind)
@@ -62,5 +74,13 @@ import Foundation
             }
             return "It answered, but not with a plan."
         } catch { return PlanCall.explain(error as? ProviderFault ?? ProviderFault(kind: .service, code: "test"), kind).message }
+    }
+}
+
+extension SharedMemory {
+    /// The one copy on this iPhone or iPad, for calls and for Settings.
+    static let phone = SharedMemory(file: .applicationSupportDirectory.appending(path: "memory.json")) { ask in
+        guard let pair = MacPair.saved else { return nil }
+        return try await SharedMemory.ask(ask, through: pair)
     }
 }

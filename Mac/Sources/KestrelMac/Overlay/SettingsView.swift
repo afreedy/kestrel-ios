@@ -325,7 +325,6 @@ struct SettingsView: View {
         memoryNotice = ""
         Task {
             do { memoryNotice = try await work() }
-            catch MacMemoryFault.unavailable { memoryNotice = "Shared memory needs Node.js 24 or newer and a writable Mac storage folder." }
             catch MacMemoryFault.network { memoryNotice = "Connect the Mac to Wi-Fi or Ethernet, then try copying again." }
             catch {
                 memoryNotice = error is MacBrainFault ? brain.explain(error)

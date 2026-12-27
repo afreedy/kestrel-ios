@@ -214,14 +214,6 @@ import Testing
 
     @Test func enablingMemoryStartsTheBridgeAndKeepsItAvailableAfterACall() async throws {
         let node = try #require(MacBrain.findNode())
-        let check = Process()
-        check.executableURL = node
-        check.arguments = ["-e", "process.exit(process.getBuiltinModule?.('node:sqlite') ? 0 : 1)"]
-        check.standardError = FileHandle.nullDevice
-        try check.run()
-        check.waitUntilExit()
-        guard check.terminationStatus == 0 else { return }
-
         let port = try unusedPort()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-memory-test-\(UUID())")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -232,22 +224,24 @@ import Testing
         let server = try #require(MacBrain.findBridgeScript())
         let fixture = folder.appendingPathComponent("host.mjs")
         try Data("""
-            import { serve, memoryHost } from '\(server.absoluteString)';
+            import { serve } from '\(server.absoluteString)';
+            import { sharedMemory } from '\(server.deletingLastPathComponent().appendingPathComponent("memory.mjs").absoluteString)';
             const folder = process.env.KESTREL_BRIDGE_FOLDER;
-            serve(Buffer.from('\(key)', 'base64url'), {}, { memory: memoryHost(folder) }).listen(Number(process.env.PORT), '127.0.0.1');
+            serve(Buffer.from('\(key)', 'base64url'), {}, { memory: sharedMemory(folder) }).listen(Number(process.env.PORT), '127.0.0.1');
             """.utf8).write(to: fixture)
         let brain = MacBrain(port: port, keyFile: keyFile, bridgeScript: fixture, nodePath: node, hostMemory: true)
         defer { brain.shutdown() }
         #expect(!brain.sharedMemoryEnabled)
         try await brain.setSharedMemory(true)
         #expect(brain.sharedMemoryEnabled)
-        #expect(await brain.memory("My name is Jun") == "I saved your name in shared memory.")
+        let jun = MemoryFact(id: "a1", text: "The owner is Jun.")
+        #expect(try await brain.memory(.init(add: [jun])).facts == [jun])
         brain.close()
         #expect(await MacBrain.portAnswers(port))
-        #expect(await brain.memory("What is my name?") == "Your name is Jun.")
+        #expect(try await brain.memory(.init()).facts == [jun])
         try await brain.setSharedMemory(false)
         #expect(!brain.sharedMemoryEnabled)
-        #expect(await brain.memory("What is my name?").contains("Shared memory is off"))
+        #expect(try await brain.memory(.init()).on == false)
     }
 
     @Test func multichannelVoiceProcessingExtractsProcessedChannel() throws {

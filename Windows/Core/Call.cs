@@ -235,7 +235,6 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
     }
     void PlanEarly(string words)
     {
-        if (SharedMemory.Matches(words)) { early?.Cancel(); early = null; return; }
         var plain = Plain(words);
         if (!active || plain.Length == 0 || early?.Words == plain || Steering.Read(words) is not null) return;
         early?.Cancel();
@@ -311,15 +310,6 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
 
     async Task Serve(string words, List<string> during, bool wasPaused, CancellationToken stop)
     {
-        if (SharedMemory.Matches(words))
-        {
-            early?.Cancel(); early = null;
-            state.Phase = Phase.Thinking;
-            var reply = await brain.MemoryAsync(words, stop);
-            stop.ThrowIfCancellationRequested();
-            if (active) Tell(reply);
-            return;
-        }
         var text = Prompt.Asked(words, during); bool kept = false, answered = false; ModelTurn.Message? request = null;
         try
         {

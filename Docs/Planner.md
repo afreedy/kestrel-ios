@@ -84,31 +84,25 @@ A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi.
 
 ## Shared memory
 
-1. On the Mac, open Kestrel’s **Settings** and turn on **Shared memory**. Kestrel starts the bridge and keeps it running. Shared memory needs Node.js 24 or newer on the Mac.
-2. Devices already paired to that Mac can use shared memory right away. For each new device, choose **Copy pairing link** on the Mac, then open **Settings → Shared memory** on the iPhone, iPad or PC. Paste the link there. Universal Clipboard works between Apple devices signed in to the same Apple account.
-3. Leave Kestrel open and keep the Mac awake. Start with both devices on the same network. If macOS asks about incoming connections, allow them. If you use [access from anywhere](#from-anywhere), the pairing link includes the address.
+Tell Kestrel something on one device and ask about it on another, in your own words: “my sister's called Mei”, “remember the locker code word is Thor”, “I went bouldering yesterday”, then “who's my sister?” or “what did I do on Sunday?”.
 
-Treat the link like a password. Every device paired to the Mac can read, add and clear its shared memories. On iPhone and iPad you can still choose any AI for planning.
+1. On the Mac, open Kestrel’s **Settings** and turn on **Shared memory**.
+2. An iPhone or iPad already paired to that Mac needs nothing else. For a new one, choose **Copy pairing link** on the Mac and paste it under **Settings → Shared memory** on the device. Treat the link like a password.
+3. To see what is saved, open **Settings → Shared memory** on the iPhone or iPad. Swipe a line to forget it everywhere.
 
-Try these phrases in a call:
+How it works:
 
-| To | Say |
-| --- | --- |
-| Save or update your name | “My name is Jun” |
-| Save a dated activity | “Yesterday I baked bread”, or “Today I baked bread” |
-| Save another fact | “Remember that I prefer oolong” |
-| Recall your name | “What’s my name?” |
-| Recall an activity | “What did I do yesterday?”, “What did I do two days ago?”, or “What did I do on 2026-12-26?” |
-| Recall notes | “What do you remember?”, or “What do you remember about oolong?” |
-| Clear shared memory | “Forget my name”, or “Forget all my shared memories” |
+- The AI you chose gets the saved facts and today’s date with your requests, and has two steps of its own, `remember` and `forget`. No fixed phrases are needed. It also saves lasting things you mention about yourself without being asked to.
+- The list is one file on the Mac, up to 300 facts. When it is full the oldest go first.
+- Each iPhone and iPad keeps a copy. If the Mac is asleep it still knows what it knew, and delivers anything new when the Mac is back. The Mac has to be reachable for another device to hear about it.
+- With Shared memory on, workflows learned on an iPhone also go to your iPad, and the other way round. A workflow that fails twice on one device is dropped on that device only. Mac workflows stay on the Mac, because its screens are different.
+- Turning it off on the Mac stops every device from reading or saving. The file stays, so turning it on again brings everything back.
 
-Dates follow the host Mac’s calendar. At midnight a saved activity keeps its original date. Date and topic queries return up to five matches. Kestrel saves only the facts and dated statements you give it through these phrases. Ordinary calls keep using your chosen AI.
-
-Turn off **Shared memory** in Kestrel Settings on the Mac to block access from every device. The database stays on the Mac so you can turn memory back on later.
+Windows doesn’t have shared memory yet.
 
 ## What is shared
 
-Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. Remembered routes stay on the iPhone.
+Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. Remembered routes stay on your devices.
 
 ## Checks
 

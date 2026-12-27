@@ -53,48 +53,6 @@ sealed class SettingsWindow : PaperWindow
         var keys = Card("Shortcut"); var row = Row("Start or end a call", "Press once to start, again to end."); row.Side.Content = shortcut; keys.Children.Add(row.Row);
         shortcutNote = Kit.Text("", 12, Kit.Danger); shortcutNote.Margin = new(0, 6, 0, 0); shortcutNote.Visibility = Visibility.Collapsed; keys.Children.Add(shortcutNote); Shortcut();
         ai = Card("AI model"); speech = Card("Voice & startup"); Ai(); Speech();
-        var memory = Card("Shared memory");
-        var link = Row("Mac bridge", "Pair to remember things across your devices.");
-        memory.Children.Add(link.Row);
-        void DrawMemory(string? note = null)
-        {
-            var paired = settings.MemoryLink is not null;
-            link.Note.Text = note ?? (paired ? "Pairing link saved on this PC." : "Turn on Shared memory in Kestrel Settings on your Mac, then copy its pairing link.");
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            var paste = Kit.Quiet(paired ? "Replace link" : "Paste link", async () =>
-            {
-                buttons.IsEnabled = false;
-                try
-                {
-                    var text = Clipboard.GetText().Trim();
-                    link.Note.Text = "Connecting to your Mac…";
-                    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(9));
-                    await brain.CheckMemoryLinkAsync(text, stop.Token);
-                    DrawMemory(settings.UseMemoryLink(text) ? "Mac connected. Try asking Kestrel what it remembers." : "Kestrel couldn’t save the pairing link.");
-                }
-                catch (BrainFault error)
-                {
-                    DrawMemory(error.Code switch
-                    {
-                        "pair" => "Copy the pairing link from Kestrel Settings on your Mac first.",
-                        "memory-off" => "Turn on Shared memory in Kestrel Settings on your Mac.",
-                        "service" => "Couldn’t reach shared memory. Check that Kestrel is open on your Mac and both devices can reach it.",
-                        _ => Brain.Told(error)
-                    });
-                }
-                catch (OperationCanceledException) { DrawMemory("Kestrel couldn’t check the pairing link."); }
-                catch (System.Runtime.InteropServices.ExternalException) { DrawMemory("Kestrel couldn’t read the clipboard."); }
-            });
-            buttons.Children.Add(paste);
-            if (paired)
-            {
-                var disconnect = Kit.Quiet("Disconnect", () => DrawMemory(settings.UseMemoryLink(null) ? null : "Kestrel couldn’t remove the pairing link."));
-                disconnect.Margin = new(8, 0, 0, 0);
-                buttons.Children.Add(disconnect);
-            }
-            link.Side.Content = buttons;
-        }
-        DrawMemory();
         var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; var check = Kit.Quiet("Check setup…", setup); foot.Children.Add(check);
         var credit = Kit.Text("Photo: American Kestrel, CC BY 2.0", 11, Kit.Detail); credit.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(credit, Dock.Right); foot.Children.Add(credit); Page.Children.Add(foot);
         void changed() => Speech(); models.Voices.Changed += changed; Closed += (_, _) => { models.Voices.Changed -= changed; if (recording) hotKey.Register(); };

@@ -343,7 +343,7 @@ enum MacLink {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
-                    let memory = kind == "memory" || kind == "memoryStatus"
+                    let memory = kind == "memory"
                     let accounts = memory ? [:] : MacAccounts.saved.chosen
                     for attempt in 0..<2 {
                         let (mux, reused) = try await acquire(pair)
@@ -362,7 +362,7 @@ enum MacLink {
                             }
                             throw ProviderFault(kind: .unreachable, code: "mac-cut")
                         } catch {
-                            let retryable = !memory && attempt == 0 && reused && received == 0 && !(error is CancellationError) && {
+                            let retryable = attempt == 0 && reused && received == 0 && !(error is CancellationError) && {
                                 guard let fault = error as? ProviderFault else { return true }
                                 return fault.kind == .unreachable
                             }()

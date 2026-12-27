@@ -208,7 +208,7 @@ import XCTest
         app.navigationBars["Your Mac"].buttons.firstMatch.tap()
         button(app, "ai.done").tap()
         button(app, "settings.memory").tap()
-        visible(app, "This device already has a Mac connection. Turn on Shared memory on that Mac.")
+        visible(app, "The owner's name is Jun.")
         capture(app, "memory-paired")
     }
     /// The planner is the only way to run the phone. The older two are not offered.

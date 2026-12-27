@@ -1,6 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 namespace Kestrel;
@@ -19,16 +17,14 @@ sealed class Settings : IChoices
         public uint HotKey { get; set; } = 0x4B;
         public Dictionary<string, double[]> Places { get; set; } = [];
         public bool SetUp { get; set; }
-        public string? MemoryPair { get; set; }
     }
     public static string Root { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kestrel");
     static readonly string file = Path.Combine(Root, "settings.json");
     readonly Kept kept = Load();
     static Kept Load() { try { return JsonSerializer.Deserialize<Kept>(File.ReadAllBytes(file)) ?? new(); } catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); } }
-    bool Save()
+    void Save()
     {
-        try { Directory.CreateDirectory(Root); File.WriteAllBytes(file + ".new", JsonSerializer.SerializeToUtf8Bytes(kept)); File.Move(file + ".new", file, true); return true; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        try { Directory.CreateDirectory(Root); File.WriteAllBytes(file + ".new", JsonSerializer.SerializeToUtf8Bytes(kept)); File.Move(file + ".new", file, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
     /// <summary>The usual one with Codex until its owner picks. Smaller ones closed the wrong window and said they were done early.</summary>
     public const string UsualModel = "codex:gpt-6.3-astra";
@@ -44,26 +40,6 @@ sealed class Settings : IChoices
     public double[]? PlaceOn(string display) => kept.Places.GetValueOrDefault(display);
     public void Place(string display, double x, double y) { kept.Places[display] = [x, y]; Save(); }
     public bool SetUp { get => kept.SetUp; set { kept.SetUp = value; Save(); } }
-
-    public string? MemoryLink
-    {
-        get
-        {
-            if (kept.MemoryPair is not { } pair) return null;
-            try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(pair), null, DataProtectionScope.CurrentUser)); }
-            catch (Exception e) when (e is CryptographicException or FormatException) { return null; }
-        }
-    }
-
-    public bool UseMemoryLink(string? link)
-    {
-        var before = kept.MemoryPair;
-        try { kept.MemoryPair = link is null ? null : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(link), null, DataProtectionScope.CurrentUser)); }
-        catch (CryptographicException) { return false; }
-        if (Save()) return true;
-        kept.MemoryPair = before;
-        return false;
-    }
 
     const string runs = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public static bool AtLogin

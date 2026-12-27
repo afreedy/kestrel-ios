@@ -37,6 +37,7 @@ struct PlanStep: Equatable, Sendable {
         /// Needs to see the screen before it can go on.
         case look
         case say(String)
+        case remember(String), forget(String)
         // These end a request.
         case ask(String), answer(String), done(String), ignore, hangUp(String)
     }
@@ -132,6 +133,10 @@ struct PlanStep: Equatable, Sendable {
             act = .all(Sweep(on: state == "on", only: words("only"), skip: (body["skip"] as? [String] ?? []).prefix(20).map { $0 }))
         case "look": act = .look
         case "say": act = .say(try told())
+        case "remember": act = .remember(try told())
+        case "forget":
+            guard let id = words("id") else { throw Refused(why: "Give the id of the saved fact, or all.") }
+            act = .forget(id)
         case "ask": act = .ask(try told())
         case "answer": act = .answer(try told())
         case "done": act = .done(String((words("text") ?? "").prefix(2048)))
@@ -216,6 +221,8 @@ extension PlanStep {
             }
         case .wait(let words, _): return words.map { "Wait for \($0)" }
         case .all(let sweep): return "Turn \(sweep.on ? "on" : "off") every \(sweep.only ?? "switch")"
+        case .remember: return "Remember that"
+        case .forget: return "Forget that"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
         }
     }

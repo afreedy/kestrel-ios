@@ -31,9 +31,9 @@
 - **Keeps your voice on the device.** Speech becomes text there. The AI gets your words and pictures of the screen.
 - **Plans several steps at once.** The app does each step and checks it, and asks the AI again only when the screen isn't what the plan expected.
 - **Does simple things by itself.** On iPhone, iPad and Mac, common commands such as opening an app or scrolling can run without asking the AI.
-- **Remembers workflows on iPhone, iPad and Mac.** When you repeat a completed request, Kestrel can replay verified navigation or show the planner the steps that worked before. Each device keeps its own history.
+- **Remembers workflows on iPhone, iPad and Mac.** When you repeat a completed request, Kestrel can replay verified navigation or show the planner the steps that worked before. With Shared memory on, your iPhone and iPad learn from each other.
 - **Listens while it works.** Say “wait”, “continue” or “stop” at any time.
-- **Remembers facts you share.** Turn on **Shared memory** in Kestrel Settings on your Mac to recall names, notes and activities from your paired devices. See [Shared memory](Docs/Planner.md#shared-memory).
+- **Remembers what you tell it, on all your Apple devices.** Mention something on your iPhone and ask about it on your Mac or iPad, in any words. Turn on **Shared memory** in Kestrel Settings on the Mac. See [Shared memory](Docs/Planner.md#shared-memory).
 
 Try “Play a cooking video on YouTube”, “Make a checklist for the beach” or “Draw a house”.
 
