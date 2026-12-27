@@ -40,6 +40,8 @@ import os
     private var job = [String]()
     private var recipes: RouteMemory
     private let recipeFile: URL
+    /// What the owner told Kestrel, here or on another device.
+    private let notes: SharedMemory
     private var lastScroll: (way: MacStep.Way, token: String, at: Double)?
     private var spoken = [Echo]()
     private var interimSteered: (steer: Steer, at: Double)?
@@ -61,7 +63,9 @@ import os
     ) {
         self.body = body
         self.state = state
-        self.brain = brain ?? MacBrain()
+        let brain = brain ?? MacBrain()
+        self.brain = brain
+        self.notes = SharedMemory { try await brain.memory($0) }
         self.ears = ears ?? MacEars()
         self.voice = voice ?? MacVoice()
         self.clock = clock
@@ -459,9 +463,11 @@ import os
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, look: MacLook, promptText: String)? in
             guard let self, self.active, !Task.isCancelled else { return nil }
+            async let news: Void = self.notes.refresh()
             guard let look = try? await self.body.planningLook(), !Task.isCancelled else { return nil }
             guard let encoded = await self.encode(look), !Task.isCancelled else { return nil }
-            let promptText = MacPrompt.asked(words, during: during) + previous + "\n" + MacPrompt.context(look)
+            await news
+            let promptText = MacPrompt.asked(words, during: during) + previous + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
             let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText, image: encoded.data)])
             let stream = self.brain.ask(turn)
             let queue = PlanLineQueue()
@@ -611,6 +617,8 @@ import os
             recipes.result(words, worked: false); recipes.save(to: recipeFile)
             text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
         }
+        await notes.refresh()
+        text += notes.news(after: history)
         var kept = false, answered = false
         defer {
             if kept, !answered { history.append(Self.dropped) }
@@ -718,7 +726,11 @@ import os
                 state.phase = .acting
                 state.step = step.told ?? ""
                 let stepStart = now
-                let outcome = await body.run(step)
+                let outcome: MacOutcome = switch step.act {
+                case .remember(let fact): await notes.remember(fact).map { .held($0) } ?? .did("")
+                case .forget(let id): await notes.forget(id).map { .held($0) } ?? .did("")
+                default: await body.run(step)
+                }
                 let stepMS = Int((now - stepStart) * 1000)
                 Self.log.info("step kind=\(Self.kind(step.act), privacy: .public) ok=\(outcome.fine, privacy: .public) ms=\(stepMS, privacy: .public)")
                 Self.onNote?("\(outcome) in \(stepMS) ms: \(raw)")
@@ -963,6 +975,8 @@ import os
         case .wait: "wait"
         case .look: "look"
         case .say: "say"
+        case .remember: "remember"
+        case .forget: "forget"
         case .ask: "ask"
         case .answer: "answer"
         case .done: "done"

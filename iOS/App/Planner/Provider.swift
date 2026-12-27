@@ -163,6 +163,9 @@ struct ProviderBook: Codable, Equatable {
 }
 
 /// One question to a model: the rules, what was said and done, and the screen.
+/// One thing the owner told Kestrel.
+struct MemoryFact: Codable, Equatable, Identifiable, Sendable { var id: String, text: String }
+
 struct ModelTurn: Sendable {
     struct Message: Equatable, Sendable, Codable {
         var owner: Bool

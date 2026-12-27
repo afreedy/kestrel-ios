@@ -190,6 +190,27 @@ import XCTest
         XCTAssertTrue(button(app, "account.codex").label.contains("Work"))
         capture(app, "accounts")
     }
+    func testSharedMemoryReusesMacConnection() {
+        let app = open("--test-paired", "--test-signed-in")
+        button(app, "flight.settings").tap()
+        button(app, "settings.memory").tap()
+        visible(app, "On your Mac, open Kestrel Settings, turn on Shared memory, and choose Copy pairing link.")
+        capture(app, "memory-setup")
+        app.navigationBars["Shared memory"].buttons.firstMatch.tap()
+        button(app, "settings.brain").tap()
+        button(app, "provider.mac").tap()
+        let key = app.secureTextFields["provider.key"].firstMatch
+        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        key.tap()
+        key.typeText("test-key")
+        button(app, "provider.save").tap()
+        visible(app, "Saved.")
+        app.navigationBars["Your Mac"].buttons.firstMatch.tap()
+        button(app, "ai.done").tap()
+        button(app, "settings.memory").tap()
+        visible(app, "The owner's name is Jun.")
+        capture(app, "memory-paired")
+    }
     /// The planner is the only way to run the phone. The older two are not offered.
     func testChoosingYourAI() {
         let app = open("--test-paired", "--test-signed-in")

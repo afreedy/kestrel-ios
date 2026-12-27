@@ -5,6 +5,7 @@ import os
 protocol MacBrainServing: AnyObject, Sendable {
     func warm(rules: String) async
     func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error>
+    func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply
     func models() async -> [ModelChoice]
     func explain(_ error: Error) -> String
     func close()
@@ -16,6 +17,11 @@ enum MacBrainFault: Error, Equatable, Sendable {
     case noBridge
     case noKey
     case startFailed
+}
+
+enum MacMemoryFault: Error {
+    case off
+    case network
 }
 
 /// Talks to the local bridge over 127.0.0.1:8765 using the sealed MacLink channel.
@@ -33,6 +39,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     private let keyFile: URL
     private let bridgeScriptOverride: URL?
     private let nodeOverride: URL?
+    private let hostMemory: Bool
 
     private let lock = NSLock()
     private var sessionID = UUID().uuidString
@@ -45,7 +52,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         port: UInt16 = MacBrain.defaultPort,
         keyFile: URL? = nil,
         bridgeScript: URL? = nil,
-        nodePath: URL? = nil
+        nodePath: URL? = nil,
+        hostMemory: Bool = false
     ) {
         self.defaults = defaults
         self.port = port
@@ -53,6 +61,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
             .appendingPathComponent("Library/Application Support/Mobile Dive/bridge.json")
         self.bridgeScriptOverride = bridgeScript
         self.nodeOverride = nodePath
+        self.hostMemory = hostMemory
     }
 
     deinit {
@@ -119,8 +128,61 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
     }
 
+    func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply {
+        try await SharedMemory.ask(ask, through: ensureBridge())
+    }
+
+    private var memorySetting: URL {
+        keyFile.deletingLastPathComponent().appendingPathComponent("shared-memory")
+    }
+
+    var sharedMemoryEnabled: Bool {
+        (try? String(contentsOf: memorySetting, encoding: .utf8)) == "on"
+    }
+
+    func setSharedMemory(_ enabled: Bool) async throws {
+        if !enabled {
+            try Data("off".utf8).write(to: memorySetting, options: .atomic)
+            return
+        }
+        lock.withLock { closed = false }
+        try Data("on".utf8).write(to: memorySetting, options: .atomic)
+        do {
+            guard try await memory(.init()).on else { throw MacMemoryFault.off }
+        } catch {
+            try Data("off".utf8).write(to: memorySetting, options: .atomic)
+            throw error
+        }
+    }
+
+    func startMemoryHost() async {
+        guard sharedMemoryEnabled else { return }
+        do { _ = try await ensureBridge() }
+        catch { Self.log.notice("shared memory host failed: \(self.faultCode(error), privacy: .public)") }
+    }
+
+    func memoryPairingLink() async throws -> String {
+        lock.withLock { closed = false }
+        let pair = try await ensureBridge()
+        let status = try await SharedMemory.ask(.init(), through: pair)
+        guard status.on else { throw MacMemoryFault.off }
+        guard let host = status.host, !host.isEmpty else { throw MacMemoryFault.network }
+        let key = pair.key.base64EncodedString().replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        var link = URLComponents()
+        link.scheme = "mobiledive"
+        link.host = "mac"
+        link.queryItems = [.init(name: "h", value: host), .init(name: "p", value: String(pair.port)), .init(name: "k", value: key)]
+        if let away = status.away, MacPair.place(away) != nil {
+            link.queryItems?.append(.init(name: "a", value: away))
+        }
+        guard let url = link.string else { throw MacMemoryFault.network }
+        return url
+    }
+
     /// Lists available models from the local bridge for the settings window.
     func models() async -> [ModelChoice] {
+        if hostMemory { lock.withLock { closed = false } }
         do {
             let pair = try await ensureBridge()
             for try await answer in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) {
@@ -138,6 +200,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     /// Every sign-in the bridge finds on this Mac. Empty when it can't say.
     func accounts() async -> [MacAccount] {
+        if hostMemory { lock.withLock { closed = false } }
         do {
             let pair = try await ensureBridge()
             for try await answer in MacLink.ask(pair, kind: "accounts", nil, model: "", effort: nil) {
@@ -150,6 +213,14 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func close() {
+        if hostMemory && sharedMemoryEnabled {
+            MacLink.closeIdle()
+            return
+        }
+        shutdown()
+    }
+
+    func shutdown() {
         let pending = lock.withLock { () -> Task<MacPair, Error>? in
             closed = true
             let t = ensureTask
@@ -263,6 +334,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         process.currentDirectoryURL = script.deletingLastPathComponent().deletingLastPathComponent()
         var env = ProcessInfo.processInfo.environment
         env["PORT"] = String(port)
+        env["KESTREL_BRIDGE_FOLDER"] = keyFile.deletingLastPathComponent().path
         // Loopback works even without Wi-Fi (Bridge/mac.mjs otherwise exits when no en* IPv4 exists).
         if env["HOST_NAME"] == nil { env["HOST_NAME"] = "127.0.0.1" }
         process.environment = env

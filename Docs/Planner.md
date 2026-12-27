@@ -82,9 +82,27 @@ A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi.
 - The Mac has to be awake and online. The bridge keeps it awake while plugged in with the lid open.
 - On cellular alone, iOS still needs Airplane Mode for a moment when a session starts.
 
+## Shared memory
+
+Tell Kestrel something on one device and ask about it on another, in your own words: “my sister's called Mei”, “remember the locker code word is Thor”, “I went bouldering yesterday”, then “who's my sister?” or “what did I do on Sunday?”.
+
+1. On the Mac, open Kestrel’s **Settings** and turn on **Shared memory**.
+2. An iPhone or iPad already paired to that Mac needs nothing else. For a new one, choose **Copy pairing link** on the Mac and paste it under **Settings → Shared memory** on the device. Treat the link like a password.
+3. To see what is saved, open **Settings → Shared memory** on the iPhone or iPad. Swipe a line to forget it everywhere.
+
+How it works:
+
+- The AI you chose gets the saved facts and today’s date with your requests, and has two steps of its own, `remember` and `forget`. No fixed phrases are needed. It also saves lasting things you mention about yourself without being asked to.
+- The list is one file on the Mac, up to 300 facts. When it is full the oldest go first.
+- Each iPhone and iPad keeps a copy. If the Mac is asleep it still knows what it knew, and delivers anything new when the Mac is back. The Mac has to be reachable for another device to hear about it.
+- With Shared memory on, workflows learned on an iPhone also go to your iPad, and the other way round. A workflow that fails twice on one device is dropped on that device only. Mac workflows stay on the Mac, because its screens are different.
+- Turning it off on the Mac stops every device from reading or saving. The file stays, so turning it on again brings everything back.
+
+Windows doesn’t have shared memory yet.
+
 ## What is shared
 
-Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. Remembered routes stay on the iPhone.
+Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. Remembered routes stay on your devices.
 
 ## Checks
 

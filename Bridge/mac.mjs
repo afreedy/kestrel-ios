@@ -17,6 +17,7 @@ import {
 import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
+import { sharedMemory } from './memory.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 
 const makers = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
@@ -25,7 +26,7 @@ const biggest = 12_000_000, most = 4;
 const strangers = 8, strangerSize = 4_000_000, strangerTime = 30_000;
 
 /** `away` is the internet address the phone is told. `outside` is for the door that faces it. */
-export function serve(key, engines, { log = () => {}, away = '', outside = false, door = new Door(key), patience = strangerTime } = {}) {
+export function serve(key, engines, { log = () => {}, away = '', outside = false, door = new Door(key), patience = strangerTime, memory } = {}) {
   const unknown = new Set();
   let busy = 0;
   return createServer(socket => {
@@ -167,7 +168,10 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     // Which account to use for each maker, by the names `accounts` gave.
     const account = name => { const id = ask.accounts && Object.hasOwn(ask.accounts, name) ? ask.accounts[name] : undefined; if (id !== undefined && !/^[a-z0-9-]{1,60}$/.test(id)) throw new Error('account'); return id; };
     try {
-      if (ask.kind === 'accounts') {
+      if (ask.kind === 'memory') {
+        if (!memory) throw new Error('service');
+        say({ text: memory(ask.messages?.[0]?.text) });
+      } else if (ask.kind === 'accounts') {
         const all = await Promise.all(Object.entries(engines).map(async ([name, engine]) => (await engine.accounts?.(true).catch(() => []) ?? []).map(a => ({ maker: name, service: makers[name] ?? name, id: a.id, name: a.name, email: a.email, plan: a.plan }))));
         say({ accounts: all.flat() });
       } else if (ask.kind === 'models') {
@@ -236,7 +240,8 @@ function address() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const port = Number(process.env.PORT || 8765), key = pairing(join(homedir(), 'Library/Application Support/Mobile Dive'));
+  const folder = process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'Library/Application Support/Mobile Dive');
+  const port = Number(process.env.PORT || 8765), key = pairing(folder);
   const host = process.env.HOST_NAME || address();
   if (!host) { console.error('Connect this Mac to Wi-Fi first.'); process.exit(1); }
   const engines = {
@@ -247,10 +252,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   // Set by Tools/anywhere.sh: the address Tailscale Funnel answers at, and the port here it hands on to.
   const away = process.env.AWAY || '', awayPort = Number(process.env.AWAY_PORT || port + 1), door = new Door(key);
   const log = line => console.log(new Date().toLocaleTimeString(), line);
-  const server = serve(key, engines, { log, away, door });
+  const memory = sharedMemory(folder, () => ({ host: address(), away }));
+  const server = serve(key, engines, { log, away, door, memory });
   if (away) {
     // The same door, so a question used at one can't be used again at the other.
-    const outer = serve(key, engines, { log: line => log(`away: ${line}`), away, outside: true, door });
+    const outer = serve(key, engines, { log: line => log(`away: ${line}`), away, outside: true, door, memory });
     outer.on('error', error => { console.error(`Away port ${awayPort}: ${error.message}`); process.exit(1); });
     outer.listen(awayPort, '127.0.0.1');
   }

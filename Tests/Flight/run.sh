@@ -109,6 +109,8 @@ sys.exit("FLIGHT_SIM_ID must identify a booted iOS 27 iPhone or iPad simulator")
 else
     # The tests don't depend on each other, so two phones share them.
     sims=(); many=${FLIGHT_SIMS:-2}; [[ "$mode" == preview ]] && many=1
+    # A phone without a test to run would stop the rest.
+    [[ -z "${FLIGHT_TESTS:-}" ]] || (( $(wc -w <<<"$FLIGHT_TESTS") >= many )) || many=$(wc -w <<<"$FLIGHT_TESTS")
     cleanupFlightSim(){
         for sim in ${sims[@]+"${sims[@]}"}; do
             xcrun simctl shutdown "$sim" >/dev/null 2>&1 || true
@@ -192,8 +194,10 @@ for p in Path('.').glob('att[0-9]'):
 print('Screenshots', sorted(f.name for f in out.glob('*.png')))
 PY
 if [[ "$result_code" != 0 ]]; then exit "$result_code"; fi
-for state in guest help connect providers asking question settings tap target fault report reconnect ready sharing; do
-    test -s "screenshots/$state.png" || { echo "Missing screenshot: $state" >&2; exit 1; }
-done
+if [[ -z "${FLIGHT_TESTS:-}" ]]; then
+    for state in guest help connect providers asking question settings tap target fault report reconnect ready sharing; do
+        test -s "screenshots/$state.png" || { echo "Missing screenshot: $state" >&2; exit 1; }
+    done
+fi
 grep -E '^Test Case .* passed|TEST SUCCEEDED|Executed [[:digit:]]+ test|Invalid frame dimension' test.log >results.txt
 cat results.txt

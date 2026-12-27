@@ -26,6 +26,7 @@ struct MacStep: Equatable, Sendable {
         case wait(String?, Double)
         case look
         case say(String)
+        case remember(String), forget(String)
         // These end a request.
         case ask(String), answer(String), done(String), ignore, hangUp(String)
     }
@@ -101,6 +102,10 @@ struct MacStep: Equatable, Sendable {
         case "wait": act = .wait(words("for"), min(max(number("seconds") ?? 3, 0.2), 30))
         case "look": act = .look
         case "say": act = .say(try told())
+        case "remember": act = .remember(try told())
+        case "forget":
+            guard let id = words("id") else { throw Refused(why: "Give the id of the saved fact, or all.") }
+            act = .forget(id)
         case "ask": act = .ask(try told())
         case "answer": act = .answer(try told())
         case "done": act = .done(String((words("text") ?? "").prefix(4000)))
@@ -138,6 +143,8 @@ struct MacStep: Equatable, Sendable {
         case .scroll(let way, _, _): return "Scroll \(way.rawValue)"
         case .drag: return "Drag"
         case .wait(let words, _): return words.map { "Wait for \($0)" }
+        case .remember: return "Remember that"
+        case .forget: return "Forget that"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
         }
     }

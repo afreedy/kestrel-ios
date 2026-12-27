@@ -9,6 +9,8 @@ struct RouteMemory: Codable, Equatable {
         var used: Date
         var failures = 0
         var guidance: [String]? = nil
+        /// When it was worked out. The newest one wins between devices.
+        var learned: Date? = nil
     }
     private(set) var routes = [String: Route]()
     static let most = 100
@@ -77,7 +79,31 @@ struct RouteMemory: Codable, Equatable {
         guard guidance.count >= 1, guidance.count <= 40 else { return }
         let cleaned = replay ? lines.compactMap(Self.withoutScreenData) : []
         let saved = cleaned.count == lines.count ? cleaned : []
-        routes[Self.fingerprint(key)] = Route(lines: saved, used: date, guidance: guidance)
+        routes[Self.fingerprint(key)] = Route(lines: saved, used: date, guidance: guidance, learned: date)
+        trim()
+    }
+
+    /// What another device could use. How often it failed here says nothing about there.
+    var shared: [String: Route] {
+        routes.filter { $0.value.guidance?.isEmpty == false }.mapValues { route in
+            var route = route
+            route.learned = route.learned ?? route.used
+            route.failures = 0
+            return route
+        }
+    }
+    /// Takes what another device worked out since. It goes through the same
+    /// checks as if it had been learned here.
+    mutating func merge(_ others: [String: Route]) {
+        for (key, other) in others {
+            guard let learned = other.learned, let guidance = other.guidance?.compactMap(Self.guidanceStep), !guidance.isEmpty,
+                  routes[key].map({ ($0.learned ?? $0.used) < learned }) != false else { continue }
+            let lines = other.lines.compactMap(Self.withoutScreenData)
+            routes[key] = Route(lines: lines.count == other.lines.count ? lines : [], used: learned, guidance: guidance, learned: learned)
+        }
+        trim()
+    }
+    private mutating func trim() {
         while routes.count > Self.most, let old = routes.min(by: { $0.value.used < $1.value.used })?.key { routes[old] = nil }
     }
 
@@ -204,6 +230,16 @@ struct RouteMemory: Codable, Equatable {
             guard let old = memory.routes.removeValue(forKey: key) else { continue }
             let updated = fingerprint(Self.key(key))
             if memory.routes[updated] == nil { memory.routes[updated] = old }
+        }
+        // Workflows from before guidance were kept as the model wrote them, with its
+        // replies and places on the screen. Only Settings routes from then can run.
+        memory.routes = memory.routes.compactMapValues { route in
+            var route = route
+            let lines = route.lines.compactMap(withoutScreenData)
+            route.lines = lines.count == route.lines.count ? lines : []
+            guard route.guidance == nil else { return route }
+            guard let app = route.lines.first.flatMap(object)?["app"] as? String, settingsApp(app) else { return nil }
+            return route
         }
         return memory
     }

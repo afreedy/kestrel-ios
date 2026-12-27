@@ -8,11 +8,13 @@ struct AccountDesk {
     var fetch: @Sendable () async -> [MacAccount]
     var keep: (MacAccounts) -> Void
 
-    static let live = AccountDesk(
-        saved: { MacAccounts.saved },
-        fetch: { await MacBrain().accounts() },
-        keep: { MacAccounts.saved = $0 }
-    )
+    static func live(_ brain: MacBrain) -> Self {
+        AccountDesk(
+            saved: { MacAccounts.saved },
+            fetch: { await brain.accounts() },
+            keep: { MacAccounts.saved = $0 }
+        )
+    }
     /// Demos never touch the owner's own choice.
     static func pretend(_ list: [MacAccount]) -> AccountDesk {
         AccountDesk(saved: { MacAccounts(known: list) }, fetch: { list }, keep: { _ in })

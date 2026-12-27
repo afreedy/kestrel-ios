@@ -1080,34 +1080,20 @@ import AVFAudio
         }
         return ["done":true,"commands":results,"plannerTurns":plan.counters["turns",default:0]]
     }
-    /// Learn a non-Settings route through the normal planner, then replay it after decoding the saved format.
-    func checkWorkflowMemory() async -> [String: Any] {
+    /// One request in the owner's own words, through the AI they chose, as if it had been said.
+    func checkAsk(_ words: String) async -> [String: Any] {
         guard let plan = session as? PlanCall else { return ["done": true, "error": "Use Kestrel's planner"] }
-        plan.prepareCommandCheck()
         defer { stop() }
-        plan.commandCheckPlan = [
-            #"{"do":"open","app":"Clock","expect":"Stopwatch","replay":true}"#,
-            #"{"do":"tap","on":"Stopwatch","expect":"Lap","replay":true}"#,
-            #"{"do":"done"}"#,
-        ]
-        func run(_ request: String) async -> Bool {
-            guard reply(request) else { return false }
-            let deadline = now + 15
-            while phase == .live, now < deadline, !Task.isCancelled {
-                if dive.asked == request, dive.over { return dive.done == 2 }
-                try? await Task.sleep(for: .milliseconds(80))
-            }
-            return false
+        plan.deaf = true
+        guard reply(words) else { return ["done": true, "error": "The request was refused"] }
+        let deadline = now + 60
+        while phase == .live, now < deadline, !Task.isCancelled {
+            if dive.asked == words, dive.over { break }
+            try? await Task.sleep(for: .milliseconds(80))
         }
-
-        let learned = await run("Show the Clock stopwatch")
-        try? plan.reloadCommandCheckMemory()
-        let before = plan.counters["turns", default: 0]
-        let replayed = learned ? await run("Please show the Clock stopwatch") : false
-        return ["done": true, "learned": learned && before == 1,
-                "replayed": replayed && plan.counters["recalled", default: 0] == 1,
-                "plannerTurnsOnRepeat": plan.counters["turns", default: 0] - before,
-                "verifiedSteps": dive.done, "failure": plan.commandCheckFailure ?? ""]
+        try? await Task.sleep(for: .seconds(2))
+        return ["done": true, "finished": dive.over, "reply": lastAnswer ?? "", "steps": dive.done,
+                "plannerTurns": plan.counters["turns", default: 0], "recalled": plan.counters["recalled", default: 0]]
     }
     #endif
     private var quietLimit:Double {QuietLimit.seconds(brain)}

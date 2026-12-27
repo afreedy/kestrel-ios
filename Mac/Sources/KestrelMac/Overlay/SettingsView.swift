@@ -8,6 +8,7 @@ struct SettingsView: View {
     let hotKeyManager: HotKeyManager
     let fetchModels: @Sendable () async -> [ModelChoice]
     let desk: AccountDesk
+    let memoryHost: MacBrain?
     let onShortcutChanged: (HotKeySpec) -> Void
     let onOpenPermissions: () -> Void
 
@@ -24,17 +25,23 @@ struct SettingsView: View {
     @State private var switching: Task<Void, Never>?
     @State private var openAtLogin = false
     @State private var loginNotice = ""
+    @State private var memoryEnabled: Bool
+    @State private var updatingMemory = false
+    @State private var memoryNotice = ""
 
     init(
         hotKeyManager: HotKeyManager,
         fetchModels: @escaping @Sendable () async -> [ModelChoice],
         desk: AccountDesk,
+        memoryHost: MacBrain?,
         onShortcutChanged: @escaping (HotKeySpec) -> Void,
         onOpenPermissions: @escaping () -> Void
     ) {
         self.hotKeyManager = hotKeyManager
         self.fetchModels = fetchModels
         self.desk = desk
+        self.memoryHost = memoryHost
+        _memoryEnabled = State(initialValue: memoryHost?.sharedMemoryEnabled == true)
         _accounts = State(initialValue: desk.saved())
         self.onShortcutChanged = onShortcutChanged
         self.onOpenPermissions = onOpenPermissions
@@ -157,6 +164,55 @@ struct SettingsView: View {
                     }
                 }
 
+                if let memoryHost {
+                    settingsCard(title: "Shared memory") {
+                        HStack(spacing: 12) {
+                            Text(memoryEnabled ? "Keep Kestrel open on this Mac." : "Remember facts across your devices.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(MacFlightPalette.detail)
+                            Spacer()
+                            Toggle("Shared memory", isOn: Binding(get: { memoryEnabled }, set: { enable in
+                                changeMemory(memoryHost) {
+                                    try await memoryHost.setSharedMemory(enable)
+                                    return ""
+                                }
+                            }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .tint(MacFlightPalette.good)
+                            .accessibilityIdentifier("memory.enabled")
+                        }
+                        if memoryEnabled {
+                            HStack {
+                                Text("Already paired devices can use it now.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(MacFlightPalette.detail)
+                                Spacer()
+                                Button("Copy pairing link") {
+                                    changeMemory(memoryHost) {
+                                        let link = try await memoryHost.memoryPairingLink()
+                                        NSPasteboard.general.clearContents()
+                                        return NSPasteboard.general.setString(link, forType: .string)
+                                            ? "Link copied. Open Shared memory on your other device and choose Paste link."
+                                            : "Kestrel couldn’t copy the link."
+                                    }
+                                }
+                                .buttonStyle(MacQuietButtonStyle())
+                                .accessibilityIdentifier("memory.copy")
+                            }
+                            .padding(.top, 8)
+                        }
+                        if !memoryNotice.isEmpty {
+                            Text(memoryNotice)
+                                .font(.system(size: 12))
+                                .foregroundStyle(MacFlightPalette.detail)
+                                .padding(.top, 8)
+                                .accessibilityIdentifier("memory.status")
+                        }
+                    }
+                    .disabled(updatingMemory)
+                }
+
                 settingsCard(title: "Voice & startup") {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -261,6 +317,21 @@ struct SettingsView: View {
             if let choice = currentChoice, !selectedEffort.isEmpty, !choice.efforts.contains(selectedEffort) {
                 selectedEffort = ""
             }
+        }
+    }
+
+    private func changeMemory(_ brain: MacBrain, work: @escaping @MainActor () async throws -> String) {
+        updatingMemory = true
+        memoryNotice = ""
+        Task {
+            do { memoryNotice = try await work() }
+            catch MacMemoryFault.network { memoryNotice = "Connect the Mac to Wi-Fi or Ethernet, then try copying again." }
+            catch {
+                memoryNotice = error is MacBrainFault ? brain.explain(error)
+                    : "Couldn’t set up shared memory. If an older bridge is running, update it or quit it and try again."
+            }
+            memoryEnabled = brain.sharedMemoryEnabled
+            updatingMemory = false
         }
     }
 
@@ -437,6 +508,7 @@ final class SettingsWindowController {
         defaults: UserDefaults = .standard,
         fetchModels: @escaping @Sendable () async -> [ModelChoice],
         desk: AccountDesk,
+        memoryHost: MacBrain?,
         onShortcutChanged: @escaping (HotKeySpec) -> Void,
         onOpenPermissions: @escaping () -> Void
     ) {
@@ -449,6 +521,7 @@ final class SettingsWindowController {
             hotKeyManager: hotKeyManager,
             fetchModels: fetchModels,
             desk: desk,
+            memoryHost: memoryHost,
             onShortcutChanged: onShortcutChanged,
             onOpenPermissions: onOpenPermissions
         )

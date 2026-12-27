@@ -63,10 +63,112 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
 }
 
 @main struct PlanChecks {
+    /// One device, for the bridge's own test: a real pairing, a real file.
+    @MainActor static func device() async throws {
+        let env = ProcessInfo.processInfo.environment, act = CommandLine.arguments[2], words = CommandLine.arguments[3]
+        let pair = try MacPair(env["KESTREL_TEST_PAIR"]!)
+        let notes = SharedMemory(file: URL(fileURLWithPath: env["KESTREL_TEST_FILE"]!)) { try await SharedMemory.ask($0, through: pair) }
+        await notes.sync()
+        switch act {
+        case "remember": print(await notes.remember(words) ?? "saved")
+        case "forget": print(await notes.forget(words) ?? "gone")
+        default: print(notes.context())
+        }
+    }
+
+    /// Stands in for the Mac.
+    @MainActor final class Shelf {
+        var facts = [MemoryFact](), on = true, awake = true, paired = true
+        func take(_ ask: SharedMemory.Ask) throws -> SharedMemory.Reply? {
+            guard paired else { return nil }
+            guard awake else { throw ProviderFault(kind: .unreachable, code: "mac") }
+            guard on else { return .init(on: false) }
+            facts.removeAll { ask.drop.contains($0.id) || ask.drop.contains("all") }
+            facts += ask.add.filter { !facts.contains($0) }
+            return .init(on: true, facts: facts)
+        }
+    }
+    @MainActor static func sharedMemory() async {
+        let mac = Shelf(), file = FileManager.default.temporaryDirectory.appending(path: "notes-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let phone = SharedMemory(file: file) { try await mac.take($0) }, pad = SharedMemory { try await mac.take($0) }
+        var trouble = await phone.remember("The test word is Thor.")
+        check(trouble == nil, "saved from the phone")
+        await pad.refresh()
+        let context = pad.context(on: Date(timeIntervalSince1970: 1_798_416_000))
+        check(context.contains("The test word is Thor."), "the iPad's model is given it")
+        check(context.contains("28 December 2026"), "with the date, so yesterday means something")
+        trouble = await phone.remember("the test word is thor.")
+        check(trouble == nil && phone.facts.count == 1, "not twice")
+        check(pad.news(after: []) != "" && pad.news(after: [.init(owner: true, "Hi" + pad.context())]) == "", "said once in a call")
+
+        mac.awake = false
+        await phone.sync()
+        trouble = await phone.remember("The owner likes oolong.")
+        check(trouble == nil, "kept while the Mac sleeps")
+        let reopened = SharedMemory(file: file) { try await mac.take($0) }
+        check(reopened.facts.count == 2, "and after the app is closed")
+        mac.awake = true
+        await reopened.sync()
+        check(mac.facts.count == 2, "then delivered")
+        await reopened.sync()
+        check(mac.facts.count == 2, "once")
+
+        trouble = await reopened.forget("nope")
+        check(trouble != nil, "an unknown id is not forgotten")
+        trouble = await reopened.forget(mac.facts[0].id)
+        check(trouble == nil && mac.facts.map(\.text) == ["The owner likes oolong."], "forgotten everywhere")
+        trouble = await reopened.forget("all")
+        check(trouble == nil && mac.facts.isEmpty, "all of it")
+        mac.on = false
+        trouble = await reopened.remember("x")
+        check(trouble == SharedMemory.off, "it says when it is off")
+        mac.on = true
+        await reopened.sync()
+        check(mac.facts.isEmpty, "and doesn't save that behind its owner's back later")
+        mac.on = false
+        await reopened.sync()
+        check(reopened.context().contains(SharedMemory.off), "so the model can't pretend")
+        mac.paired = false
+        await pad.sync()
+        check( pad.context().contains(SharedMemory.unpaired), "and when there is no Mac")
+
+        check((try? PlanStep.read(#"{"do":"remember","text":"The owner is Jun."}"#))?.act == .remember("The owner is Jun."), "remember is a step")
+        check((try? PlanStep.read(#"{"do":"forget","id":"all"}"#))?.act == .forget("all") && (try? PlanStep.read(#"{"do":"forget"}"#)) == nil, "forget needs an id")
+    }
+    static func sharedRoutes() throws {
+        let steps = try [#"{"do":"open","app":"Clock","expect":"Stopwatch","replay":true}"#,
+                         #"{"do":"tap","on":"Stopwatch","expect":"Lap","replay":true}"#, #"{"do":"done"}"#].map { try PlanStep.read($0) }
+        let fine = steps.map { _ in PlanExecutor.Outcome.did("") }, day = Date(timeIntervalSince1970: 1_800_000_000)
+        var phone = RouteMemory(), pad = RouteMemory()
+        phone.learn("Show the stopwatch", steps, outcomes: fine, at: day)
+        pad.merge(phone.shared)
+        check(pad.recall("please show the stopwatch")?.count == 3, "the iPad runs what the iPhone worked out")
+        pad.result("Show the stopwatch", worked: false); pad.result("Show the stopwatch", worked: false)
+        pad.merge(phone.shared)
+        check(pad.recall("Show the stopwatch") == nil && phone.recall("Show the stopwatch") != nil, "failing on one device stops it there only")
+        phone.learn("Show the stopwatch", steps, outcomes: fine, at: day.addingTimeInterval(60))
+        pad.merge(phone.shared)
+        check(pad.recall("Show the stopwatch") != nil, "until it is worked out again")
+        let old = FileManager.default.temporaryDirectory.appending(path: "routes-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: old) }
+        try Data(#"{"routes":{"open my chat":{"used":1,"failures":0,"lines":["{\"do\":\"open\",\"app\":\"Telegram\",\"expect\":\"private words\"}","{\"do\":\"done\",\"text\":\"private reply\"}"]},"open general":{"used":1,"failures":0,"lines":["{\"do\":\"open\",\"app\":\"Settings\"}","{\"do\":\"tap\",\"on\":\"General\",\"at\":[1,2],\"expect\":\"About\"}","{\"do\":\"done\",\"text\":\"private reply\"}"]}}}"#.utf8).write(to: old)
+        let cleaned = RouteMemory.load(from: old)
+        check(cleaned.recall("open general")?.count == 3 && cleaned.routes.count == 1, "old Settings routes still run and other old ones go")
+        check(!String(decoding: try JSONEncoder().encode(cleaned), as: UTF8.self).contains("private") && cleaned.shared.isEmpty, "without what was said or shown, and none are shared")
+        let key = phone.shared.keys.first!
+        var bad = RouteMemory()
+        bad.merge([key: .init(lines: [#"{"do":"open","app":"Clock","expect":"A","replay":true}"#, #"{"do":"tap","on":"Buy","expect":"B","replay":true}"#, #"{"do":"done"}"#],
+                              used: day, guidance: [#"{"do":"tap","on":"Buy"}"#], learned: day)])
+        check(bad.recall("Show the stopwatch") == nil && !bad.plannerContext("Show the stopwatch").contains("Buy"), "another device's routes pass the same checks")
+    }
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--memory" { return try await device() }
         format()
         finder()
         await executor()
+        await sharedMemory()
+        try sharedRoutes()
         try await memory(); try await directReceipt()
         try services()
         try signIn()

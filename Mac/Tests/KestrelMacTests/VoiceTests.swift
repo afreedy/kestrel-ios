@@ -101,10 +101,10 @@ import Testing
         #expect(MacBrain.findNode() != nil)
     }
 
-    @Test func brainStartsAndStopsOnlyOwnedChildOnUnusedPort() async throws {
-        // Reserve an ephemeral free loopback port without touching port 8765.
+    private func unusedPort() throws -> UInt16 {
         let probe = socket(AF_INET, SOCK_STREAM, 0)
-        #expect(probe >= 0)
+        try #require(probe >= 0)
+        defer { Darwin.close(probe) }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
@@ -115,16 +115,18 @@ import Testing
                 Darwin.bind(probe, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        #expect(bound == 0)
+        try #require(bound == 0)
         var len = socklen_t(MemoryLayout<sockaddr_in>.size)
         _ = withUnsafeMutablePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.getsockname(probe, $0, &len)
             }
         }
-        let freePort = UInt16(bigEndian: addr.sin_port)
-        Darwin.close(probe)
+        return UInt16(bigEndian: addr.sin_port)
+    }
 
+    @Test func brainStartsAndStopsOnlyOwnedChildOnUnusedPort() async throws {
+        let freePort = try unusedPort()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-brain-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
@@ -208,6 +210,38 @@ import Testing
         try? await Task.sleep(for: .milliseconds(150))
         #expect(external.isRunning == true)
         #expect(await MacBrain.portAnswers(freePort) == true)
+    }
+
+    @Test func enablingMemoryStartsTheBridgeAndKeepsItAvailableAfterACall() async throws {
+        let node = try #require(MacBrain.findNode())
+        let port = try unusedPort()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-memory-test-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let keyFile = folder.appendingPathComponent("bridge.json")
+        let key = Data(repeating: 7, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        try JSONSerialization.data(withJSONObject: ["key": key]).write(to: keyFile)
+        let server = try #require(MacBrain.findBridgeScript())
+        let fixture = folder.appendingPathComponent("host.mjs")
+        try Data("""
+            import { serve } from '\(server.absoluteString)';
+            import { sharedMemory } from '\(server.deletingLastPathComponent().appendingPathComponent("memory.mjs").absoluteString)';
+            const folder = process.env.KESTREL_BRIDGE_FOLDER;
+            serve(Buffer.from('\(key)', 'base64url'), {}, { memory: sharedMemory(folder) }).listen(Number(process.env.PORT), '127.0.0.1');
+            """.utf8).write(to: fixture)
+        let brain = MacBrain(port: port, keyFile: keyFile, bridgeScript: fixture, nodePath: node, hostMemory: true)
+        defer { brain.shutdown() }
+        #expect(!brain.sharedMemoryEnabled)
+        try await brain.setSharedMemory(true)
+        #expect(brain.sharedMemoryEnabled)
+        let jun = MemoryFact(id: "a1", text: "The owner is Jun.")
+        #expect(try await brain.memory(.init(add: [jun])).facts == [jun])
+        brain.close()
+        #expect(await MacBrain.portAnswers(port))
+        #expect(try await brain.memory(.init()).facts == [jun])
+        try await brain.setSharedMemory(false)
+        #expect(!brain.sharedMemoryEnabled)
+        #expect(try await brain.memory(.init()).on == false)
     }
 
     @Test func multichannelVoiceProcessingExtractsProcessedChannel() throws {

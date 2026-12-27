@@ -52,6 +52,7 @@ private final class FakeBrain: MacBrainServing, @unchecked Sendable {
     var closed = 0
     var turns = [ModelTurn]()
     var handler: ((ModelTurn, Int) -> AsyncThrowingStream<String, Error>)?
+    var facts = [MemoryFact]()
 
     func warm(rules: String) async {
         lock.withLock { warmed += 1 }
@@ -68,6 +69,12 @@ private final class FakeBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func models() async -> [ModelChoice] { [] }
+    func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply {
+        lock.withLock {
+            facts += ask.add.filter { !facts.contains($0) }
+            return .init(on: true, facts: facts)
+        }
+    }
     func explain(_ error: Error) -> String { MacBrain.explainFault(error) }
     func close() { lock.withLock { closed += 1 } }
 
@@ -188,6 +195,31 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
 // MARK: - MacCall Tests
 
 @Suite @MainActor struct CallTests {
+    @Test func remembersInAnyWordsAndTellsTheModelNextTime() async {
+        let body = FakeBody(), brain = FakeBrain()
+        brain.facts = [MemoryFact(id: "a1", text: "The test word is Thor.")]
+        brain.handler = { _, turn in
+            AsyncThrowingStream { feed in
+                feed.yield(turn == 0 ? #"{"do":"remember","text":"The owner's sister is Mei."}"# + "\n" + #"{"do":"done","text":"I'll remember that."}"# : #"{"do":"answer","text":"Mei."}"#)
+                feed.finish()
+            }
+        }
+        func ask(_ words: String, expecting reply: String) async {
+            let state = CallState()
+            let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+            await call.start()
+            call.say(words)
+            #expect(await waitUntil { state.reply == reply })
+            call.hangUp()
+        }
+        await ask("oh by the way my sister's name is Mei", expecting: "I'll remember that.")
+        #expect(brain.turns[0].messages.last?.text.contains("The test word is Thor.") == true)
+        #expect(brain.facts.map(\.text).contains("The owner's sister is Mei."))
+        await ask("who's my sister again", expecting: "Mei.")
+        #expect(brain.turns[1].messages.last?.text.contains("The owner's sister is Mei.") == true)
+        #expect(body.ran.isEmpty)
+    }
+
     @Test func exactCommandBypassesTheBrainAndUncertainInputIsNotReplayed() async {
         let body = FakeBody(), state = CallState(), brain = FakeBrain()
         body.acceptsLocalCommands = true

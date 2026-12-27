@@ -163,7 +163,7 @@ private struct ProviderDetail: View {
                     Button("Save") { run { let trouble = await ProviderDesk.save(secret, for: kind); if trouble == nil { secret = "" }; return trouble ?? "Saved." } }
                         .disabled(secret.isEmpty || working).accessibilityIdentifier("provider.save")
                 } footer: {
-                    if kind == .mac { Text("On your Mac, sign in to Claude Code, Codex or Antigravity as usual. Then run “node Bridge/mac.mjs --copy” from this app’s source and paste the link here.") }
+                    if kind == .mac { Text("Use the link from Kestrel Settings on your Mac. On a Mac running just the bridge, use the link it printed.") }
                 }
             }
             Section("Model") {
@@ -190,6 +190,66 @@ private struct ProviderDetail: View {
         working = true
         note = nil
         Task { note = await work(); working = false; refresh() }
+    }
+}
+
+struct MacMemoryPage: View {
+    let changed: () -> Void
+    @State private var paired = ProviderDesk.ready(.mac)
+    @State private var pairing = false
+    @State private var note = ""
+    @State private var facts = [MemoryFact]()
+
+    var body: some View {
+        Form {
+            if paired {
+                Section {
+                    ForEach(facts) { Text($0.text) }
+                        .onDelete { places in
+                            let gone = places.map { facts[$0].id }
+                            facts.remove(atOffsets: places)
+                            Task { for id in gone { await ProviderDesk.forget(id) } }
+                        }
+                    if facts.isEmpty { Text("Nothing yet. Tell Kestrel something about yourself in a call.").foregroundStyle(.secondary) }
+                } header: { Text("What Kestrel remembers") }
+                    footer: { Text("Swipe left to forget something on all your devices.") }
+                .accessibilityIdentifier("memory.facts")
+            }
+            Section {
+                Text(paired
+                     ? "Connected to your Mac."
+                     : "On your Mac, open Kestrel Settings, turn on Shared memory, and choose Copy pairing link.")
+                PasteButton(payloadType: String.self) { links in
+                    guard let link = links.first else { return }
+                    pairing = true
+                    note = ""
+                    Task {
+                        let error = await ProviderDesk.save(link, for: .mac, sharedMemory: true)
+                        paired = ProviderDesk.ready(.mac)
+                        note = error ?? "Mac connected. Try asking Kestrel what it remembers."
+                        pairing = false
+                        if error == nil { changed(); await load() }
+                    }
+                }
+                .disabled(pairing)
+                .accessibilityLabel(paired ? "Replace pairing link" : "Paste link")
+                .accessibilityIdentifier("memory.paste")
+                if pairing { ProgressView("Connecting to Mac…") }
+                if !note.isEmpty { Text(note) }
+            } footer: {
+                Text("This \(DeviceForm.name) keeps a copy, and catches up when it reaches your Mac.")
+            }
+        }
+        .scrollContentBackground(.hidden).background { FlightPalette.paper.ignoresSafeArea() }
+        .navigationTitle("Shared memory").navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+    private func load() async {
+        guard paired else { return }
+        let found = await ProviderDesk.memory()
+        facts = found.facts
+        note = found.note ?? ""
     }
 }
 

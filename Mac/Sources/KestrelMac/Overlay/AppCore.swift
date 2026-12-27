@@ -175,6 +175,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private let makeCall: @MainActor (CallState) -> any MacCallControl
     private let fetchModels: @Sendable () async -> [ModelChoice]
     private let accounts: AccountDesk
+    private let memoryHost: MacBrain?
     private let defaults: UserDefaults
     private let showInCapturesOverride: Bool
 
@@ -205,6 +206,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         makeCall: @escaping @MainActor (CallState) -> any MacCallControl,
         models: @escaping @Sendable () async -> [ModelChoice] = { [] },
         accounts: AccountDesk? = nil,
+        memoryHost: MacBrain? = nil,
         defaults: UserDefaults = .standard,
         showInCapturesOverride: Bool = false
     ) {
@@ -212,6 +214,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         self.makeCall = makeCall
         self.fetchModels = models
         self.accounts = accounts ?? .pretend([])
+        self.memoryHost = memoryHost
         self.defaults = defaults
         self.showInCapturesOverride = showInCapturesOverride
         super.init()
@@ -222,6 +225,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         let options = LaunchOptions.parse(arguments)
         let state = CallState()
         let isAsk = options.askText != nil
+        let brain = MacBrain(hostMemory: !isAsk)
         let core = options.demo
             ? AppCore(
                 state: state,
@@ -236,14 +240,15 @@ public final class AppCore: NSObject, NSApplicationDelegate {
                 makeCall: { state in
                     if isAsk {
                         // Spoken replies stay off in `--ask` without modifying the owner's `speak` default.
-                        return MacCall(body: MacBody(), state: state, voice: SilentVoice())
+                        return MacCall(body: MacBody(), state: state, brain: brain, voice: SilentVoice())
                     }
                     VoiceStore.shared.hush()
                     VoiceStore.shared.warm()
-                    return MacCall(body: MacBody(), state: state, voice: MacVoice(neural: VoiceStore.shared))
+                    return MacCall(body: MacBody(), state: state, brain: brain, voice: MacVoice(neural: VoiceStore.shared))
                 },
-                models: { await MacBrain().models() },
-                accounts: .live,
+                models: { await brain.models() },
+                accounts: .live(brain),
+                memoryHost: isAsk ? nil : brain,
                 showInCapturesOverride: options.showInCaptures
             )
         core.demoMode = options.demo
@@ -267,6 +272,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         startObservingState()
         if !demoMode { PreciseText.shared.warm() }
         if !demoMode, askPrompt == nil {
+            if let memoryHost { Task { await memoryHost.startMemoryHost() } }
             VoiceStore.shared.inCall = { [weak self] in self?.state.live ?? false }
             if defaults.object(forKey: MacVoice.enabledKey) as? Bool ?? true { VoiceStore.shared.get() }
         }
@@ -295,6 +301,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         takeOverMonitor?.stop()
         hotKeyManager?.unregister()
         activeCall?.hangUp()
+        memoryHost?.shutdown()
     }
 
     private func setupComponents() {
@@ -561,6 +568,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             defaults: defaults,
             fetchModels: fetchModels,
             desk: accounts,
+            memoryHost: memoryHost,
             onShortcutChanged: { [weak self] _ in self?.refreshMenuTitles() },
             onOpenPermissions: { [weak self] in self?.openFirstRun() }
         )
