@@ -11,8 +11,6 @@ Kestrel for iPhone has no server of its own, no analytics and no accounts. What 
 | Pictures of the whole screen, including notifications | The AI you chose |
 | What was done so far in the request | The AI you chose |
 
-The microphone is on only while you share it for a call. On iPads and older iPhones Kestrel then opens it itself, so that music and videos don't drown you out. That sound is treated the same and closes with the call.
-
 If you set a backup, it gets the same when it takes over. With **Your Mac**, everything goes sealed to your own Mac first, then to the service that Claude Code, Codex or Antigravity uses. Each service has its own rules on keeping and training on data.
 
 The code also contains two older ways to run a call, Skydive and an OpenRouter mix. They are hidden in the app. With those, your voice leaves the iPhone too, to OpenAI or ElevenLabs.

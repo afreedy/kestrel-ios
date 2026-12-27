@@ -461,12 +461,10 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             guard sample.dataReadiness == .ready else { return }
             do {
                 try audio.process(sample) { data, volume in
-                    let power = MicLevel.power(data)
                     let destination = lock.withLock { () -> ((Data) -> Void)? in
                         guard let sink else { return nil }
                         audioAt = now
                         if current != nil { firstTracks?.yield(()) }
-                        guard microphones.takesShared(power, data.count / 2, at: now) else { return nil }
                         peak = max(volume, peak * 0.86)
                         return sink
                     }
@@ -481,29 +479,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             break
         }
     }
-
-    /// The app's own microphone, in the pieces and on the queue of the shared one.
-    func receiveOwn(_ sound: Data) {
-        audioQueue.async { [self] in
-            for from in stride(from: 0, to: sound.count, by: 1_920) {
-                let data = sound.subdata(in: from..<min(from + 1_920, sound.count))
-                let power = MicLevel.power(data)
-                let destination = lock.withLock { () -> ((Data) -> Void)? in
-                    guard let sink else { return nil }
-                    microphones.tookOwn(power, data.count / 2, at: now)
-                    audioAt = now
-                    peak = max(Float(power.squareRoot()) * 3, peak * 0.86)
-                    return sink
-                }
-                destination?(data)
-            }
-        }
-    }
-    private var microphones = MicSwitch()
-    /// How loud each microphone was, for the report. Numbers only.
-    var micNote: String? { lock.withLock { microphones.note } }
-    /// When the shared microphone itself last gave sound.
-    var sharedAt: Double { lock.withLock { microphones.sharedAt } }
 
     private func receiveFrame(_ sample: CMSampleBuffer) {
         let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
@@ -621,7 +596,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 }
 
 /// One instance per deliberate press of Start. Stopping never reopens the
-/// picker. The app's own microphone is open only while the shared one is live.
+/// picker or switches to the hardware mic outside the system sharing session.
 @MainActor final class PhoneCapture: NSObject, SCContentSharingPickerObserver {
     var onApproval: (() throws -> Void)?
     private(set) var failure: (CaptureStep, Int)?
@@ -662,12 +637,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private var watchdog: Task<Void, Never>?
     private var cleanup: Task<Void, Never>?
     private static weak var audioOwner: PhoneCapture?
-    private var ownMic: OwnMic?
-    private var micPlan = MicPlan(), micReturn = MicReturn()
-    /// The session is off for a moment on purpose.
-    private var waking = false
-    private var lastMicNote: String?
-    var micNote: String? { media?.micNote ?? lastMicNote }
 
     /// Dynamically adjusts ScreenCaptureKit `minimumFrameInterval` between
     /// active execution/settle rates and low-power idle listening rates,
@@ -839,15 +808,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     /// or on an older iPhone nothing changes.
     private static func record(_ session: AVAudioSession) throws {
         try session.setCategory(.playAndRecord, mode: .default, options: loud)
-        if cancels(session) { try? session.setPrefersEchoCancelledInput(true) }
-    }
-    /// Whether iOS can clean the shared microphone here. It may say no for a moment,
-    /// such as in another mode, so one yes settles it.
-    private static var canCancel = false
-    private static func cancels(_ session: AVAudioSession) -> Bool {
-        let now = session.isEchoCancelledInputAvailable
-        if now { canCancel = true }
-        return now
+        if session.isEchoCancelledInputAvailable { try? session.setPrefersEchoCancelledInput(true) }
     }
     /// Where the sound goes, and whether it had to be moved. For the report.
     var onOutput: ((String) -> Void)?
@@ -875,40 +836,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         } catch { refused = " (\((error as NSError).code))" }
         // This also gives the voice a new player if the old one stopped.
         onOutput?("retry \(stuck): \(session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+"))\(refused)")
-    }
-
-    private func tryOwnMicAgain() {
-        if ownMic?.running != true { micPlan = MicPlan() }
-    }
-    /// Without Apple's echo cancelled input, music and videos drown out requests.
-    /// Then the app listens through a voice input of its own. With headphones on
-    /// nothing leaks, and a voice input would keep the sound away from them.
-    private func watchOwnMic(at now: Double) {
-        guard stage == .live, !systemSpeech, Self.audioOwner === self, let media else { return }
-        let session = AVAudioSession.sharedInstance(), outputs = session.currentRoute.outputs
-        let needed = !Self.cancels(session) && !Self.canCancel && !outputs.isEmpty && outputs.allSatisfy { $0.portType == .builtInSpeaker }
-        if !waking, let ownMic, micReturn.wakes(at: now, running: ownMic.running, shared: media.sharedAt) {
-            waking = true
-            Task { @MainActor [weak self] in
-                let code = await ownMic.wakeShared(Self.loud)
-                self?.waking = false
-                if self?.stage == .live { self?.onOutput?("shared microphone woken" + (code == 0 ? "" : " (\(code))")) }
-            }
-        }
-        switch micPlan.step(at: now, needed: needed, running: ownMic?.running ?? false, heard: ownMic?.heard ?? 0) {
-        case .keep: break
-        case .start:
-            let own = ownMic ?? OwnMic { [weak media] in media?.receiveOwn($0) }
-            ownMic = own
-            own.start(options: Self.loud) { [weak self] note in
-                Task { @MainActor in if self?.stage == .live { self?.onOutput?(note) } }
-            }
-        case .stop:
-            Task { @MainActor [weak self, ownMic] in
-                await ownMic?.stop(goOn: Self.loud)
-                if self?.stage == .live { self?.onOutput?("own microphone off") }
-            }
-        }
     }
 
     /// Sharing the microphone moves all sound to the earpiece, as in a phone
@@ -1041,10 +968,9 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                     }
                     if stage == .live {
                         watchOutput(at: now)
-                        watchOwnMic(at: now)
                         switch microphone.step(at: now, lastAudio: lastAudioAt) {
                         case .fine: break
-                        case .reclaim: if !systemSpeech, ownMic == nil { Self.reclaim() }
+                        case .reclaim: if !systemSpeech { Self.reclaim() }
                         case .lost:
                             end("Another app kept the microphone, so the call ended. Start again when it’s free.")
                             return
@@ -1067,7 +993,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                 leaveEarpiece("start")
                 stage = .live
                 onReady?()
-                watchOwnMic(at: ProcessInfo.processInfo.systemUptime)
                 return
             }
         } catch is CancellationError {
@@ -1091,22 +1016,11 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
                                            object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in if self?.stage == .live { self?.leaveEarpiece("change") } }
         })
-        notices.append(center.addObserver(forName: AVAudioSession.interruptionNotification,
-                                           object: nil, queue: .main) { [weak self] notice in
-            // Whatever kept the microphone is over, so the earlier refusals don't count.
-            guard notice.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.ended.rawValue else { return }
-            Task { @MainActor in self?.tryOwnMicAgain() }
-        })
-        // From the background iOS may refuse the app's own microphone. In front it doesn't.
-        notices.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification,
-                                           object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.tryOwnMicAgain() }
-        })
         notices.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification,
                                            object: nil, queue: .main) { [weak self] _ in
             // The watchdog keeps trying. A phone call can last, so it gives up.
             Task { @MainActor in
-                if let self, Self.audioOwner === self, self.stage != .ended, !self.waking { Self.reclaim() }
+                if let self, Self.audioOwner === self, self.stage != .ended { Self.reclaim() }
             }
         })
         notices.append(center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
@@ -1133,7 +1047,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         onReady = nil
         onOutput = nil
         lastFrame = media?.note
-        lastMicNote = media?.micNote
         media?.invalidate()
         media = nil
         idleRelaxTask?.cancel()
@@ -1154,10 +1067,7 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
         let stream = capture
         capture = nil
-        let own = ownMic
-        ownMic = nil
         cleanup = Task { @MainActor [self] in
-            await own?.stop()
             if let stream { try? await stream.stopCapture() }
             if Self.audioOwner === self {
                 Self.audioOwner = nil
@@ -1190,7 +1100,6 @@ private final class PhoneMedia: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     let size: CGSize = .zero
     let pose: ScreenPose? = nil
     let note: String? = nil
-    let micNote: String? = nil
     init(pose: ScreenPose? = nil, pcm: @escaping (Data) -> Void) { super.init() }
     func follow(_ pose: ScreenPose) {}
     func watch(_ change: @escaping @Sendable () -> Void) {}
