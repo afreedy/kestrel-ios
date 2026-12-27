@@ -7,9 +7,9 @@
 <p align="center"><a href="#get-started"><b>Get started</b></a> · <a href="https://kestrel-lyart-ten.vercel.app">Website</a> · <a href="Docs/Planner.md">How it works</a> · <a href="Docs/Troubleshooting.md">Fix a problem</a> · <a href="PRIVACY.md">Privacy</a></p>
 
 <p align="center">
-  <a href="https://github.com/afreedy/kestrel-ios/blob/media/kestrel-demo.mp4"><img width="100%" src="Docs/Images/demo.webp" alt="Watch the demo: Kestrel on a Mac, a Windows laptop, an iPhone and an iPad"></a>
+  <a href="https://cdn.jsdelivr.net/gh/afreedy/kestrel-ios@media/kestrel-demo.mp4"><img width="100%" src="Docs/Images/demo.webp" alt="Watch the demo: Kestrel on a Mac, a Windows laptop, an iPhone and an iPad"></a>
   <br>
-  <a href="https://github.com/afreedy/kestrel-ios/blob/media/kestrel-demo.mp4"><b>Watch the demo</b></a> (2 min 10 s, with sound)
+  <a href="https://cdn.jsdelivr.net/gh/afreedy/kestrel-ios@media/kestrel-demo.mp4"><b>Watch the demo</b></a> (2 min 10 s, with sound)
 </p>
 
 ## Where it stands
