@@ -51,6 +51,12 @@ struct SettingsPage: View {
                     FlightRow(title: "Your AI", note: "\(brain == .plan ? "Plans with \(brain.account)" : brain.routed ? "Your own mix with \(mix.hands.name)" : "Skydive by OpenAI")") { RowArrow() }
                 }
                 .buttonStyle(RowButton()).accessibilityIdentifier("settings.brain")
+                if brain == .plan {
+                    NavigationLink { MacMemoryPage(changed: changed) } label: {
+                        FlightRow(title: "Shared memory", note: "Remember facts across your devices") { RowArrow() }
+                    }
+                    .buttonStyle(RowButton()).accessibilityIdentifier("settings.memory")
+                }
                 Status(title: LocalizedStringKey(brain.account), state: signedIn ? "Connected" : "Connect", good: signedIn,
                     id: "account") { go(canSignIn ? .signIn : paired ? .guide : .pair) }
                 Status(title: "Microphone", note: microphone == .undetermined ? "\(DeviceForm.os) asks when you start your first call" : nil, state: microphone == .granted ? "On" : microphone == .denied ? "Turn on" : nil,

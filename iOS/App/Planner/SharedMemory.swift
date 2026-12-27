@@ -1,8 +1,26 @@
 import Foundation
 
 enum SharedMemory {
-    static let unavailable = "I couldn’t confirm that shared memory request. Check that the Mac bridge is running with shared memory enabled."
+    static let unavailable = "I couldn’t confirm that shared memory request. Check Shared memory in Kestrel Settings on your Mac."
     static let unpaired = "Pair with your Mac bridge to use shared memory."
+
+    struct Status: Decodable {
+        let enabled: Bool
+        let unavailable: Bool?
+        let host: String?
+        let away: String?
+    }
+
+    static func status(through pair: MacPair) async throws -> Status {
+        var status: Status?
+        for try await answer in MacLink.ask(pair, kind: "memoryStatus", nil, model: "", effort: nil) {
+            if case .text(let json) = answer {
+                status = try JSONDecoder().decode(Status.self, from: Data(json.utf8))
+            }
+        }
+        guard let status else { throw ProviderFault(kind: .service, code: "memory-status") }
+        return status
+    }
 
     static func matches(_ words: String) -> Bool {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)

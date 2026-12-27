@@ -163,7 +163,7 @@ private struct ProviderDetail: View {
                     Button("Save") { run { let trouble = await ProviderDesk.save(secret, for: kind); if trouble == nil { secret = "" }; return trouble ?? "Saved." } }
                         .disabled(secret.isEmpty || working).accessibilityIdentifier("provider.save")
                 } footer: {
-                    if kind == .mac { Text("On your Mac, sign in to Claude Code, Codex or Antigravity as usual. Then run “node Bridge/mac.mjs --copy” from this app’s source and paste the link here.") }
+                    if kind == .mac { Text("Use the link from Kestrel Settings on your Mac. On a Mac running just the bridge, use the link it printed.") }
                 }
             }
             Section("Model") {
@@ -190,6 +190,44 @@ private struct ProviderDetail: View {
         working = true
         note = nil
         Task { note = await work(); working = false; refresh() }
+    }
+}
+
+struct MacMemoryPage: View {
+    let changed: () -> Void
+    @State private var paired = ProviderDesk.ready(.mac)
+    @State private var pairing = false
+    @State private var note = ""
+
+    var body: some View {
+        Form {
+            Section {
+                Text(paired
+                     ? "This device already has a Mac connection. Turn on Shared memory on that Mac."
+                     : "On your Mac, open Kestrel Settings, turn on Shared memory, and choose Copy pairing link.")
+                PasteButton(payloadType: String.self) { links in
+                    guard let link = links.first else { return }
+                    pairing = true
+                    note = ""
+                    Task {
+                        let error = await ProviderDesk.save(link, for: .mac, sharedMemory: true)
+                        paired = ProviderDesk.ready(.mac)
+                        note = error ?? "Mac connected. Try asking Kestrel what it remembers."
+                        pairing = false
+                        if error == nil { changed() }
+                    }
+                }
+                .disabled(pairing)
+                .accessibilityLabel(paired ? "Replace pairing link" : "Paste link")
+                .accessibilityIdentifier("memory.paste")
+                if pairing { ProgressView("Connecting to Mac…") }
+                if !note.isEmpty { Text(note) }
+            } footer: {
+                Text("Keep your Mac awake and connected when you use shared memory.")
+            }
+        }
+        .scrollContentBackground(.hidden).background { FlightPalette.paper.ignoresSafeArea() }
+        .navigationTitle("Shared memory").navigationBarTitleDisplayMode(.inline)
     }
 }
 

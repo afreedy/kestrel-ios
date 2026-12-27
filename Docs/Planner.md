@@ -84,13 +84,11 @@ A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi.
 
 ## Shared memory
 
-The Mac bridge can keep one memory for your Mac, iPhone, iPad and PC. To turn it on, use Node.js 24 or newer on the host Mac. Close Kestrel for Mac and stop any bridge already running on port 8765 before starting this one:
+1. On the Mac, open Kestrel’s **Settings** and turn on **Shared memory**. Kestrel starts the bridge and keeps it running. Shared memory needs Node.js 24 or newer on the Mac.
+2. Devices already paired to that Mac can use shared memory right away. For each new device, choose **Copy pairing link** on the Mac, then open **Settings → Shared memory** on the iPhone, iPad or PC. Paste the link there. Universal Clipboard works between Apple devices signed in to the same Apple account.
+3. Leave Kestrel open and keep the Mac awake. Start with both devices on the same network. If macOS asks about incoming connections, allow them. If you use [access from anywhere](#from-anywhere), the pairing link includes the address.
 
-```sh
-node Bridge/mac.mjs --shared-memory --copy
-```
-
-Open Kestrel for Mac again. On the iPhone and iPad, paste the link in **Settings → Your AI → Your Mac**. You can still choose another AI for planning. On Windows, choose **Settings → Shared memory → Paste link**. Treat the link like a password. Every device paired to this bridge can read, add and clear its shared memories.
+Treat the link like a password. Every device paired to the Mac can read, add and clear its shared memories. On iPhone and iPad you can still choose any AI for planning.
 
 Try these phrases in a call:
 
@@ -106,7 +104,7 @@ Try these phrases in a call:
 
 Dates follow the host Mac’s calendar. At midnight a saved activity keeps its original date. Date and topic queries return up to five matches. Kestrel saves only the facts and dated statements you give it through these phrases. Ordinary calls keep using your chosen AI.
 
-Keep the bridge awake and reachable when you save or recall a memory. To use an existing [Funnel setup](#from-anywhere) with memory, run `KESTREL_SHARED_MEMORY=1 bash Tools/anywhere.sh`. For a Windows PC on another network, append `&a=<Funnel hostname>` to the clipboard link before choosing **Paste link**. Run the bridge without the flag, or rerun the Funnel setup without the variable, to turn memory access off. The database stays on the Mac.
+Turn off **Shared memory** in Kestrel Settings on the Mac to block access from every device. The database stays on the Mac so you can turn memory back on later.
 
 ## What is shared
 

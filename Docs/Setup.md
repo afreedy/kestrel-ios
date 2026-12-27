@@ -96,7 +96,7 @@ Open Settings in Kestrel (top right), then **Your AI**.
 
 ### Your Mac
 
-Uses Claude Code, Codex or Antigravity as they are signed in on your Mac. On the Mac, in the repository, run
+Uses Claude Code, Codex or Antigravity as they are signed in on your Mac. If you use the Mac app and want [Shared memory](Planner.md#shared-memory), you can copy the pairing link in Kestrel Settings on the Mac. To use the bridge on its own, run this in the repository:
 
 ```bash
 node Bridge/mac.mjs --copy

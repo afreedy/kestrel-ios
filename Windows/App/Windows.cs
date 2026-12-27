@@ -59,7 +59,7 @@ sealed class SettingsWindow : PaperWindow
         void DrawMemory(string? note = null)
         {
             var paired = settings.MemoryLink is not null;
-            link.Note.Text = note ?? (paired ? "Pairing link saved on this PC." : "Copy the link from your Mac bridge, then paste it here.");
+            link.Note.Text = note ?? (paired ? "Pairing link saved on this PC." : "Turn on Shared memory in Kestrel Settings on your Mac, then copy its pairing link.");
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             var paste = Kit.Quiet(paired ? "Replace link" : "Paste link", async () =>
             {
@@ -67,13 +67,20 @@ sealed class SettingsWindow : PaperWindow
                 try
                 {
                     var text = Clipboard.GetText().Trim();
-                    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    link.Note.Text = "Connecting to your Mac…";
+                    using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(9));
                     await brain.CheckMemoryLinkAsync(text, stop.Token);
-                    DrawMemory(settings.UseMemoryLink(text) ? null : "Kestrel couldn’t save the pairing link.");
+                    DrawMemory(settings.UseMemoryLink(text) ? "Mac connected. Try asking Kestrel what it remembers." : "Kestrel couldn’t save the pairing link.");
                 }
                 catch (BrainFault error)
                 {
-                    DrawMemory(error.Code == "pair" ? "Copy a pairing link from the Mac bridge first." : Brain.Told(error));
+                    DrawMemory(error.Code switch
+                    {
+                        "pair" => "Copy the pairing link from Kestrel Settings on your Mac first.",
+                        "memory-off" => "Turn on Shared memory in Kestrel Settings on your Mac.",
+                        "service" => "Couldn’t reach shared memory. Check that Kestrel is open on your Mac and both devices can reach it.",
+                        _ => Brain.Told(error)
+                    });
                 }
                 catch (OperationCanceledException) { DrawMemory("Kestrel couldn’t check the pairing link."); }
                 catch (System.Runtime.InteropServices.ExternalException) { DrawMemory("Kestrel couldn’t read the clipboard."); }

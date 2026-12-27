@@ -5,11 +5,19 @@ import Foundation
 @MainActor enum ProviderDesk {
     static func ready(_ kind: ProviderKind) -> Bool { ProviderVault.ready(kind) }
     /// Says what was wrong, or nothing once it is saved.
-    static func save(_ text: String, for kind: ProviderKind) async -> String? {
+    static func save(_ text: String, for kind: ProviderKind, sharedMemory: Bool = false) async -> String? {
         do {
             if kind == .mac {
-                let pair = try MacPair(text)
-                do { for try await _ in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) {} } catch {
+                var pair = try MacPair(text)
+                do {
+                    if sharedMemory {
+                        let status = try await SharedMemory.status(through: pair)
+                        guard status.enabled else { return "Turn on Shared memory in Kestrel Settings on your Mac." }
+                        if let away = status.away, MacPair.place(away) != nil { pair.away = away }
+                    } else {
+                        for try await _ in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) {}
+                    }
+                } catch {
                     return (error as? ProviderFault)?.kind == .key ? "Your Mac uses another link now. Copy it again." : pair.away == nil ? "Couldn’t reach your Mac. Is the bridge running, on the same Wi-Fi?" : "Couldn’t reach your Mac. Is it awake, online and running the bridge?"
                 }
                 try ProviderVault.write(try JSONEncoder().encode(pair), kind.rawValue)

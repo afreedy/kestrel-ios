@@ -45,7 +45,7 @@ enum SelfCheck {
 @MainActor enum ProviderDesk {
     private static var saved = Set<ProviderKind>()
     static func ready(_ kind: ProviderKind) -> Bool { saved.contains(kind) }
-    static func save(_ text: String, for kind: ProviderKind) async -> String? {
+    static func save(_ text: String, for kind: ProviderKind, sharedMemory: Bool = false) async -> String? {
         guard text.hasPrefix("test-") else { return "That isn’t a key." }
         saved.insert(kind)
         return nil

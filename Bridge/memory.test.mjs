@@ -1,17 +1,42 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { serve } from './mac.mjs';
+import { memoryHost, serve } from './mac.mjs';
 import { askMemory } from './memory-link.mjs';
 import { desk } from './pc.mjs';
 
 const testMemory = typeof process.getBuiltinModule?.('node:sqlite') === 'object' ? test : test.skip;
 const exec = promisify(execFile);
+
+testMemory('the Mac setting enables pairing and can disable a running host', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'kestrel-memory-settings-'));
+  const key = Buffer.alloc(32, 42);
+  const server = serve(key, {}, { memory: memoryHost(folder) }).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); rmSync(folder, { recursive: true, force: true }); });
+  await once(server, 'listening');
+  const link = `mobiledive://mac?h=127.0.0.1&p=${server.address().port}&k=${key.toString('base64url')}`;
+  async function pair() {
+    const replies = [];
+    await desk({}, answer => replies.push(answer))(JSON.stringify({ id: 2, kind: 'pairMemory', link }));
+    return replies;
+  }
+  const setting = join(folder, 'shared-memory');
+  assert.deepEqual(await pair(), [{ id: 2, error: 'memory-off' }]);
+  writeFileSync(setting, 'on');
+  assert.deepEqual(await pair(), [{ id: 2, done: true }]);
+  const ask = words => askMemory(link, words, AbortSignal.timeout(5000));
+  assert.match(await ask('My name is Jun'), /saved your name/);
+  writeFileSync(setting, 'off');
+  assert.match(await ask('What is my name?'), /Shared memory is off/);
+  assert.deepEqual(await pair(), [{ id: 2, error: 'memory-off' }]);
+  writeFileSync(setting, 'on');
+  assert.equal(await ask('What is my name?'), 'Your name is Jun.');
+});
 
 testMemory('paired clients share memory across calls, a restart and midnight', { timeout: 30_000 }, async t => {
   const { sharedMemory } = await import('./memory.mjs');

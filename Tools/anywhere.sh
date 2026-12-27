@@ -39,8 +39,7 @@ bridge() {
         const [repo, home, away, port, outer, node, path] = process.argv.slice(1);
         console.log(JSON.stringify({ Label: "io.github.afreedy.mobiledive.bridge", RunAtLoad: true, KeepAlive: true, ThrottleInterval: 15, WorkingDirectory: repo,
             ProgramArguments: ["/usr/bin/caffeinate", "-s", node, `${repo}/Bridge/mac.mjs`, "--quiet"],
-            EnvironmentVariables: { PATH: path, PORT: port, AWAY_PORT: outer, ...(away && { AWAY: away }),
-                ...(process.env.KESTREL_SHARED_MEMORY === "1" && { KESTREL_SHARED_MEMORY: "1" }) },
+            EnvironmentVariables: { PATH: path, PORT: port, AWAY_PORT: outer, ...(away && { AWAY: away }) },
             StandardOutPath: `${home}/bridge.log`, StandardErrorPath: `${home}/bridge.log` }));' \
         "$repo" "$home" "$1" "$port" "$outer" "$(command -v /opt/homebrew/bin/node || command -v node)" \
         "$HOME/.local/bin:$HOME/.bun/bin:$HOME/.antigravity/antigravity/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")"

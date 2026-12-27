@@ -33,6 +33,16 @@ async function* lines(socket) {
 }
 
 export async function askMemory(link, words, signal) {
+  return memoryRequest(link, { kind: 'memory', messages: [{ owner: true, text: words }] }, signal);
+}
+
+export async function checkMemoryLink(link, signal) {
+  try { memoryPair(link); } catch { throw new Error('pair'); }
+  const reply = await memoryRequest(link, { kind: 'memoryStatus' }, signal);
+  if (JSON.parse(reply).enabled !== true) throw new Error('memory-off');
+}
+
+async function memoryRequest(link, body, signal) {
   const { host, port, key, remote } = memoryPair(link);
   const routes = remote ? [{ host, port }, { ...remote, secure: true }] : [{ host, port }];
   for (const route of routes) {
@@ -50,7 +60,7 @@ export async function askMemory(link, words, signal) {
           open(line, key, 'here');
           signal.throwIfAborted();
           sent = true;
-          const ask = { id, at: Math.floor(Date.now() / 1000), kind: 'memory', messages: [{ owner: true, text: words }] };
+          const ask = { id, at: Math.floor(Date.now() / 1000), ...body };
           socket.setTimeout(5000, stop);
           socket.write(close(Buffer.from(JSON.stringify(ask)), key, 'ask') + '\n');
         } else {
