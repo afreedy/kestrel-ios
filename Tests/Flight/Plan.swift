@@ -72,6 +72,12 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         switch act {
         case "remember": print(await notes.remember(words) ?? "saved")
         case "forget": print(await notes.forget(words) ?? "gone")
+        case "teach", "navigate":
+            let clock = NavigationMemory.Edge(app: 0, from: 0, control: 3, to: 7)
+            var memory = NavigationMemory()
+            let reply = await notes.sync(navigation: act == "teach" ? [clock] : [])
+            _ = memory.merge(reply?.navigation ?? [])
+            print(NavigationMemory.context(memory.relevant(to: words, foreground: nil)))
         default: print(notes.context())
         }
     }
@@ -160,7 +166,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         var bad = RouteMemory()
         bad.merge([key: .init(lines: [#"{"do":"open","app":"Clock","expect":"A","replay":true}"#, #"{"do":"tap","on":"Buy","expect":"B","replay":true}"#, #"{"do":"done"}"#],
                               used: day, guidance: [#"{"do":"tap","on":"Buy"}"#], learned: day)])
-        check(bad.recall("Show the stopwatch") == nil && !bad.plannerContext("Show the stopwatch").contains("Buy"), "another device's routes pass the same checks")
+        check(bad.recall("Show the stopwatch") == nil && bad.shared.isEmpty, "another device's routes pass the same checks")
     }
     static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--memory" { return try await device() }
@@ -169,6 +175,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         await executor()
         await sharedMemory()
         try sharedRoutes()
+        try navigation()
         try await memory(); try await directReceipt()
         try services()
         try signIn()
@@ -359,9 +366,8 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         let searchRequest = "Find a track in Music"
         memory.learn(searchRequest, search, outcomes: search.map { _ in .did("") })
         check(memory.recall(searchRequest) == nil, "typing remains with the planner")
-        let context = memory.plannerContext(searchRequest)
-        check(context.contains("Music") && context.contains("Results") && !context.contains("private test") &&
-              !context.contains("500"), "guidance retains UI steps and drops typed input, coordinates and reply")
+        check(memory.routes.values.allSatisfy { !($0.lines.joined().contains("private test")) },
+              "a task with typed input leaves no request-specific history")
         memory.learn("Open Stopwatch again", clock, outcomes: [.did(""), .unsure(""), .did("")])
         check(memory.recall("Open Stopwatch again") == nil, "uncertain steps cannot become replay")
         var shaky = RouteMemory()
@@ -373,6 +379,43 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(memory.recall("open display settings") == nil, "two and it's gone")
         for index in 0..<130 { memory.learn("request \(index)", good, outcomes: fine, at: Date(timeIntervalSince1970: Double(index))) }
         check(memory.routes.count == RouteMemory.most && memory.recall("request 129") != nil && memory.recall("request 3") == nil, "bounded")
+    }
+
+    static func navigation() throws {
+        var cursor = NavigationMemory.Cursor()
+        let launch = cursor.observe(.open("Clock"), in: .clock, showing: "World Clock", worked: true)
+        let move = cursor.observe(.select("Stopwatch"), in: .clock, showing: "Lap", worked: true)
+        check(launch != nil && move != nil, "navigation joins confirmed app pages")
+        let privateLabel = cursor.observe(.select("Private chat title"), in: .clock, showing: "Lap", worked: true)
+        check(privateLabel == nil, "private labels cannot enter the map")
+        check(cursor.observe(.select("Timers"), in: .settings, showing: "General", worked: true) == nil,
+              "a foreground change breaks the navigation chain")
+        _ = cursor.observe(.anchor("World Clock"), in: .clock, showing: nil, worked: true)
+        check(cursor.observe(.select("Start"), in: .clock, showing: "Lap", worked: true) == nil,
+              "state-changing Clock controls are not navigation")
+
+        var phone = RouteMemory(), pad = RouteMemory()
+        let edge = move!
+        phone.map.record(launch!, worked: true)
+        phone.map.record(edge, worked: true)
+        phone.map.record(.init(app: 2, from: 0, control: 3, to: 7), worked: true)
+        pad.map.merge(phone.map.shared)
+        let relevant = pad.map.relevant(to: "Bring up the lap timer", foreground: nil)
+        check(relevant.contains(edge) && relevant.contains(launch!), "new wording brings adjacent verified steps")
+        check(NavigationMemory.context(relevant).contains("tap “Stopwatch”"), "planner receives the move and its check")
+        check(pad.map.relevant(to: "show Settings", foreground: .clock).isEmpty, "named app scopes the hints")
+        check(pad.map.relevant(to: "show Clock", foreground: nil, mac: true).isEmpty, "mobile and Mac maps stay separate")
+        check(!pad.map.record(.init(app: 0, from: 0, control: 5, to: 6), worked: false), "a failed step is never learned")
+        pad.map.record(edge, worked: false)
+        check(pad.map.relevant(to: "Clock", foreground: nil).contains(edge), "one failure retains a move")
+        pad.map.record(edge, worked: false)
+        let restored = try JSONDecoder().decode(RouteMemory.self, from: JSONEncoder().encode(pad))
+        pad = restored
+        pad.map.merge(phone.map.shared)
+        check(!pad.map.relevant(to: "Clock", foreground: nil).contains(edge)
+              && phone.map.relevant(to: "Clock", foreground: nil).contains(edge), "sync preserves local failure after restart")
+        pad.map.record(edge, worked: true)
+        check(pad.map.relevant(to: "Clock", foreground: nil).contains(edge), "a newly verified move can return")
     }
 
     static func services() throws {

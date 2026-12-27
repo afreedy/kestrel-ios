@@ -54,6 +54,7 @@ import Foundation
     var onTrouble: ((String) -> Void)?
     /// Controls as iOS describes them, beside the picture.
     var elements: (() async -> [ScreenItem]?)?
+    var foregroundBundle: (() -> String?)?
 
     /// What the apps are called, so their names are heard right.
     var names: (() async -> [String])?
@@ -133,7 +134,6 @@ import Foundation
     func connect(account: GlideAccount, capture: PhoneCapture, earlier: String?) async throws {
         guard line.book.order.contains(where: { ProviderVault.ready($0, line.book) }) else { throw GlideError.account("Connect \(line.book.chosen.name) first.") }
         self.capture = capture
-        shareRoutes()
         line.prewarm(rules: PlanPrompt.rules(folds: capture.pose?.folds == true, device: DeviceForm.name))
         var greeted = false, failures = 0
         while true {
@@ -144,6 +144,7 @@ import Foundation
                 if !greeted {
                     greeted = true
                     active = true
+                    shareRoutes()
                     // A still screen sends no pictures, and then nothing runs.
                     let (pictures, came) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
                     capture.watch { came.yield(()) }
@@ -182,6 +183,7 @@ import Foundation
     }
     func close() {
         active = false
+        routeSync?.cancel(); routeSync = nil
         epoch &+= 1
         wakeFrameWaiters()
         wakeUnheldWaiters()
@@ -493,7 +495,7 @@ import Foundation
         let during = work == nil ? [] : job
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
-        let asked = PlanPrompt.asked(words, during: during) + (during.isEmpty ? memory.plannerContext(words) : "")
+        let asked = PlanPrompt.asked(words, during: during)
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, promptText: String)? in
             guard let self else { return nil }
@@ -501,7 +503,8 @@ import Foundation
             let image = await self.picture()
             await news
             guard let image, !Task.isCancelled else { return nil }
-            let promptText = asked + self.notes.news(after: before) + "\nThe screen now:"
+            let hints = during.isEmpty ? self.navigationHints(words) : []
+            let promptText = asked + NavigationMemory.context(hints) + self.notes.news(after: before) + "\nThe screen now:"
             let turn = ModelTurn(rules: PlanPrompt.rules(folds: self.capture?.pose?.folds == true, device: DeviceForm.name),
                                  messages: before + [.init(owner: true, promptText, image: image.small)])
             let stream = self.line.ask(turn)
@@ -612,15 +615,31 @@ import Foundation
     }
 
     /// Workflows learned here go to the owner's other iPhone and iPad, and theirs come here.
-    private func shareRoutes() {
+    private var routeSync: Task<Void, Never>?
+    private var routeSyncAt = -3.0
+    private func shareRoutes(afterLearning: Bool = false) {
         #if DEBUG
         guard !checkingLocalCommands else { return }
         #endif
-        Task { [weak self] in
-            guard let self, let others = await notes.sync(memory.shared) else { return }
-            memory.merge(others)
-            saveMemory()
+        guard active, afterLearning || now - routeSyncAt >= 3 else { return }
+        routeSyncAt = now
+        let before = routeSync
+        routeSync = Task { [weak self] in
+            await before?.value
+            guard let self, active, !Task.isCancelled,
+                  let others = await notes.sync(memory.shared, navigation: memory.map.shared),
+                  active, !Task.isCancelled else { return }
+            let routes = memory.routes
+            memory.merge(others.routes ?? [:])
+            let learned = memory.map.merge(others.navigation ?? [])
+            if learned || memory.routes != routes { saveMemory() }
         }
+    }
+
+    private var navigationApp: NavigationMemory.App? { .foreground(foregroundBundle?()) }
+
+    private func navigationHints(_ words: String) -> [NavigationMemory.Edge] {
+        memory.map.relevant(to: words, foreground: navigationApp)
     }
 
     private func rememberLocal(_ words: String) {
@@ -634,6 +653,9 @@ import Foundation
         if during.isEmpty { dive = DiveLog(asked: words) }
         let hands = PlanExecutor(self), started = quietAt > 0 ? quietAt : now
         var all: Trace = []
+        var navigator = NavigationMemory.Cursor()
+        var navigationChanged = false
+        defer { if navigationChanged { shareRoutes(afterLearning: true) } }
         let scroll = localScroll(words)
         lastScroll = nil
         let standalone = during.isEmpty && canActLocally && ahead == nil
@@ -697,9 +719,14 @@ import Foundation
             if request == nil { request = history.last }
         }
 
-        if standalone, route == nil { text += memory.plannerContext(words) }
         if route == nil {
+            shareRoutes()
             await notes.refresh()
+            if during.isEmpty {
+                let edges = navigationHints(words)
+                counters["navigationHints", default: 0] += edges.count
+                text += NavigationMemory.context(edges)
+            }
             text += notes.news(after: history)
         }
         if let route {
@@ -794,7 +821,24 @@ import Foundation
                 if case .look = step.act { stop = true; whole = true }
                 if step.ends { trace.append((step, .did(""))); stop = true; whole = true; return }
                 let upcoming = nextRaw.flatMap { try? PlanStep.read($0) }
+                let before = view
                 let outcome = await run(step, hands, next: upcoming)
+                if canActLocally, during.isEmpty, active, !Task.isCancelled {
+                    let action: NavigationMemory.Cursor.Action = switch step.act {
+                    case .open(let app): .open(app)
+                    case .tap(let target) where before == view && step.replay:
+                        target.words.map { .select($0) } ?? .changed
+                    case .wait(let label?, _): .anchor(label)
+                    default: step.acts ? .changed : .other
+                    }
+                    let label = if case .shows(let words) = step.check { words } else { nil as String? }
+                    if let edge = navigator.observe(action, in: navigationApp, showing: label, worked: outcome.fine),
+                       memory.map.record(edge, worked: outcome.fine) {
+                        navigationChanged = true
+                        counters["navigationUpdates", default: 0] += 1
+                        saveMemory()
+                    }
+                }
                 trace.append((step, outcome))
                 if !outcome.fine || trace.count >= 90 { stop = true }
             }
@@ -884,9 +928,12 @@ import Foundation
                     let kept = all.filter { if case .look = $0.step.act { !$0.outcome.fine } else { true } }
                     // Half a request, or two mixed together, is no route to repeat.
                     if canActLocally, unfinished.isEmpty {
+                        let before = memory.routes
                         memory.learn(words, kept.map(\.step), outcomes: kept.map(\.outcome))
-                        saveMemory()
-                        shareRoutes()
+                        if before != memory.routes {
+                            saveMemory()
+                            if !navigationChanged { shareRoutes(afterLearning: true) }
+                        }
                     }
                     note("done in \(steps) steps", since: started)
                     if !said.isEmpty { tell(said) }

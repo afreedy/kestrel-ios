@@ -44,7 +44,7 @@ enum MacPrompt {
         \(SharedMemory.rules)
 
         WORKFLOW MEMORY
-        For a reusable workflow that opens a named app and only navigates or sets reversible preferences, put "replay":true on the open and each safe action (left clicks, menu choices, waits, or explicit checkbox or switch states). Use an "expect" label unique to the page reached by each open, tap, click, or menu choice. Do not mark steps that depend on a selected document, account, website, or other changing context. Never mark actions that commit a transaction, send, share, delete, or change private data. Completed workflows can inform future plans even without replay markers.
+        For a reusable workflow that opens a named app and only navigates or sets reversible preferences, put "replay":true on the open and each safe action (left clicks, menu choices, waits, or explicit checkbox or switch states). Use an "expect" label unique to the page reached by each open, tap, click, or menu choice. Do not mark steps that depend on a selected document, account, website, or other changing context. Never mark actions that commit a transaction, send, share, delete, or change private data. Mark each checked navigation step through an app's stable controls even when the rest of the task is different. On a new request you may get verified navigation between app pages. Use those labels and checks when they fit, starting from the actual screen.
 
         RULES
         - Maximize verified action chunking: emit the complete multi-step plan in one answer, chaining open/url/keys/menu/click/type with expect checkpoints and done so you finish in 1 turn whenever possible.

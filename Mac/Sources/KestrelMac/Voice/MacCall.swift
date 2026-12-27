@@ -446,6 +446,14 @@ import os
         return words.joined()
     }
 
+    private var navigationApp: NavigationMemory.App? { .foreground(body.foregroundBundle, mac: true) }
+
+    private func navigationHints(_ words: String) -> String {
+        let edges = recipes.map.relevant(to: words, foreground: navigationApp, mac: true)
+        Self.onNote?("Navigation hints: \(edges.count)")
+        return NavigationMemory.context(edges)
+    }
+
     private func planEarly(_ words: String) {
         let normalized = Self.plain(words)
         guard active, !normalized.isEmpty, early?.words != normalized, Steer.read(words) == nil else { return }
@@ -458,7 +466,6 @@ import os
         let during = work == nil ? [] : job
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
-        let previous = during.isEmpty ? recipes.plannerContext(words) : ""
         let rules = rulesProvider()
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, look: MacLook, promptText: String)? in
@@ -467,7 +474,8 @@ import os
             guard let look = try? await self.body.planningLook(), !Task.isCancelled else { return nil }
             guard let encoded = await self.encode(look), !Task.isCancelled else { return nil }
             await news
-            let promptText = MacPrompt.asked(words, during: during) + previous + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
+            let hints = during.isEmpty ? self.navigationHints(words) : ""
+            let promptText = MacPrompt.asked(words, during: during) + hints + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
             let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText, image: encoded.data)])
             let stream = self.brain.ask(turn)
             let queue = PlanLineQueue()
@@ -574,6 +582,7 @@ import os
         var during = unfinished
         var text = MacPrompt.asked(words, during: during)
         var completed = Trace()
+        var navigator = NavigationMemory.Cursor()
         let standalone = canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
         let route = standalone ? MacRecipes.recall(words, from: recipes) : nil
         if route == nil, standalone, let command = MacCommand.read(words) {
@@ -586,7 +595,7 @@ import os
             }
         }
         lastScroll = nil
-        if standalone, route == nil { text += recipes.plannerContext(words) }
+        if standalone, route == nil { text += navigationHints(words) }
         if let route {
             early?.cancel(); early = nil
             var foreground: String?
@@ -726,10 +735,26 @@ import os
                 state.phase = .acting
                 state.step = step.told ?? ""
                 let stepStart = now
+                let before = body.foregroundToken
                 let outcome: MacOutcome = switch step.act {
                 case .remember(let fact): await notes.remember(fact).map { .held($0) } ?? .did("")
                 case .forget(let id): await notes.forget(id).map { .held($0) } ?? .did("")
                 default: await body.run(step)
+                }
+                if standalone, during.isEmpty, active, !Task.isCancelled {
+                    let action: NavigationMemory.Cursor.Action = switch step.act {
+                    case .open(let app): .open(app)
+                    case .click(let target, .left) where before == body.foregroundToken && step.replay:
+                        target.words.map { .select($0) } ?? .changed
+                    case .wait(let label?, _): .anchor(label)
+                    default: step.acts ? .changed : .other
+                    }
+                    let label = if case .shows(let words) = step.check { words } else { nil as String? }
+                    if let edge = navigator.observe(action, in: navigationApp, showing: label, worked: outcome.fine),
+                       recipes.map.record(edge, worked: outcome.fine) {
+                        recipes.save(to: recipeFile)
+                        Self.onNote?("Navigation memory updated")
+                    }
                 }
                 let stepMS = Int((now - stepStart) * 1000)
                 Self.log.info("step kind=\(Self.kind(step.act), privacy: .public) ok=\(outcome.fine, privacy: .public) ms=\(stepMS, privacy: .public)")
