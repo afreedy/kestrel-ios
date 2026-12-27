@@ -16,11 +16,6 @@ import Foundation
     func prepareCommandCheck() {
         checkingLocalCommands = true
         memory = RouteMemory()
-        memory.store("Show general settings", lines: [
-            #"{"do":"open","app":"Settings","expect":"General"}"#,
-            #"{"do":"tap","on":"General","expect":"Software Update"}"#,
-            #"{"do":"done"}"#,
-        ])
     }
     #endif
     private let line: ModelLine
@@ -37,6 +32,7 @@ import Foundation
     ]
 
     private func localScroll(_ words: String) -> (way: String, far: String)? {
+        guard !words.contains("?") else { return nil }
         let key = RouteMemory.key(words)
         if let scroll = PhoneMove.scrollCommand(key) { return scroll }
         guard repeatScroll.contains(key), let lastScroll, lastScroll.view == view,
@@ -149,7 +145,7 @@ import Foundation
                             await follow()
                             // Between requests a few looks a second are plenty; SCStream
                             // pacing already lowers delivery rate when idle.
-                            if work == nil { await pause(0.20) }
+                            if work == nil { await waitFrame(until: now + 0.20) }
                         }
                     }
                     capture.setCaptureActive(false)
@@ -199,6 +195,10 @@ import Foundation
     func arm() { if alive { microphone.enabled = true } }
     func changeView(_ revision: UInt64, after time: Double) {
         view = revision
+        reading = nil
+        fastReading = nil
+        cachedPhoto = nil
+        early?.cancel(); early = nil
         epoch &+= 1
         wakeFrameWaiters()
     }
@@ -454,8 +454,11 @@ import Foundation
         #endif
         guard ThermalEnvelope.shared.policy.allowPreemptive,
               alive, ahead == nil, early?.words != Self.plain(words),
-              Steer.read(words) == nil, PhoneMove.opening(words) == nil,
-              !memory.knows(words) else { return }
+              Steer.read(words) == nil, PhoneMove.opening(words) == nil else { return }
+        if work == nil, memory.recall(words) != nil || (instantEnabled && RouteMemory.settingsNavigation(words) != nil) {
+            early?.cancel(); early = nil
+            return
+        }
         if work == nil, instantEnabled {
             if PhoneMove.instant(words) != nil || repeatScroll.contains(RouteMemory.key(words)) {
                 early?.cancel(); early = nil
@@ -528,6 +531,7 @@ import Foundation
         heldUntil = 0
         wakeUnheldWaiters()
         capture?.setCaptureActive(true)
+        wakeFrameWaiters() // Interrupt the idle capture delay immediately.
         job = Array((unfinished + [words]).suffix(4))
         work = Task { [weak self] in
             // A step under way ends before the next request starts.
@@ -603,8 +607,11 @@ import Foundation
         var all: Trace = []
         let scroll = localScroll(words)
         lastScroll = nil
-        // Only whole standalone requests enter the direct path.
-        if instantEnabled, during.isEmpty, canActLocally, ahead == nil,
+        let standalone = during.isEmpty && canActLocally && ahead == nil
+        let instant = instantEnabled
+        let route = standalone ? memory.recall(words) ?? (instant ? RouteMemory.settingsNavigation(words) : nil) : nil
+        // A page name like "open general settings" is not an app name.
+        if instant, standalone, route == nil,
            let gesture = scroll.map(PhoneMove.scrollGesture) ?? PhoneMove.instant(words) {
             early?.cancel(); early = nil
             if await perform(gesture) {
@@ -621,13 +628,13 @@ import Foundation
                 tell("The input may have been sent. Check the screen before repeating it.")
                 return
             }
-        } else if instantEnabled, during.isEmpty, canActLocally, repeatScroll.contains(RouteMemory.key(words)) {
+        } else if instant, standalone, route == nil, !words.contains("?"), repeatScroll.contains(RouteMemory.key(words)) {
             tell("There is no recent scroll here.")
             return
         }
         // Unambiguous single-step on-screen command ("tap General", "turn off Wi-Fi")
         // executes locally in <100ms when already visible on this screen, with zero LLM call.
-        if instantEnabled, canActLocally, during.isEmpty, ahead == nil, !memory.knows(words),
+        if instant, standalone, route == nil,
            let direct = PlanExecutor.directStep(words) {
             hands.saw(frame)
             if let outcome = await hands.tryDirect(direct) {
@@ -661,7 +668,7 @@ import Foundation
             if request == nil { request = history.last }
         }
 
-        if during.isEmpty, ahead == nil, canActLocally, let route = memory.recall(words) {
+        if let route {
             guard await outside(after: Self.look), !Task.isCancelled else { return blind() }
             counters["recalled", default: 0] += 1
             hands.remembered = true
@@ -711,9 +718,16 @@ import Foundation
             var image: (full: CGImage, small: Data)?
             if given == nil {
                 if !(now - changedAt >= 0.085 && seenAt >= changedAt) {
-                    await hands.settle(since: changedAt - 0.001, least: 0, most: 0.38, rest: 0.085)
+                    // Encode during the remaining settle interval. Only reuse it
+                    // if the same screen is still current when the wait ends.
+                    let revision = changedAt, token = epoch
+                    async let prepared = preparePicture()
+                    await hands.settle(since: revision - 0.001, least: 0, most: 0.38, rest: 0.085)
+                    let candidate = await prepared
+                    if revision == changedAt, token == epoch { image = candidate }
                 }
-                image = await picture()
+                guard alive, !Task.isCancelled else { continue }
+                if image == nil { image = await picture() }
                 if image == nil { headway.blind(at: now); await waitFrame(until: now + 0.08); continue }
             }
             headway.sees()
@@ -917,6 +931,14 @@ import Foundation
     private var readingControls: (at: Double, view: UInt64, id: UInt64, work: Task<[ScreenItem]?, Never>)?
     private var controlReadID: UInt64 = 0
 
+    func prepareText() {
+        guard ThermalEnvelope.shared.policy.allowPreemptive else { return }
+        let token = epoch
+        Task { [weak self] in
+            guard let self, self.alive, self.epoch == token else { return }
+            _ = await self.text(fast: true)
+        }
+    }
     func text() async -> [ScreenItem] { await text(fast: ThermalEnvelope.shared.policy.preferFastOCR) }
     func text(fast: Bool) async -> [ScreenItem] {
         guard let image = frame else { return [] }
@@ -979,6 +1001,9 @@ import Foundation
         guard gesture.valid, alive, !Task.isCancelled, let perform else { return false }
         actedAt = now
         cachedControls = nil
+        reading = nil
+        fastReading = nil
+        cachedPhoto = nil
         controlReadID &+= 1
         do {
             if try await perform(gesture) { return true }
@@ -990,17 +1015,22 @@ import Foundation
     }
     private func follow() async {
         guard let capture, capture.lastFrameAt != seenAt, let image = capture.latestFrame else { return }
-        let at = capture.lastFrameAt, before = seen
-        seenAt = at
+        let at = capture.lastFrameAt
         let next = await Task.detached(priority: .userInitiated) { ScreenPatch.outline(image) }.value
-        guard !next.isEmpty else { return }
+        // The capture pump and a new request can finish out of order.
+        guard active, at > seenAt, !next.isEmpty else { return }
+        seenAt = at
         onFrame?()
-        if ScreenPatch.differs(before, next) {
+        if ScreenPatch.differs(seen, next) {
             changedAt = at
             seen = next
             cachedPhoto = nil
         }
         wakeFrameWaiters()
+    }
+    private func preparePicture() async -> (full: CGImage, small: Data)? {
+        guard ThermalEnvelope.shared.policy.allowPreemptive, alive else { return nil }
+        return await picture()
     }
     private func picture() async -> (full: CGImage, small: Data)? {
         let policy = ThermalEnvelope.shared.policy
@@ -1008,9 +1038,10 @@ import Foundation
         if let cached = cachedPhoto, cached.at == changedAt, cached.side == side, cached.quality == quality {
             return (cached.full, cached.small)
         }
-        let frameAt = changedAt
+        let frameAt = changedAt, token = epoch
         guard let image = frame, ScreenFrame.hasContrast(image),
               let photo = await Task.detached(priority: .userInitiated, operation: { ScreenPatch.photo(image, tall: side, quality: quality) }).value else { return nil }
+        guard active, token == epoch, !Task.isCancelled else { return nil }
         if frameAt == changedAt { cachedPhoto = (frameAt, side, quality, image, photo.data) }
         counters["pictures", default: 0] += 1
         return (image, photo.data)

@@ -15,6 +15,7 @@ import Foundation
     var changedAt: Double { get }
     var seenAt: Double { get }
     /// Text on the newest picture. Kept until the picture changes.
+    func prepareText()
     func text() async -> [ScreenItem]
     /// Faster two-tier OCR lookup; falls back to `text()` for test doubles.
     func text(fast: Bool) async -> [ScreenItem]
@@ -32,6 +33,7 @@ import Foundation
 extension PlanPhone {
     var epoch: UInt64 { 0 }
     var inputUnconfirmed: Bool { false }
+    func prepareText() {}
     func text(fast: Bool) async -> [ScreenItem] { await text() }
     func perform(_ gesture: Gesture, epoch: UInt64) async -> Bool {
         guard self.epoch == epoch else { return false }
@@ -330,10 +332,17 @@ extension PlanPhone {
             start = phone.now; end = start + 2.5; asked = false; looks = 0
             return true
         }
+        var preparedText = false
         repeat {
             // Something found in the middle of an animation isn't there anymore
             // when the finger comes down. A page that never rests can't hold it up.
             if phone.now - phone.changedAt < 0.08, phone.now - start < 1.2 {
+                // Start one fast read during the wait. The live phone shares it
+                // only while the view and frame still match.
+                if !preparedText {
+                    preparedText = true
+                    phone.prepareText()
+                }
                 await phone.waitFrame(until: max(phone.now + 0.005, min(phone.changedAt + 0.08, start + 1.2)))
                 continue
             }

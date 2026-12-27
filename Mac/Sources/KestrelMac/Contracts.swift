@@ -18,6 +18,8 @@ struct MacLook: @unchecked Sendable {
     var window: String?
     /// The focused field's label or role, if any.
     var focus: String?
+    var jpeg: (data: Data, width: Int, height: Int)? = nil
+    var outline: [UInt8]? = nil
 }
 
 /// What came of one step.
@@ -34,6 +36,7 @@ enum MacOutcome: Equatable, Sendable {
 /// Eyes and hands. Built in Hands/ as `MacBody`.
 @MainActor protocol MacBodyControl: AnyObject {
     func look() async throws -> MacLook
+    func planningLook() async throws -> MacLook
     /// Runs one step and its check. Stops quickly when the task is cancelled.
     func run(_ step: MacStep) async -> MacOutcome
     var acceptsLocalCommands: Bool { get }
@@ -43,6 +46,7 @@ enum MacOutcome: Equatable, Sendable {
     var onPoint: ((CGPoint, MacPointing) -> Void)? { get set }
 }
 extension MacBodyControl {
+    func planningLook() async throws -> MacLook { try await look() }
     var acceptsLocalCommands: Bool { false }
     var foregroundToken: String? { nil }
     func runLocal(_ command: MacCommand) async -> MacOutcome {

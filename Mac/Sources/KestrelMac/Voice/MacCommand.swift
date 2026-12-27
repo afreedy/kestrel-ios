@@ -10,6 +10,9 @@ enum MacCommand {
         guard !words.contains("?") else { return nil }
         let words = RouteMemory.key(words)
         let shortcuts = [
+            "open a new tab": "cmd+t", "open new tab": "cmd+t", "reopen closed tab": "cmd+shift+t",
+            "focus address bar": "cmd+l", "go to address bar": "cmd+l", "refresh page": "cmd+r",
+            "switch to next tab": "ctrl+tab", "switch to previous tab": "ctrl+shift+tab",
             "new tab": "cmd+t", "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab",
             "go back": "cmd+[", "go forward": "cmd+]", "reload": "cmd+r",
             "reload page": "cmd+r", "find": "cmd+f", "find on this page": "cmd+f",

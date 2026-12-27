@@ -224,6 +224,14 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         let route = memory.recall("open display  settings")
         check(route?.count == 3, "the same words, written another way")
         if case .tap(let target) = route?[1].act { check(target.spot == nil && target.words == "Display", "places are forgotten") } else { check(false, "tap") }
+        check(memory.recall("Open display settings?") == nil, "a question never triggers replay")
+        for (words, destination) in [("Show general settings", "Software Update"), ("Open about settings", "Model Name"),
+                                     ("Please open accessibility settings", "VoiceOver"), ("Go to battery settings", "Low Power Mode")] {
+            let path = RouteMemory.settingsNavigation(words)
+            check(path?.dropLast().last?.check?.words == destination, "first-use Settings navigation: \(words)")
+        }
+        check(RouteMemory.settingsNavigation("Open battery settings and switch it on") == nil, "whole request only")
+        check(RouteMemory.settingsNavigation("Open general settings?") == nil, "questions need context")
         check(memory.recall("open sound settings") == nil, "other words")
         for bad in [#"{"do":"type","text":"secret"}"#, #"{"do":"tap","at":[1,1],"expect":"A"}"#, #"{"do":"tap","on":"Buy"}"#, #"{"do":"scroll"}"#] {
             var other = RouteMemory()

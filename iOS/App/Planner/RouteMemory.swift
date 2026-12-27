@@ -59,7 +59,7 @@ struct RouteMemory: Codable, Equatable {
 
     mutating func store(_ request: String, lines: [String], at date: Date = Date()) {
         let key = Self.key(request)
-        guard !key.isEmpty, key.count <= 200, Self.safeLabel(key) else { return }
+        guard !request.contains("?"), !key.isEmpty, key.count <= 200, Self.safeLabel(key) else { return }
         let cleaned = lines.compactMap(Self.withoutScreenData)
         guard cleaned.count == lines.count else { return }
         routes[Self.fingerprint(key)] = Route(lines: cleaned, used: date)
@@ -67,7 +67,7 @@ struct RouteMemory: Codable, Equatable {
     }
 
     func savedLines(_ request: String) -> [String]? {
-        guard let route = routes[Self.fingerprint(Self.key(request))] else { return nil }
+        guard !request.contains("?"), !routes.isEmpty, let route = routes[Self.fingerprint(Self.key(request))] else { return nil }
         let result = route.lines.compactMap(Self.withoutScreenData)
         return result.count == route.lines.count ? result : nil
     }
@@ -101,7 +101,7 @@ struct RouteMemory: Codable, Equatable {
         store(request, lines: steps.map(\.line), at: date)
     }
     private static func replayable(_ steps: [PlanStep]) -> Bool {
-        guard case .open(let app) = steps.first?.act, settingsApp(app), case .done = steps.last?.act else { return false }
+        guard (3...24).contains(steps.count), case .open(let app) = steps.first?.act, settingsApp(app), case .done = steps.last?.act else { return false }
         return steps.dropFirst().dropLast().allSatisfy { step in
             guard step.check.map({ safeLabel($0.words) }) != false else { return false }
             switch step.act {
@@ -118,7 +118,24 @@ struct RouteMemory: Codable, Equatable {
         let steps = lines.compactMap { try? PlanStep.read($0) }
         return steps.count == lines.count && Self.replayable(steps) ? steps : nil
     }
-    func knows(_ request: String) -> Bool { recall(request) != nil }
+    // First-use navigation only. Check each page through the same executor as a learned route.
+    static func settingsNavigation(_ request: String) -> [PlanStep]? {
+        guard !request.contains("?") else { return nil }
+        let name = key(request)
+        guard let verb = ["open ", "show ", "go to "].first(where: { name.hasPrefix($0) }) else { return nil }
+        let path: [(String, String)]
+        switch name.dropFirst(verb.count) {
+        case "general settings", "settings general": path = [("General", "Software Update")]
+        case "about settings", "settings general about": path = [("General", "Software Update"), ("About", "Model Name")]
+        case "accessibility settings": path = [("Accessibility", "VoiceOver")]
+        case "battery settings": path = [("Battery", "Low Power Mode")]
+        default: return nil
+        }
+        let lines = [#"{"do":"open","app":"Settings","expect":"\#(path[0].0)"}"#] +
+            path.map { label, check in #"{"do":"tap","on":"\#(label)","expect":"\#(check)"}"# } +
+            [#"{"do":"done"}"#]
+        return try? lines.map { try PlanStep.read($0) }
+    }
     mutating func result(_ request: String, worked: Bool, at date: Date = Date()) {
         let key = Self.fingerprint(Self.key(request))
         guard var route = routes[key] else { return }
@@ -145,13 +162,13 @@ struct RouteMemory: Codable, Equatable {
         }
         return memory
     }
-    func save() {
-        try? FileManager.default.createDirectory(at: .applicationSupportDirectory, withIntermediateDirectories: true)
+    func save(to destination: URL = Self.file) {
+        try? FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         #if os(iOS)
         let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         #else
         let options: Data.WritingOptions = [.atomic]
         #endif
-        if let data = try? JSONEncoder().encode(self) { try? data.write(to: Self.file, options: options) }
+        if let data = try? JSONEncoder().encode(self) { try? data.write(to: destination, options: options) }
     }
 }

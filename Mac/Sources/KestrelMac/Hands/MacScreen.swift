@@ -187,7 +187,14 @@ final class PreciseText: @unchecked Sendable {
     private var started = false
     private var ready = Set<Bool>()
 
-    init(reader: @escaping Reader) { self.reader = reader }
+    private let latin: QuickText
+    private let multilingual: QuickText
+
+    init(limit: Double = 0.6, reader: @escaping Reader) {
+        self.reader = reader
+        latin = QuickText(limit: limit) { reader($0, false) }
+        multilingual = QuickText(limit: limit) { reader($0, true) }
+    }
 
     func isReady(nonASCII: Bool) -> Bool { lock.withLock { ready.contains(nonASCII) } }
 
@@ -204,7 +211,9 @@ final class PreciseText: @unchecked Sendable {
 
     func read(_ image: CGImage, nonASCII: Bool) async -> [ScreenItem]? {
         guard isReady(nonASCII: nonASCII) else { warm(); return nil }
-        return await Task.detached(priority: .userInitiated) { [reader] in reader(image, nonASCII) }.value
+        // Warmup can finish with a Vision error. Bound subsequent reads too,
+        // and never queue another one behind a stalled request for this script.
+        return await (nonASCII ? multilingual : latin).read(image)
     }
 
     /// It has to hold a word, or only half of the reader is prepared.

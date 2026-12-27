@@ -352,6 +352,24 @@ import Testing
         #expect(later?.first?.words == "Ready")
     }
 
+    @Test func stalledPreciseReadAfterWarmupDoesNotBlockTheNextAction() async throws {
+        let gate = DispatchSemaphore(value: 0), hang = OSAllocatedUnfairLock(initialState: false)
+        let precise = PreciseText(limit: 0.1) { _, _ in
+            if hang.withLock({ $0 }) { _ = gate.wait(timeout: .now() + 2) }
+            return [ScreenItem(words: "Ready", box: .zero)]
+        }
+        precise.warm()
+        for _ in 0..<200 where !precise.isReady(nonASCII: true) { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(precise.isReady(nonASCII: true))
+        let image = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                           space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        hang.withLock { $0 = true }
+        defer { gate.signal(); gate.signal() }
+        let first = await precise.read(image, nonASCII: false)
+        let next = await precise.read(image, nonASCII: false)
+        #expect(first?.isEmpty == true && next?.isEmpty == true)
+    }
+
     @Test func aHangingQuickReadHoldsNobodyUp() async throws {
         let gate = DispatchSemaphore(value: 0), hang = OSAllocatedUnfairLock(initialState: true)
         let quick = QuickText(limit: 0.1) { _ in

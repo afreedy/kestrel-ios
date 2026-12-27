@@ -222,6 +222,17 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(memory.routes.values.allSatisfy { !$0.lines.joined().contains("Private test answer") })
         #expect(MacCommand.read("open Calculator and type two") == nil)
         #expect(MacCommand.read("click Send") == nil)
+        #expect(MacRecipes.recall("Show general settings?", from: memory) == nil)
+        guard case .browserKeys("cmd+t") = MacCommand.read("Open a new tab") else {
+            Issue.record("Browser command mistaken for an app launch")
+            return
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Kestrel/routes.json")
+        memory.save(to: file)
+        let restored = try JSONDecoder().decode(RouteMemory.self, from: Data(contentsOf: file))
+        #expect(restored == memory)
     }
 
     @Test func normalMultiStepPlanAndConversationHistory() async {

@@ -135,7 +135,7 @@ import os
             guard let self else { return }
             async let warmModel: Void = self.brain.warm(rules: rules)
             async let warmEars: Void = self.ears.prewarm()
-            async let firstLook: MacLook? = try? await self.body.look()
+            async let firstLook: MacLook? = try? await self.body.planningLook()
             let (_, _, look) = await (warmModel, warmEars, firstLook)
             if let look, self.active, self.callEpoch == myEpoch, self.lookEpoch == startEpoch {
                 self.prewarmedLook = (self.now, look)
@@ -454,8 +454,8 @@ import os
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, look: MacLook, promptText: String)? in
             guard let self, self.active, !Task.isCancelled else { return nil }
-            guard let look = try? await self.body.look(), !Task.isCancelled else { return nil }
-            guard let encoded = await self.encode(look.image), !Task.isCancelled else { return nil }
+            guard let look = try? await self.body.planningLook(), !Task.isCancelled else { return nil }
+            guard let encoded = await self.encode(look), !Task.isCancelled else { return nil }
             let promptText = MacPrompt.asked(words, during: during) + "\n" + MacPrompt.context(look)
             let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText, image: encoded.data)])
             let stream = self.brain.ask(turn)
@@ -524,6 +524,8 @@ import os
     }
 
     private func local(_ command: MacCommand) async -> MacOutcome {
+        _ = await waited()
+        guard active, !Task.isCancelled else { return .held("Cancelled.") }
         let resolved: MacCommand
         let foreground = body.foregroundToken
         if case .repeatScroll(let far) = command {
@@ -534,8 +536,7 @@ import os
         } else {
             resolved = command
         }
-        _ = await waited()
-        guard active, !Task.isCancelled else { return .held("Cancelled.") }
+        lastScroll = nil
         state.phase = .acting
         if case .step(let step) = resolved { state.step = step.told ?? "" }
         let result = await body.runLocal(resolved)
@@ -562,7 +563,9 @@ import os
         var during = unfinished
         var text = MacPrompt.asked(words, during: during)
         var completed = Trace()
-        if canActLocally, unfinished.isEmpty, body.acceptsLocalCommands, let command = MacCommand.read(words) {
+        let standalone = canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
+        let route = standalone ? MacRecipes.recall(words, from: recipes) : nil
+        if route == nil, standalone, let command = MacCommand.read(words) {
             early?.cancel(); early = nil
             switch await local(command) {
             case .did, .already: recordLocal(words); return
@@ -571,7 +574,8 @@ import os
                 if case .repeatScroll = command { tell(why); return }
             }
         }
-        if canActLocally, unfinished.isEmpty, body.acceptsLocalCommands, let route = MacRecipes.recall(words, from: recipes) {
+        lastScroll = nil
+        if let route {
             early?.cancel(); early = nil
             for step in route {
                 if case .done = step.act {
@@ -594,7 +598,6 @@ import os
             recipes.result(words, worked: false); recipes.save()
             text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
         }
-        lastScroll = nil
         var kept = false, answered = false
         defer {
             if kept, !answered { history.append(Self.dropped) }
@@ -636,7 +639,7 @@ import os
                 guard let captured = await captureLook(allowPrewarmed: !kept) else { return }
                 look = captured
                 let encodeStart = now
-                guard let encoded = await encode(look.image) else {
+                guard let encoded = await encode(look) else {
                     answered = true
                     fail("Couldn’t read the screen picture.")
                     return
@@ -647,7 +650,7 @@ import os
             }
             headway.sees()
 
-            let outline = await Task.detached(priority: .userInitiated) { ScreenPatch.outline(look.image) }.value
+            let outline = look.outline ?? ScreenPatch.outline(look.image)
             let somewhereNew = trail.leads(to: look, outline: outline, after: lastSteps)
 
             let asking = now
@@ -860,7 +863,7 @@ import os
         for attempt in 0..<2 {
             do {
                 let start = now
-                let look = try await body.look()
+                let look = try await body.planningLook()
                 let ms = Int((now - start) * 1000)
                 Self.log.info("look ms=\(ms, privacy: .public)")
                 return look
@@ -878,9 +881,10 @@ import os
         return nil
     }
 
-    private func encode(_ image: CGImage) async -> (data: Data, width: Int, height: Int)? {
-        await Task.detached(priority: .userInitiated) {
-            MacPrompt.encode(image)
+    private func encode(_ look: MacLook) async -> (data: Data, width: Int, height: Int)? {
+        if let jpeg = look.jpeg { return jpeg }
+        return await Task.detached(priority: .userInitiated) {
+            MacPrompt.encode(look.image)
         }.value
     }
 

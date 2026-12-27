@@ -33,7 +33,10 @@ import Foundation
 
     // MARK: Eyes
 
-    func look() async throws -> MacLook {
+    func look() async throws -> MacLook { try await capture(planning: false) }
+    func planningLook() async throws -> MacLook { try await capture(planning: true) }
+
+    private func capture(planning: Bool) async throws -> MacLook {
         let context = frontContext()
         let t0 = ProcessInfo.processInfo.systemUptime
         async let axTimed: (AXSnapshot, Double) = {
@@ -49,6 +52,10 @@ import Foundation
 
         let image = try await imageTask
         let capMs = (ProcessInfo.processInfo.systemUptime - t0) * 1000
+        // A planner needs all three products of the same capture. Start encoding
+        // while Vision and accessibility are working. Local checks skip this work.
+        async let jpeg = planning ? MacPrompt.encode(image) : nil
+        async let outline = planning ? ScreenPatch.outline(image) : nil
         let tOCR = ProcessInfo.processInfo.systemUptime
         // OCR runs off the main thread in parallel with whatever remains of the AX walk.
         async let ocrTimed: ([ScreenItem], Double) = {
@@ -68,7 +75,9 @@ import Foundation
             display: context.display.bounds,
             app: context.appName,
             window: ax.windowTitle,
-            focus: ax.focusLabel
+            focus: ax.focusLabel,
+            jpeg: await jpeg,
+            outline: await outline
         )
     }
 
@@ -281,6 +290,11 @@ import Foundation
             if let bundle = app.bundleURL?.deletingPathExtension().lastPathComponent,
                normalizeAppName(bundle) == wanted { return true }
             return false
+        }
+
+        if let running, running.isActive, MacAX.hasWindow(pid: running.processIdentifier),
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier {
+            return .already("\(query) is already in front.")
         }
 
         let appURL: URL?
