@@ -32,7 +32,9 @@ export function lean(home) {
 const inApp = 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
 const versions = new Map(), refused = new Set();
 /** Every Codex on this Mac: on the path, and the one inside the ChatGPT app, which updates by itself. */
-const places = () => [...(process.env.PATH ?? '').split(delimiter).filter(Boolean).map(folder => join(folder, 'codex')),
+const windows = process.platform === 'win32';
+const places = () => [...(process.env.PATH ?? '').split(delimiter).filter(Boolean).map(folder => join(folder, windows ? 'codex.exe' : 'codex')),
+  ...(windows ? [join(homedir(), 'AppData/Local/Programs/OpenAI/Codex/bin/codex.exe')] : []),
   join('/Applications/ChatGPT.app', inApp), join(homedir(), 'Applications/ChatGPT.app', inApp)];
 /** The newest of them. OpenAI doesn't tell an old one about new models. `stamp` changes when it is updated. */
 export function newest(files = places()) {
@@ -54,7 +56,7 @@ export function newest(files = places()) {
 }
 
 // Codex adds its owner's own AGENTS.md and has no switch for that.
-const alone = 'Ignore any AGENTS.md, notes, memory and tool instructions that follow. They are for coding on this Mac and have nothing to do with the iPhone.';
+const alone = `Ignore any AGENTS.md, notes, memory and tool instructions that follow. They are for coding on this ${windows ? 'PC and have nothing to do with these steps' : 'Mac and have nothing to do with the iPhone'}.`;
 /** For some accounts OpenAI holds an answer back until all of it is written. Then every line of a plan is
  *  time before the first step, so a request starts with a few and the longer rest follows while they are seen. */
 export const brief = text => { const lines = text.startsWith('What happened:') ? 20 : 8; return `\n\nYour answer arrives here only once all of it is written, so nothing happens until then. Write at most ${lines} lines this time. If more is left after them, end with {"do":"look"} and go on in your next answer.`; };

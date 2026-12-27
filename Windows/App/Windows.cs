@@ -1,0 +1,190 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+namespace Kestrel;
+
+/// <summary>The paper windows: Settings and Setup.</summary>
+abstract class PaperWindow : Window
+{
+    protected readonly StackPanel Page = new() { Margin = new(24, 18, 24, 24) };
+    protected PaperWindow(string title, double width)
+    {
+        ThemeMode = ThemeMode.Light; Title = title; Width = width; SizeToContent = SizeToContent.Height; ResizeMode = ResizeMode.CanMinimize; WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = Kit.Brush(Kit.Paper); FontFamily = Kit.Plain; UseLayoutRounding = true;
+        Icon = Kit.Picture("kestrel.ico"); MaxHeight = SystemParameters.WorkArea.Height - 20;
+        Content = new Border { Background = Kit.Brush(Kit.Paper), Child = new ScrollViewer { Content = Page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false } };
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && !Busy) { Close(); e.Handled = true; } };
+    }
+    protected virtual bool Busy => false;
+    protected void Head(string text) => Page.Children.Add(Kit.Text(text, 28, Kit.Ink, Kit.Serif));
+    protected StackPanel Card(string? title)
+    {
+        if (title is not null) { var t = Kit.Text(title, 18, Kit.Ink, Kit.Serif); t.Margin = new(0, 18, 0, 8); Page.Children.Add(t); }
+        var inside = new StackPanel(); Page.Children.Add(new Border { Background = Kit.Brush(Colors.White, 0.62), BorderBrush = Kit.Brush(Kit.Ink, 0.10), BorderThickness = new(1), CornerRadius = new(14), Padding = new(14), Child = inside, Margin = new(0, title is null ? 18 : 0, 0, 0) });
+        return inside;
+    }
+    protected static UIElement Line() => new Border { Height = 1, Background = Kit.Brush(Kit.Ink, 0.10), Margin = new(0, 10, 0, 10) };
+    protected static (Grid Row, TextBlock Note, ContentControl Side) Row(string title, string note)
+    {
+        var grid = new Grid(); grid.ColumnDefinitions.Add(new()); grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 12, 0) }; words.Children.Add(Kit.Text(title, 13.5, Kit.Ink, weight: FontWeights.SemiBold)); var n = Kit.Text(note, 12, Kit.Detail); n.Margin = new(0, 2, 0, 0); words.Children.Add(n);
+        var side = new ContentControl { VerticalAlignment = VerticalAlignment.Center, Focusable = false }; Grid.SetColumn(side, 1); grid.Children.Add(words); grid.Children.Add(side); return (grid, n, side);
+    }
+    protected static ComboBox Pick(string name, IEnumerable<(string Id, string Text)> all, string now, double width, Action<string> act)
+    {
+        var box = new ComboBox { Width = width, DisplayMemberPath = "Value", SelectedValuePath = "Key", ItemsSource = all.Select(a => KeyValuePair.Create(a.Id, a.Text)).ToList(), SelectedValue = now }; AutomationProperties.SetName(box, name);
+        box.SelectionChanged += (_, _) => { if (box.SelectedValue is string id) act(id); }; return box;
+    }
+}
+
+sealed class SettingsWindow : PaperWindow
+{
+    readonly Settings settings; readonly Brain brain; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly Func<bool> inCall; readonly Action setup;
+    readonly StackPanel ai, speech; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
+    protected override bool Busy => recording;
+
+    public SettingsWindow(Settings settings, Brain brain, HotKey hotKey, ModelStore models, Voice voice, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
+    {
+        (this.settings, this.brain, this.hotKey, this.models, this.voice, this.inCall, this.setup) = (settings, brain, hotKey, models, voice, inCall, setup);
+        Head("Settings");
+        var keys = Card("Shortcut"); var row = Row("Start or end a call", "Press once to start, again to end."); row.Side.Content = shortcut; keys.Children.Add(row.Row);
+        shortcutNote = Kit.Text("", 12, Kit.Danger); shortcutNote.Margin = new(0, 6, 0, 0); shortcutNote.Visibility = Visibility.Collapsed; keys.Children.Add(shortcutNote); Shortcut();
+        ai = Card("AI model"); speech = Card("Voice & startup"); Ai(); Speech();
+        var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; var check = Kit.Quiet("Check setup…", setup); foot.Children.Add(check);
+        var credit = Kit.Text("Photo: American Kestrel, CC BY 2.0", 11, Kit.Detail); credit.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(credit, Dock.Right); foot.Children.Add(credit); Page.Children.Add(foot);
+        void changed() => Speech(); models.Voices.Changed += changed; Closed += (_, _) => { models.Voices.Changed -= changed; if (recording) hotKey.Register(); };
+        PreviewKeyDown += Record; Load();
+    }
+
+    // MARK: Shortcut
+
+    void Shortcut(string? note = null)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        var b = Kit.Pill(recording ? "Press shortcut…" : hotKey.Label, recording ? Kit.Action : Kit.Ink, recording ? 1 : 0.09, recording ? Colors.White : Kit.Ink, () => { recording = !recording; if (recording) hotKey.Unregister(); else hotKey.Register(); Shortcut(); }, 13);
+        AutomationProperties.SetName(b, recording ? "Recording shortcut. Press a key combination, or Escape to cancel." : $"Shortcut {hotKey.Label}. Press to change."); panel.Children.Add(b);
+        if (!hotKey.Usual && !recording) { var r = Kit.Quiet("Reset", () => Shortcut(hotKey.Change(HotKey.UsualKeys.Mods, HotKey.UsualKeys.Key))); r.Margin = new(8, 0, 0, 0); panel.Children.Add(r); }
+        shortcut.Content = panel; shortcutNote.Text = note ?? ""; shortcutNote.Visibility = note is null ? Visibility.Collapsed : Visibility.Visible; if (recording) b.Focus();
+    }
+    void Record(object sender, KeyEventArgs e)
+    {
+        if (!recording) return;
+        e.Handled = true; var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) return;
+        var held = Keyboard.Modifiers; uint mods = (held.HasFlag(ModifierKeys.Alt) ? 1u : 0) | (held.HasFlag(ModifierKeys.Control) ? 2u : 0) | (held.HasFlag(ModifierKeys.Shift) ? 4u : 0) | (held.HasFlag(ModifierKeys.Windows) ? 8u : 0);
+        recording = false;
+        if (key == Key.Escape && mods == 0) { hotKey.Register(); Shortcut(); return; }
+        Shortcut(hotKey.Change(mods, (uint)KeyInterop.VirtualKeyFromKey(key)));
+    }
+
+    // MARK: Model and accounts
+
+    async void Load()
+    {
+        int mine = ++asked; loading = true; Ai();
+        var list = brain.ModelsAsync(); var signed = brain.AccountsAsync();
+        try { choices = await list; } catch (Exception e) when (e is BrainFault or OperationCanceledException) { choices = []; }
+        try { accounts = await signed; } catch (Exception e) when (e is BrainFault or OperationCanceledException) { }
+        if (mine != asked) return;
+        loading = false;
+        if (!settings.ModelPicked && choices.Count > 0) settings.Model = App.Usual(choices);
+        Ai();
+    }
+    void Ai()
+    {
+        ai.Children.Clear(); var row = Row("Model", choices.Count > 0 ? "Plans what to do on this PC." : loading ? "Loading models…" : "No models yet. Sign in to Codex, Claude Code or Antigravity."); ai.Children.Add(row.Row);
+        if (choices.Count > 0)
+        {
+            var all = choices.Select(c => (c.Id, c.Maker.Length > 0 && !c.Name.Contains(c.Maker, StringComparison.OrdinalIgnoreCase) ? $"{c.Name} · {c.Maker}" : c.Name)).ToList();
+            if (choices.All(c => c.Id != settings.Model)) all.Insert(0, (settings.Model, "Not available now"));
+            row.Side.Content = Pick("Model", all, settings.Model, 230, id => { settings.Model = id; if (choices.FirstOrDefault(c => c.Id == id) is { } c && settings.Effort.Length > 0 && !c.Efforts.Contains(settings.Effort)) settings.Effort = ""; Dispatcher.BeginInvoke(Ai); });
+        }
+        else { var b = Kit.Quiet(loading ? "Loading…" : "Refresh", Load); b.IsEnabled = !loading; row.Side.Content = b; }
+        foreach (var group in accounts.GroupBy(a => a.Maker))
+        {
+            var kept = settings.AccountOf(group.Key); var one = kept is null ? group.First() : group.FirstOrDefault(a => a.Id == kept);
+            // Only with something to choose.
+            if (one is not null && group.Count() < 2) continue;
+            var service = group.First().Service; ai.Children.Add(Line()); var r = Row($"{service} account", one is null ? "The one you picked is signed out." : one.Email.Length > 0 ? one.Email : $"Used for {service} models."); if (one is null) r.Note.Foreground = Kit.Brush(Kit.Danger); ai.Children.Add(r.Row);
+            r.Side.Content = Pick($"{service} account", group.Select(a => (a.Id, a.Plan.Length > 0 ? $"{a.Name} · {a.Plan}" : a.Name)), one?.Id ?? "", 230, id => { settings.UseAccount(group.Key, id); Switched(group.Key); });
+        }
+        if (choices.FirstOrDefault(c => c.Id == settings.Model) is { Efforts.Count: > 0 } now)
+        {
+            ai.Children.Add(Line()); var r = Row("Thinking effort", "Lower is faster for quick actions."); ai.Children.Add(r.Row);
+            r.Side.Content = Pick("Thinking effort", now.Efforts.Prepend("").Select(e => (e, ModelChoice.Level(e))), settings.Effort, 160, e => settings.Effort = e);
+        }
+    }
+    /// <summary>Another plan can come with other models.</summary>
+    async void Switched(string maker)
+    {
+        int mine = ++asked; Dispatcher.InvokeAsync(Ai).GetAwaiter();
+        try { var list = await brain.ModelsAsync(); if (mine != asked) return; choices = list; } catch (Exception e) when (e is BrainFault or OperationCanceledException) { return; }
+        if (settings.Model.StartsWith(maker + ":") && choices.All(c => c.Id != settings.Model) && choices.FirstOrDefault(c => c.Id.StartsWith(maker + ":")) is { } first) settings.Model = first.Id;
+        Ai();
+    }
+
+    // MARK: Voice
+
+    void Speech()
+    {
+        speech.Children.Clear(); var say = Row("Speak replies", "Read answers aloud when Kestrel responds."); say.Side.Content = Kit.Toggle("Speak replies", settings.Speak, on => { settings.Speak = on; if (on) models.Voices.Get(); Dispatcher.BeginInvoke(Speech); }); speech.Children.Add(say.Row);
+        if (settings.Speak)
+        {
+            var pack = models.Voices; speech.Children.Add(Line());
+            var who = Row("Who speaks", pack.Now switch { Pack.State.Ready => "Made on this PC. Nothing is sent away.", Pack.State.Loading => $"Getting the voices… {pack.Share:P0}", Pack.State.Failed => "The voices couldn’t be downloaded. The Windows voice speaks meanwhile.", _ => $"The voices are a {pack.Bytes / 1e6:0} MB download." }); speech.Children.Add(who.Row);
+            if (pack.Ready) who.Side.Content = Pick("Who speaks", Phonon.Speakers.Select(s => (s.Id, $"{s.Name} · {s.About}")), settings.Speaker, 230, id => { settings.Speaker = id; if (!inCall()) voice.Preview(); });
+            else if (pack.Now != Pack.State.Loading) who.Side.Content = Kit.Quiet(pack.Now == Pack.State.Failed ? "Try again" : "Download", pack.Get);
+        }
+        speech.Children.Add(Line()); var login = Row("Open at login", "Keep Kestrel ready in the notification area."); login.Side.Content = Kit.Toggle("Open at login", Settings.AtLogin, on => Settings.AtLogin = on); speech.Children.Add(login.Row);
+    }
+}
+
+/// <summary>What Kestrel needs on this PC, and whether it is there.</summary>
+sealed class SetupWindow : PaperWindow
+{
+    readonly Brain brain; readonly ModelStore models; readonly StackPanel card; readonly TextBlock sum; readonly Button done; readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    List<Account>? accounts; bool asking; string shown = "";
+    public SetupWindow(Brain brain, ModelStore models, string shortcut, Action finished) : base("Kestrel Setup", 486)
+    {
+        (this.brain, this.models) = (brain, models); Head("Set up Kestrel");
+        var intro = Kit.Text($"Kestrel listens, sees the screen and acts for you. Press {shortcut} any time to start or end a call.", 13, Kit.Detail); intro.Margin = new(0, 6, 0, 0); Page.Children.Add(intro);
+        card = Card(null); var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; done = Kit.Primary("Continue", () => { finished(); Close(); }); done.IsDefault = true; DockPanel.SetDock(done, Dock.Right); foot.Children.Add(done);
+        sum = Kit.Text("", 12, Kit.Detail); sum.VerticalAlignment = VerticalAlignment.Center; foot.Children.Add(sum); Page.Children.Add(foot);
+        models.Hearing.Get(); models.Voices.Get(); Accounts(); Draw();
+        void changed() => Draw(); models.Hearing.Changed += changed; models.Voices.Changed += changed; timer.Tick += (_, _) => Draw(); timer.Start(); Activated += (_, _) => Accounts();
+        Closed += (_, _) => { timer.Stop(); models.Hearing.Changed -= changed; models.Voices.Changed -= changed; };
+    }
+    async void Accounts()
+    {
+        if (asking) return; asking = true;
+        try { accounts = await brain.AccountsAsync(); } catch (Exception e) when (e is BrainFault or OperationCanceledException) { accounts ??= []; }
+        asking = false; Draw();
+    }
+    static bool? Microphone()
+    {
+        try { return Windows.Security.Authorization.AppCapabilityAccess.AppCapability.Create("microphone").CheckAccess() == Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus.Allowed; } catch (Exception e) when (e is System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException) { return null; }
+    }
+    static void Open(string what) { try { Process.Start(new ProcessStartInfo(what) { UseShellExecute = true })?.Dispose(); } catch (System.ComponentModel.Win32Exception) { } }
+    void Draw()
+    {
+        bool? mic = Microphone(); bool node = App.Node() is not null; bool signed = accounts is { Count: > 0 };
+        var now = $"{mic} {node} {accounts?.Count} {models.Hearing.Now} {models.Hearing.Share:P0} {models.Voices.Now} {models.Voices.Share:P0}"; if (now == shown) return; shown = now;
+        card.Children.Clear();
+        void add(string title, string note, bool ok, string okText, string? button, Action? act)
+        {
+            if (card.Children.Count > 0) card.Children.Add(Line()); var r = Row(title, note);
+            if (ok) { var t = Kit.Text("\u2713  " + okText, 12.5, Kit.Good, weight: FontWeights.SemiBold); AutomationProperties.SetName(t, $"{title}: {okText}"); r.Side.Content = t; } else if (button is not null) r.Side.Content = Kit.Pill(button, Kit.Action, 1, Colors.White, act!);
+            card.Children.Add(r.Row);
+        }
+        void pack(string title, string note, Pack p) => add(title, p.Now switch { Pack.State.Loading => $"Downloading… {p.Share:P0} of {p.Bytes / 1e6:0} MB", Pack.State.Failed => "The download didn’t finish.", _ => note }, p.Ready, "Ready", p.Now is Pack.State.Failed or Pack.State.None ? "Try again" : null, p.Get);
+        add("Microphone", "Hear your voice during a call.", mic != false, "Allowed", "Open Settings", () => Open("ms-settings:privacy-microphone"));
+        pack("Listening", "Turns what you say into text on this PC.", models.Hearing); pack("Voices", "Reads answers aloud on this PC.", models.Voices);
+        add("Node.js", node ? "Runs the link to your AI account." : "Kestrel needs Node.js 20 or newer to reach your AI account.", node, "Installed", "Get Node.js", () => Open("https://nodejs.org/en/download"));
+        add("AI account", signed ? $"Signed in to {string.Join(", ", accounts!.Select(a => a.Service).Distinct())}." : accounts is null ? "Looking for Codex, Claude Code and Antigravity…" : "Sign in to Codex, Claude Code or Antigravity’s command line on this PC.", signed, "Signed in", accounts is null ? null : "Check again", Accounts);
+        bool all = mic != false && node && signed && models.Hearing.Ready && models.Voices.Ready;
+        sum.Text = all ? "Everything is ready." : "You can finish these later from the tray icon."; sum.Foreground = Kit.Brush(all ? Kit.Good : Kit.Detail); done.Content = all ? "Done" : "Continue";
+    }
+}

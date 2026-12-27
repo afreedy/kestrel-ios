@@ -11,15 +11,16 @@ import { continuationScreen, ending, flat, imageBase64, isContinuation, reason, 
 
 const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 // An agent of its own takes the place of the coding one, with its tools, skills, rules and servers.
+const [device, computer] = process.platform === 'win32' ? ['a Windows PC', 'its files'] : ['an iPhone', 'this Mac'];
 const agent = `---
 name: kestrel
-description: Plans steps on an iPhone
+description: Plans steps on ${device}
 tools: []
 enabledTools: []
 inheritMcp: false
 ---
 
-You plan steps on an iPhone. You are not working on this Mac. Use no tools and make no files. Answer with the plan only.
+You plan steps on ${device}. You are not working on ${computer}. Use no tools and make no files. Answer with the plan only.
 `;
 const POOL = 2, MAX_SESSIONS = 4, SESSION_TTL = 5 * 60_000;
 

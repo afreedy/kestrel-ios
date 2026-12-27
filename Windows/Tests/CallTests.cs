@@ -1,0 +1,125 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
+using Kestrel;
+namespace Kestrel.Tests;
+
+/// <summary>One thread that a call lives on, as in the app.</summary>
+sealed class Pump : SynchronizationContext
+{
+    readonly BlockingCollection<(SendOrPostCallback, object?)> queue = [];
+    public override void Post(SendOrPostCallback d, object? state) => queue.Add((d, state));
+    public static void Run(Func<Task> test)
+    {
+        var before = Current; var pump = new Pump(); SetSynchronizationContext(pump);
+        try
+        {
+            var task = test(); var late = DateTime.UtcNow.AddSeconds(15);
+            while (!task.IsCompleted) { if (DateTime.UtcNow > late) throw new TimeoutException(); if (pump.queue.TryTake(out var next, 20)) next.Item1(next.Item2); }
+            task.GetAwaiter().GetResult();
+        }
+        finally { SetSynchronizationContext(before); }
+    }
+}
+sealed class FakeBody : IBody
+{
+    public Action<Spot, Pointing>? OnPoint { get; set; }
+    public readonly List<string> Ran = []; public Func<Step, CancellationToken, Task<Outcome>> Do = (_, _) => Task.FromResult(Outcome.Did("ok")); int looks;
+    public Task<Look> LookAsync(CancellationToken stop) { looks++; return Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {looks}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null)); }
+    public Task<Outcome> RunAsync(Step step, CancellationToken stop) { Ran.Add(step.Line); return Do(step, stop); }
+}
+sealed class FakeBrain(params object[] plans) : IBrain
+{
+    readonly Queue<object> plans = new(plans); public readonly List<ModelTurn> Turns = [];
+    public void NewSession() { }
+    public Task WarmAsync(string rules) => Task.CompletedTask;
+    public async IAsyncEnumerable<string> AskAsync(ModelTurn turn, [EnumeratorCancellation] CancellationToken stop)
+    {
+        object plan; lock (Turns) { Turns.Add(turn); plan = plans.Count > 0 ? plans.Dequeue() : """{"do":"done","text":"out of plans"}"""; }
+        await Task.Yield(); if (plan is Exception e) throw e;
+        foreach (var line in ((string)plan).Split('\n')) { stop.ThrowIfCancellationRequested(); yield return line + "\n"; }
+    }
+    public string Explain(Exception error) => Brain.Told(error);
+    public void Close() { }
+}
+sealed class LateVoice : IVoice
+{
+    public bool Enabled => true;
+    public bool IsSpeaking { get; private set; }
+    public Action<bool>? OnSpeakingChange { get; set; }
+    public void Say(string text) => Set(true);
+    public void Stop() => Set(false);
+    public void Set(bool on) { if (IsSpeaking == on) return; IsSpeaking = on; OnSpeakingChange?.Invoke(on); }
+}
+sealed class FakeEars : IEars
+{
+    public Channel<Heard> Words = Channel.CreateUnbounded<Heard>(); public string? Refuse;
+    public bool Muted { get; set; }
+    public Action<double>? OnLevel { get; set; }
+    public Task PrewarmAsync() => Task.CompletedTask;
+    public Task<ChannelReader<Heard>> OpenAsync() => Refuse is { } why ? throw new EarsRefused(why) : Task.FromResult(Words.Reader);
+    public void Close() { }
+    public void Say(string words, bool final = true) => Words.Writer.TryWrite(new(words, final));
+}
+
+public class CallTests
+{
+    sealed class Set
+    {
+        public readonly CallState State = new(); public readonly FakeBody Body = new(); public readonly FakeEars Ears = new(); public readonly FakeBrain Brain; public readonly Call Call;
+        public Set(params object[] plans) { Brain = new(plans); Call = new(Body, State, Brain, Ears, new SilentVoice(), _ => [1]); }
+    }
+    static async Task Until(Func<bool> done) { var late = DateTime.UtcNow.AddSeconds(8); while (!done()) { if (DateTime.UtcNow > late) throw new TimeoutException("It never came to that."); await Task.Delay(5); } }
+
+    [Fact] public void DoesWhatWasSaid() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"open\",\"app\":\"Notepad\"}\n{\"do\":\"look\"}", "{\"do\":\"done\",\"text\":\"Notepad is open.\"}");
+        await s.Call.StartAsync(); Assert.Equal(Phase.Listening, s.State.Phase);
+        s.Ears.Say("open notepad"); await Until(() => s.State.Reply == "Notepad is open." && s.State.Phase == Phase.Listening);
+        Assert.Single(s.Body.Ran); Assert.Equal(2, s.Brain.Turns.Count); Assert.Contains("open notepad", s.Brain.Turns[0].Messages[^1].Text); Assert.NotNull(s.Brain.Turns[0].Messages[^1].Image);
+    });
+    [Fact] public void StopsAPlanAtTheFirstSurprise() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"click\",\"on\":\"Send\"}\n{\"do\":\"keys\",\"keys\":\"enter\"}", "{\"do\":\"done\",\"text\":\"No such button.\"}") { Body = { Do = (_, _) => Task.FromResult(Outcome.Held("\"Send\" wasn't found on the screen.")) } };
+        await s.Call.StartAsync(); s.Call.Say("send it"); await Until(() => s.State.Reply == "No such button.");
+        Assert.Single(s.Body.Ran); Assert.Contains("wasn't found", s.Brain.Turns[1].Messages[^1].Text);
+    });
+    [Fact] public void StopEndsTheWork() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"wait\",\"for\":\"x\"}\n{\"do\":\"keys\",\"keys\":\"enter\"}") { Body = { Do = async (_, stop) => { await Task.Delay(5000, stop); return Outcome.Did(""); } } };
+        await s.Call.StartAsync(); s.Call.Say("wait for x"); await Until(() => s.State.Phase == Phase.Acting);
+        s.Ears.Say("stop", false); await Until(() => s.State.Phase == Phase.Listening); Assert.Single(s.Body.Ran); Assert.Equal("Stopped.", s.State.Reply); Assert.True(s.State.Live);
+    });
+    [Fact] public void HoldsBetweenSteps() => Pump.Run(async () =>
+    {
+        var go = new TaskCompletionSource();
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}\n{\"do\":\"done\",\"text\":\"Typed.\"}"); s.Body.Do = async (_, _) => { await go.Task; return Outcome.Did(""); };
+        await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.State.Phase == Phase.Acting);
+        s.Call.Pause(); go.SetResult(); await Task.Delay(120); Assert.Single(s.Body.Ran); Assert.Equal(Phase.Paused, s.State.Phase);
+        s.Call.Resume(); await Until(() => s.State.Reply == "Typed."); Assert.Equal(2, s.Body.Ran.Count);
+    });
+    [Fact] public void TypedCallsWorkWithoutAMicrophone() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"answer\",\"text\":\"It says Untitled.\"}") { Ears = { Refuse = "There is no microphone." } };
+        await s.Call.StartAsync(); Assert.True(s.State.Muted); Assert.True(s.State.Live); s.Call.Say("what does it say"); await Until(() => s.State.Reply == "It says Untitled.");
+    });
+    [Fact] public void ALateVoiceIsStillItsOwn() => Pump.Run(async () =>
+    {
+        double now = 0; var state = new CallState(); var ears = new FakeEars(); var voice = new LateVoice(); var brain = new FakeBrain("{\"do\":\"ask\",\"text\":\"Twelve times what number?\"}");
+        var call = new Call(new FakeBody(), state, brain, ears, voice, _ => [1], () => now);
+        await call.StartAsync(); call.Say("work it out"); await Until(() => state.Phase == Phase.Speaking);
+        // It took six seconds to begin, then the microphone hears it.
+        now = 6; ears.Say("twelve times what", false); ears.Say("twelve times what number"); await Task.Delay(60); now = 8; voice.Set(false); now = 9; ears.Say("times what number"); await Task.Delay(60);
+        Assert.Single(brain.Turns); Assert.Equal(Phase.Listening, state.Phase);
+        ears.Say("times nine"); await Until(() => brain.Turns.Count == 2);
+    });
+    [Fact] public void SaysWhySomethingFailed() => Pump.Run(async () =>
+    {
+        var s = new Set(new BrainFault("allowance")); await s.Call.StartAsync(); s.Call.Say("hi"); await Until(() => s.State.Phase == Phase.Failed); Assert.Equal(Brain.Told(new BrainFault("allowance")), s.State.Trouble);
+    });
+    [Fact] public void OnlyAGoodbyeHangsUp() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"hangup\",\"heard\":\"goodbye\"}", "{\"do\":\"done\",\"text\":\"Done.\"}", "{\"do\":\"hangup\",\"heard\":\"goodbye\"}");
+        await s.Call.StartAsync(); s.Call.Say("open notepad"); await Until(() => s.State.Reply == "Done." && s.State.Phase == Phase.Listening); s.Call.Say("goodbye"); await Until(() => s.State.Phase == Phase.Idle);
+    });
+}

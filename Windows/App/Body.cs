@@ -1,0 +1,276 @@
+using System.Diagnostics;
+namespace Kestrel;
+
+/// <summary>Eyes and hands of Kestrel for Windows.</summary>
+sealed class Body : IBody
+{
+    public Action<Spot, Pointing>? OnPoint { get; set; }
+    /// <summary>Lets the overlay get out of the way of a click.</summary>
+    public Action<Spot>? BeforeClick;
+
+    sealed record Front(nint Window, uint Process, string App, string Title, Screen.Display Display);
+    sealed record Aim(Spot Fraction, Spot Global, string? Label, Controls.Node? Node, Front Front);
+    sealed record Seen(Frame Image, Screen.Display Display, List<Controls.Node> Nodes);
+    Seen? last;
+
+    static Front Now()
+    {
+        nint w = Apps.Front();
+        return new(w, Native.ProcessOf(w), Apps.NameOf(w), Native.Title(w), Screen.Of(w));
+    }
+    static Spot Global(Spot f, Box d) => new(d.X + f.X * d.W, d.Y + f.Y * d.H);
+
+    /// <summary>The front window, its menus and popups, and the taskbar.</summary>
+    static List<nint> Around(Front front)
+    {
+        var all = new List<nint> { front.Window };
+        Native.EnumWindows((w, _) =>
+        {
+            if (w == front.Window) return true;
+            if (!Native.Shown(w)) return true;
+            var kind = Native.ClassName(w);
+            if (kind == "#32768" || Native.ProcessOf(w) == front.Process && ((long)Native.GetWindowLong(w, -20) & 0x20) == 0 && Native.Title(w).Length == 0 | kind.Contains("Popup") && Native.Bounds(w) is { W: > 8, H: > 8 }) all.Add(w);
+            return all.Count < 8;
+        }, 0);
+        if (Native.FindWindowW("Shell_TrayWnd", null) is not 0 and var bar && Native.Shown(bar)) all.Add(bar);
+        return all;
+    }
+
+    // MARK: Eyes
+
+    public async Task<Look> LookAsync(CancellationToken stop)
+    {
+        var front = Now(); var d = front.Display.Bounds;
+        var nodes = Controls.Walk(Around(front), d, 700, stop); var focus = Controls.Focused(front.Process, d);
+        var image = await Task.Run(() => Screen.Capture(d), stop);
+        var read = await Task.Run(() => Screen.Read(image), stop);
+        var found = await nodes ?? [];
+        last = new(image, front.Display, found);
+        var at = await focus;
+        return new(image, Finder.Merge(found.Select(n => n.Item), read), d, front.App, front.Title, at.Known ? at.Label ?? at.Role : null, Apps.Siblings(front.Window));
+    }
+
+    // MARK: Hands
+
+    public async Task<Outcome> RunAsync(Step step, CancellationToken stop)
+    {
+        // Off the call's own thread, so listening and the overlay never wait for a step.
+        return await Task.Run(async () =>
+        {
+            try { return await Do(step, stop); }
+            catch (Refused e) { return Outcome.Held(e.Message); }
+            catch (Trouble e) { return step.Acts ? Outcome.Unsure(e.Message) : Outcome.Held(e.Message); }
+        }, stop);
+    }
+    async Task<Outcome> Do(Step step, CancellationToken stop)
+    {
+        double limit = step.Act is Act.Open or Act.Url ? 6 : 2.5; bool check = step.Check is not null;
+        if (step.Act is Act.Click or Act.Set or Act.Type or Act.Keys or Act.Menu or Act.Scroll or Act.Drag)
+        {
+            var front = Now();
+            // Something Kestrel put in front of it, such as its text field, gives the keys back.
+            if (Native.GetForegroundWindow() is var w && w != front.Window && front.Window != 0 && Native.ProcessOf(w) == Environment.ProcessId) Apps.Activate(front.Window);
+            if (Native.Elevated(front.Process) && !Environment.IsPrivilegedProcess) return Outcome.Held($"\"{front.App}\" runs as administrator, so Windows doesn't let me use it. The owner has to do this part.");
+        }
+        Outcome did;
+        switch (step.Act)
+        {
+            case Act.Open a: did = await Apps.Open(a.App, stop); break;
+            case Act.Url a: did = await Apps.OpenUrl(a.Address, stop); break;
+            case Act.Click a: did = await Click(a, check, stop); break;
+            case Act.Set a: did = await Set(a, stop); break;
+            case Act.Type a: did = await Type(a, check, stop); break;
+            case Act.Keys a:
+                await Input.Chord(Chords.Read(a.Chord), a.Times, stop);
+                if (!check) await Task.Delay(70, stop);
+                did = Outcome.Did($"Pressed {a.Chord}."); break;
+            case Act.Menu a: did = await Menu(a.Path, stop); break;
+            case Act.Scroll a:
+                var f = Now(); var area = Native.Bounds(f.Window).Shared(f.Display.Bounds) ?? f.Display.Bounds;
+                var at = a.At is { } p ? Global(p, f.Display.Bounds) : area.Middle;
+                BeforeClick?.Invoke(at);
+                await Input.Scroll(a.Way, a.Far, at, stop);
+                if (!check) await Task.Delay(120, stop);
+                did = Outcome.Did($"Scrolled {a.Way.ToString().ToLowerInvariant()}."); break;
+            case Act.Drag a:
+                var from = await Find(a.From, stop); var to = await Find(a.To, stop);
+                OnPoint?.Invoke(from.Global, Pointing.Drag); BeforeClick?.Invoke(from.Global); BeforeClick?.Invoke(to.Global);
+                await Input.Drag(from.Global, to.Global, s => OnPoint?.Invoke(s, Pointing.Drag), stop);
+                if (!check) await Task.Delay(100, stop);
+                did = Outcome.Did("Dragged."); break;
+            case Act.Wait { For: { } words } a:
+                return await Holds(new(Shown.Shows, words), a.Seconds, stop) ? Outcome.Did($"\"{words}\" appeared.") : Outcome.Held($"\"{words}\" didn't appear within {a.Seconds:0}s.");
+            case Act.Wait a: await Task.Delay(TimeSpan.FromSeconds(a.Seconds), stop); did = Outcome.Did(""); break;
+            default: did = Outcome.Did(""); break;
+        }
+        if (step.Check is not { } expected || did.Kind == Ended.Held) return did;
+        // What it was meant to lead to says more than whether the click was answered.
+        if (await Holds(expected, limit, stop)) return did.Kind == Ended.Unsure ? Outcome.Did(did.Note) : did;
+        var told = expected.Kind switch { Shown.Shows => $"\"{expected.Words}\" on screen", Shown.Gone => $"\"{expected.Words}\" gone", Shown.On => $"\"{expected.Words}\" on", _ => $"\"{expected.Words}\" off" };
+        return Outcome.Unsure($"Sent, but {told} didn't come true.");
+    }
+
+    async Task<Outcome> Click(Act.Click a, bool check, CancellationToken stop)
+    {
+        var aim = await Find(a.On, stop);
+        if (aim.Node is { Enabled: false } off) return Outcome.Held($"\"{off.Item.Words}\" is disabled.");
+        OnPoint?.Invoke(aim.Global, Pointing.Press); BeforeClick?.Invoke(aim.Global);
+        await Input.Click(aim.Global, a.Kind, stop);
+        if (!check) await Task.Delay(60, stop);
+        return Outcome.Did($"Clicked {aim.Label ?? "there"}.");
+    }
+    async Task<Outcome> Set(Act.Set a, CancellationToken stop)
+    {
+        var aim = await Find(a.On, stop, toggles: true); var label = aim.Label ?? a.On.Words ?? "control"; var word = a.To ? "on" : "off";
+        if (aim.Node is not { } node || (Controls.State(node) ?? node.Item.On) is not { } now) return Outcome.Held($"Couldn't read whether \"{label}\" is on or off.");
+        if (now == a.To) return Outcome.Already($"\"{label}\" was already {word}.");
+        if (!node.Enabled) return Outcome.Held($"\"{label}\" is disabled.");
+        OnPoint?.Invoke(aim.Global, Pointing.Press);
+        if (!await Controls.Flip(node, a.To)) { BeforeClick?.Invoke(aim.Global); await Input.Click(aim.Global, ClickKind.Left, stop); }
+        // Never twice: a second one would undo the first.
+        for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 2000; await Task.Delay(40, stop)) if (Controls.State(node) == a.To) return Outcome.Did($"\"{label}\" is now {word}.");
+        if (a.On.Words is { } words && await Holds(new(a.To ? Shown.On : Shown.Off, words), 0.8, stop)) return Outcome.Did($"\"{label}\" is now {word}.");
+        return Outcome.Unsure($"Switched \"{label}\", but it doesn't read as {word}.");
+    }
+
+    async Task<Outcome> Type(Act.Type a, bool check, CancellationToken stop)
+    {
+        var front = Now(); var d = front.Display.Bounds; bool asKeys = false;
+        if (a.Into is { } into)
+        {
+            var aim = await Find(into, stop, fields: true);
+            if (aim.Node?.Secret == true) return Outcome.Held("Won't type into a password field.");
+            OnPoint?.Invoke(aim.Global, Pointing.Type); BeforeClick?.Invoke(aim.Global);
+            await Input.Click(aim.Global, ClickKind.Left, stop);
+            Controls.Focus focus; bool near = false;
+            var time = Stopwatch.StartNew();
+            do
+            {
+                await Task.Delay(30, stop);
+                focus = await Controls.Focused(front.Process, d); near = focus.Box?.Grow(0.04).Has(aim.Fraction) == true;
+            } while (!focus.Secret && !focus.Editable && !near && time.ElapsedMilliseconds < 450);
+            if (focus.Secret) return Outcome.Held("Won't type into a password field.");
+            if (focus.Known && !near && !focus.Editable) return Outcome.Held($"Clicked \"{aim.Label ?? "field"}\", but focus is on {focus.Label ?? focus.Role} instead of a text field.");
+        }
+        else
+        {
+            var focus = await Controls.Focused(front.Process, d);
+            if (focus.Secret) return Outcome.Held("Won't type into a password field.");
+            asKeys = !focus.Editable && !a.Replace;
+            OnPoint?.Invoke(Global(focus.Box?.Middle ?? new(0.5, 0.5), d), Pointing.Type);
+        }
+        if (a.Replace)
+        {
+            await Input.Chord(new(Chords.Mods.Ctrl, 0, 'a'), 1, stop); await Task.Delay(30, stop);
+            if (a.Text.Length == 0) await Input.Chord(new(Chords.Mods.None, 0x08, null), 1, stop);
+        }
+        try { if (a.Text.Length > 0) await Input.Type(a.Text, asKeys, stop); } catch (OperationCanceledException) { return Outcome.Unsure("Typing was interrupted. Part of the text may have been entered."); }
+        // What was typed is read back before Enter can take it away.
+        string? value = null;
+        if (a.Text.Length > 0 && !check) { await Task.Delay(40, stop); if (await Controls.Focused(front.Process, d) is { Secret: false, Value: { Length: > 0 } v }) value = v; }
+        if (a.Submit) { await Task.Delay(30, stop); await Input.Return(stop); }
+        if (!check) await Task.Delay(60, stop);
+        return Outcome.Did(value is not null ? $"Typed. Field reads: {Step.Cut(value.Length > 200 ? value[^200..] : value, 200)}" : a.Text.Length == 0 && a.Submit ? "Pressed Enter." : "Typed.");
+    }
+
+    async Task<Outcome> Menu(IReadOnlyList<string> path, CancellationToken stop)
+    {
+        List<string> offered = [];
+        for (int i = 0; i < path.Count; i++)
+        {
+            var wanted = Finder.MenuTitle(path[i]); Controls.Node? found = null; var time = Stopwatch.StartNew(); Front front;
+            do
+            {
+                front = Now(); var windows = Around(front).Where(w => Native.ClassName(w) != "Shell_TrayWnd").ToList();
+                // What was opened last is in front of what was there before.
+                var nodes = (await Controls.Walk(windows, front.Display.Bounds, 900, stop) ?? []).Where(n => n.Type is Controls.MenuItem or Controls.Button or Controls.Split or Controls.ListItem or Controls.TabItem).ToList();
+                offered = [.. nodes.Where(n => n.Type == Controls.MenuItem).Select(n => n.Item.Words).Distinct().Take(14)];
+                found = nodes.Where(n => Finder.MenuTitle(n.Item.Words) == wanted).OrderBy(n => n.Type == Controls.MenuItem ? 0 : 1).ThenByDescending(n => i > 0 ? n.Item.Box.Y : -n.Item.Box.Y).FirstOrDefault();
+                if (found is null) await Task.Delay(60, stop);
+            } while (found is null && time.ElapsedMilliseconds < (i == 0 ? 700 : 1500));
+            if (found is null || !found.Enabled)
+            {
+                for (int n = 0; n < i; n++) await Input.Chord(new(Chords.Mods.None, 0x1B, null), 1, stop);
+                return Outcome.Held(found is not null ? $"\"{path[i]}\" is disabled." : $"There is no menu item \"{path[i]}\"." + (offered.Count > 0 ? $" There is {string.Join(", ", offered)}." : " This app shows no menu bar. Use keys or click."));
+            }
+            var at = Global(found.Item.Middle, front.Display.Bounds);
+            OnPoint?.Invoke(at, Pointing.Press);
+            if (!await Controls.Choose(found, i == path.Count - 1)) { BeforeClick?.Invoke(at); await Input.Click(at, ClickKind.Left, stop); }
+            await Task.Delay(80, stop);
+        }
+        return Outcome.Did($"Chose {path[^1]}.");
+    }
+
+    // MARK: Finding
+
+    static Controls.Node? Under(ScreenItem item, List<Controls.Node> nodes) => nodes.FirstOrDefault(n => ReferenceEquals(n.Item, item)) ?? nodes.Where(n => n.Item.Control && n.Item.Box.Grow(0.005).Has(item.Middle)).MinBy(n => n.Item.Box.W * n.Item.Box.H);
+
+    async Task<Aim> Find(Target target, CancellationToken stop, bool toggles = false, bool fields = false)
+    {
+        var front = Now(); var d = front.Display.Bounds;
+        if (target.Words is not { } words)
+        {
+            // A place alone is only good while it still looks as it did on the picture.
+            if (last is not { } seen || target.Spot is not { } spot) throw new Refused("Look at the screen before using a position without words.");
+            var fresh = Screen.Capture(seen.Display.Bounds);
+            if (Patch.Change(seen.Image, fresh, spot) is not <= 34) throw new Refused("The screen changed there since the last look. Look again.");
+            var node = seen.Nodes.Where(n => n.Item.Control && n.Item.Box.Has(spot)).MinBy(n => n.Item.Box.W * n.Item.Box.H);
+            return new(spot, Global(spot, seen.Display.Bounds), node?.Item.Words, node, front);
+        }
+        var nodes = await Controls.Walk(Around(front), d, 600, stop) ?? [];
+        var controls = nodes.Select(n => n.Item).ToList();
+        Aim of(ScreenItem item) => new(item.Middle, Global(item.Middle, d), item.Words, Under(item, nodes), front);
+        // A switch rather than the row it is in, and a field rather than its label.
+        foreach (var some in new[] { toggles ? nodes.Where(n => n.Item.On is not null) : null, fields ? nodes.Where(n => n.Type is Controls.Edit or Controls.ComboBox or Controls.Document) : null })
+            if (some is not null && Finder.Find(words, some.Select(n => n.Item), target.Spot).One is { } right) return of(right);
+        var found = Finder.Find(words, controls, target.Spot);
+        if (found.One is { Control: true } sure) return of(sure);
+
+        var image = await Task.Run(() => Screen.Capture(d), stop);
+        foreach (var closely in new[] { false, true })
+        {
+            found = Finder.Find(words, Finder.Merge(controls, await Screen.Read(image, closely)), target.Spot);
+            if (!found.None) break;
+        }
+        if (found.One is { } one) return of(one);
+        throw new Refused(found.None ? $"\"{words}\" wasn't found on the screen." : Finder.Several(words, found.Items));
+    }
+
+    // MARK: Checking
+
+    async Task<bool> Holds(Check check, double seconds, CancellationToken stop)
+    {
+        var time = Stopwatch.StartNew(); bool closely = false;
+        while (true)
+        {
+            var front = Now(); var d = front.Display.Bounds; var items = (await Controls.Walk(Around(front), d, 450, stop) ?? []).Select(n => n.Item).ToList();
+            // The window's title often says it first.
+            items.Add(new(front.Title, new(0, 0, 1, 0.01)));
+            switch (check.Kind)
+            {
+                case Shown.On or Shown.Off:
+                    var wanted = Finder.Alike(Finder.Plain(check.Words)); bool on = check.Kind == Shown.On;
+                    if (items.Any(i => Finder.Alike(Finder.Plain(i.Words)) == wanted && (i.On == on || on && i.Picked))) return true;
+                    break;
+                case Shown.Shows:
+                    // What was just typed is in its field before a picture shows it.
+                    if (await Controls.Focused(front.Process, d) is { Secret: false, Value: { Length: > 0 } typed }) items.Add(new(typed, new(0, 0, 1, 0.01)));
+                    if (Finder.Shows(check.Words, items)) return true;
+                    var image = Screen.Capture(d);
+                    if (Finder.Shows(check.Words, await Screen.Read(image))) return true;
+                    if (!closely && seconds - time.Elapsed.TotalSeconds < 1) { closely = true; if (Finder.Shows(check.Words, await Screen.Read(image, true))) return true; }
+                    break;
+                default:
+                    if (!Finder.Shows(check.Words, items) && !Finder.Shows(check.Words, await Screen.Read(Screen.Capture(d))))
+                    {
+                        // Once more, or a page between two others would count.
+                        await Task.Delay(80, stop);
+                        if (await Screen.Read(Screen.Capture(d)) is { Count: > 0 } again && !Finder.Shows(check.Words, again)) return true;
+                    }
+                    break;
+            }
+            if (time.Elapsed.TotalSeconds >= seconds) return false;
+            await Task.Delay(50, stop);
+        }
+    }
+}
