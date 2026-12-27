@@ -9,7 +9,7 @@ swiftfile="$work/Start.swift"
 cat >"$swiftfile" <<'SWIFT'
 import Foundation
 import CoreGraphics
-enum Scenario:CaseIterable { case staleFront, signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage, developerOff, silentPort, movedPort, stalledOnce, cellularCheck, readerStalled }
+enum Scenario:CaseIterable { case staleFront, signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage, developerOff, silentPort, movedPort, stalledOnce, cellularCheck, readerStalled, readerRestarts }
 @MainActor var scenario=Scenario.good
 @MainActor var trace:[String]=[]
 enum State { case active, inactive, foregroundActive, idle, waking, denied, ok }
@@ -139,12 +139,14 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
     }
     func current(budget:Int)async->FlightScene? {
         trace.append("context")
-        if [.unknownContext,.readerStalled].contains(scenario) || (scenario == .lostAfterRestore && trace.filter{$0=="context"}.count>1) {return nil}
+        if [.unknownContext,.readerStalled,.readerRestarts].contains(scenario) || (scenario == .lostAfterRestore && trace.filter{$0=="context"}.count>1) {return nil}
         return front()
     }
-    static var reopened=0
+    static var reopened=0,heals=0
+    func heal()async->Bool {trace.append("heal");Self.heals+=1;return scenario == .readerRestarts}
     func reopenContext()async->FlightScene? {
         trace.append("reopen");Self.reopened+=1
+        if scenario == .readerRestarts,trace.contains("heal") {return front()}
         // iOS held on to an old answer, and lets go of it on the second try.
         if scenario == .staleFront {return FlightScene(valid:true,pid:Self.reopened<2 ? 77:ProcessInfo.processInfo.processIdentifier)}
         return [.readerStalled,.wrongApp,.wrongAppAfter].contains(scenario) ? front():nil
@@ -278,6 +280,9 @@ cat >> "$swiftfile" <<'SWIFT'
                 precondition(trace == ["opening","pairing","route","open","driver-off","route-off","route","open","connected","context","present"])
             } else if s == .readerStalled {
                 precondition(trace == ["opening","pairing","route","open","connected","context","reopen","present"])
+            } else if s == .readerRestarts {
+                // Only after two new channels stay silent is iOS's reader ended.
+                precondition(trace == ["opening","pairing","route","open","connected","context","reopen","reopen","heal","reopen","present"])
             } else if s == .staleFront {
                 precondition(trace.suffix(4) == ["context","reopen","reopen","present"] && c.stranger==nil && c.link?.stages.last=="picker")
                 precondition(c.link?.stages.contains("front")==true)

@@ -202,6 +202,8 @@ pub struct PushedAt {
 type Waiter = Arc<Mutex<Option<mpsc::UnboundedSender<Response>>>>;
 /// Attribute requests sent at once in a walk: answers carry the element they are for, so they need no waiting one by
 /// one (a walk of 57 elements took 2.5 s one at a time over USB)
+/// Fewer were tried: with 4 out at once, an iPhone 17 Pro Max and an M2 iPad Pro on 27.2 lost more walks than with 64,
+/// not fewer. What lost them was cutting a slow walk short, which costs the channel.
 const BATCH: usize = 64;
 
 #[cfg(test)]

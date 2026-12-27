@@ -83,7 +83,7 @@ extension PlanPhone {
         let exactLabel = remembered && step.replay
         if remembered, let check = step.check, step.acts {
             // An app may well open where its owner left it.
-            if case .open = step.act {
+            if step.opens {
                 // Opening establishes the app for the rest of the recipe.
             } else if case .tap = step.act, case .shows(let words) = check {
                 // iPad Settings can already show this destination beside
@@ -149,6 +149,10 @@ extension PlanPhone {
             }
             if submit { left = true }
             await settle(since: phone.now - 0.01, least: 0.04, most: submit && step.check == nil ? 1.3 : 0.30, rest: 0.07)
+        case .move(let gestures) where step.opens:
+            inputAfter = phone.now
+            guard await send(gestures, epoch: token) else { return deliveryFailure("That page didn't open.") }
+            left = true
         case .move(let gestures):
             for (index, gesture) in gestures.enumerated() {
                 guard await send([gesture], epoch: token) else { return index == 0 ? deliveryFailure("It didn't arrive.") : .unsure("Only \(index) of \(gestures.count) arrived.") }
@@ -179,7 +183,7 @@ extension PlanPhone {
                 return .did("The screen changed. iOS doesn't say whether \"\(words)\" is on.")
             }
             var limit = 2.5
-            if case .open = step.act { limit = 5 }
+            if step.opens { limit = 5 }
             guard await met(check, within: limit, resting: true, after: inputAfter) else {
                 let why = "It was sent, but \(describe(check)) didn't come true."
                 return step.acts ? .unsure(why) : .held(why)

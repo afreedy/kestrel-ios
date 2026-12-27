@@ -26,7 +26,8 @@ enum MacMemoryFault: Error {
 
 /// Talks to the local bridge over 127.0.0.1:8765 using the sealed MacLink channel.
 /// Starts `node Bridge/mac.mjs --quiet` only when nothing answers on the port, and
-/// stops only a child process that this instance started.
+/// stops only a child process that this instance started. The app keeps that child
+/// for a while after a call, so the next one doesn't start it and sign in again.
 final class MacBrain: MacBrainServing, @unchecked Sendable {
     static let defaultModel = "claude:sonnet"
     static let defaultEffort = "low"
@@ -40,12 +41,15 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     private let bridgeScriptOverride: URL?
     private let nodeOverride: URL?
     private let hostMemory: Bool
+    private let idleLife: Double
 
     private let lock = NSLock()
     private var sessionID = UUID().uuidString
     private var child: Process?
     private var ensureTask: Task<MacPair, Error>?
     private var closed = false
+    /// Ends the kept bridge once nothing has used it for `idleLife`.
+    private var idle: (id: UUID, task: Task<Void, Never>)?
 
     init(
         defaults: UserDefaults = .standard,
@@ -53,7 +57,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         keyFile: URL? = nil,
         bridgeScript: URL? = nil,
         nodePath: URL? = nil,
-        hostMemory: Bool = false
+        hostMemory: Bool = false,
+        idleLife: Double = 600
     ) {
         self.defaults = defaults
         self.port = port
@@ -62,9 +67,11 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         self.bridgeScriptOverride = bridgeScript
         self.nodeOverride = nodePath
         self.hostMemory = hostMemory
+        self.idleLife = idleLife
     }
 
     deinit {
+        idle?.task.cancel()
         stopOwnedChild()
     }
 
@@ -88,6 +95,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         lock.withLock {
             sessionID = UUID().uuidString
             closed = false
+            idle?.task.cancel()
+            idle = nil
         }
     }
 
@@ -213,16 +222,36 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func close() {
-        if hostMemory && sharedMemoryEnabled {
-            MacLink.closeIdle()
-            return
+        guard hostMemory else { shutdown(); return }
+        MacLink.closeIdle()
+        if !sharedMemoryEnabled { rest() }
+    }
+
+    /// Counts down from now. Whatever uses the bridge before then starts it over,
+    /// and a call stops it.
+    private func rest() {
+        let id = UUID(), life = idleLife
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(life))
+            guard !Task.isCancelled, let self else { return }
+            let over = self.lock.withLock { () -> Bool in
+                guard self.idle?.id == id else { return false }
+                self.idle = nil
+                return true
+            }
+            if over, !self.sharedMemoryEnabled { self.stopOwnedChild() }
         }
-        shutdown()
+        lock.withLock {
+            idle?.task.cancel()
+            idle = (id, task)
+        }
     }
 
     func shutdown() {
         let pending = lock.withLock { () -> Task<MacPair, Error>? in
             closed = true
+            idle?.task.cancel()
+            idle = nil
             let t = ensureTask
             ensureTask = nil
             return t
@@ -266,6 +295,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     /// Ensures a bridge is listening on `port` and returns a `MacPair` built from bridge.json.
     /// Single-flight so concurrent warm/ask calls never spawn two child processes.
     private func ensureBridge() async throws -> MacPair {
+        if lock.withLock({ idle != nil }) { rest() }
         let task: Task<MacPair, Error> = lock.withLock {
             if let existing = ensureTask { return existing }
             let created = Task<MacPair, Error> { [weak self] in

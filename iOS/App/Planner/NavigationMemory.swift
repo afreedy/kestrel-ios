@@ -55,6 +55,12 @@ struct NavigationMemory: Codable, Equatable {
             return labels.firstIndex { ScreenFinder.plain($0) == ScreenFinder.plain(text) }
         }
 
+        /// Too ordinary to say which app a request is for. "A note about cats"
+        /// has nothing to do with Settings.
+        private static let everyday: Set<String> = ["general", "about", "start", "reset", "storage", "appearance",
+                                                    "sound", "output", "input", "resolution"]
+        func distinct(_ index: Int) -> Bool { !Self.everyday.contains(ScreenFinder.plain(labels[index])) }
+
         func isControl(_ index: Int) -> Bool {
             guard labels.indices.contains(index) else { return false }
             switch self {
@@ -168,7 +174,7 @@ struct NavigationMemory: Codable, Equatable {
             let edge = entry.edge
             guard entry.failures < 2, edge.valid, let app = App(rawValue: edge.app), apps.contains(app) else { return false }
             if !named.isEmpty { return named.contains(app) }
-            return app == foreground || [edge.from, edge.control, edge.to].compactMap { $0 }.contains { mentions(app.labels[$0]) }
+            return app == foreground || [edge.from, edge.control, edge.to].compactMap { $0 }.contains { app.distinct($0) && mentions(app.labels[$0]) }
         }.map(\.edge)
         // Include the adjacent moves, so an unfamiliar request can use the
         // path to a known control instead of getting just that control.

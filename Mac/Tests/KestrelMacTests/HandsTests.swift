@@ -6,6 +6,27 @@ import Foundation
 import Testing
 @testable import KestrelMac
 
+@Suite struct AppListTests {
+    @Test func readsOnceAndNoticesWhatMovedOrArrived() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-apps-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let old = folder.appendingPathComponent("Notes.app"), new = folder.appendingPathComponent("Moved.app")
+        try Data().write(to: old)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let apps = MacApps {
+            reads.withLock { $0 += 1 }
+            return FileManager.default.fileExists(atPath: old.path) ? [("notes", old)] : [("notes", new)]
+        }
+        #expect(apps.find("notes") == old && apps.find("notes") == old)
+        #expect(apps.find("nothing") == nil && apps.find("nothing") == nil)
+        #expect(reads.withLock { $0 } == 1)
+        try FileManager.default.moveItem(at: old, to: new)
+        #expect(apps.find("notes") == new && reads.withLock { $0 } == 2)
+        #expect(MacApps.shared.find(MacApps.plain("TextEdit.app"))?.lastPathComponent == "TextEdit.app")
+    }
+}
+
 @Suite struct HandsFinderTests {
     @Test func doesNotHideMenuBarOrTabs() {
         let items = [

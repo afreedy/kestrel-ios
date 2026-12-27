@@ -31,8 +31,12 @@ class Feed {
     init(names:Int=7){self.names=names}
     func prepare()async{prepared+=1}
     func current(budget:Int=650)async->FlightScene?{failed ? nil:FlightScene(ok:true,pid:42)}
-    func reopenContext()async->FlightScene? {resets+=1;return nil}
-    func open(_ data:Data,port:UInt16)async->FlightAttempt {.at(.done,.none,port:port)}
+    /// Set for a phone on which no new connection helps either.
+    static var refuses=false
+    var heals=0
+    func reopenContext()async->FlightScene? {resets+=1;return heals>0 && Self.refuses ? FlightScene(ok:true,pid:42):nil}
+    func heal()async->Bool {heals+=1;return true}
+    func open(_ data:Data,port:UInt16)async->FlightAttempt {Self.refuses ? .at(.dial,.refused,port:port):.at(.done,.none,port:port)}
     func close()async{closed=true}
 }
 @main @MainActor final class Trial {
@@ -42,7 +46,7 @@ class Feed {
     var poseAskedAt=0.0,poseShapes=0
     var retiredReads=[String:Int](),link:Report?=Report()
     var lastApp:String?,outside:Int32=0,stranger:Int32?,stuck=false,switches=0
-    var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,messages=[SessionNotices.Event]()
+    var monitor:Task<Void,Never>?, pending=false,arriving=0.0,recovery=ControlRecovery(),recoveryCount=0,healedAt=0.0,messages=[SessionNotices.Event]()
     lazy var notices=SessionNotices{self.messages.append($0)}
     var quietLimit=120.0
     var ask:Int?,voice=Voice(),controls=Controls(),level:Float=0,askedAt=0.0,renewedAt=0.0
@@ -68,6 +72,7 @@ class Feed {
         precondition(t.recoveryCount==0 && t.session?.fences==0)
         t.advance(12)
         for _ in 0..<200 where t.driver===old || t.recovery.paused || t.driver?.prepared != 1 {try await Task.sleep(for:.milliseconds(25))}
+        precondition(old.heals==0,"a new connection was enough")
         precondition(t.driver !== old && old.closed && t.driver?.prepared==1 && t.ready(t.ticket) && !t.ready(UUID()))
         precondition(t.recoveryCount==1 && t.session?.fences==1 && t.session?.revisions==1)
         precondition(t.messages.isEmpty)
@@ -146,6 +151,18 @@ class Feed {
         precondition(t.capture?.pose?.turn==3 && t.revision==6)
         // Nothing asked for two minutes ends a call. Work, a question, an answer
         // being read or the owner's voice keep it, and nothing else limits it.
+        // When a new connection fails too, iOS's reader is ended, once a minute at most.
+        let stuck=t.driver!,resets=stuck.resets
+        FlightDriver.refuses=true;stuck.failed=true;t.link?.marks=[]
+        t.now=t.lastContext+100;t.capture?.lastAudioAt=t.now
+        let base=t.now
+        for step in 0..<400 where stuck.heals<1 {
+            t.advance(base+Double(step)/4);try await Task.sleep(for:.milliseconds(25))
+        }
+        for _ in 0..<200 where t.recovery.paused {try await Task.sleep(for:.milliseconds(25))}
+        precondition(stuck.heals==1 && t.driver===stuck && !stuck.closed && !t.recovery.paused && stuck.resets>resets)
+        precondition(t.link?.marks.contains("reader-restarted")==true)
+        FlightDriver.refuses=false;stuck.failed=false
         t.monitor?.cancel()
         precondition(t.quiet(from:0,to:300)==120)
         precondition(t.quiet(from:0,to:10_800){t.session?.busyAt=($0/100).rounded(.down)*100}==nil)

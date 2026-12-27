@@ -167,23 +167,23 @@ struct RouteMemory: Codable, Equatable {
         let steps = lines.compactMap { try? PlanStep.read($0) }
         return steps.count == lines.count && Self.replayable(steps) ? steps : nil
     }
-    // First-use navigation only. Check each page through the same executor as a learned route.
+    /// Pages of Settings that iOS opens by address, so a first request needs no
+    /// model. The page is checked like a learned route's.
     static func settingsNavigation(_ request: String) -> [PlanStep]? {
         guard !request.contains("?") else { return nil }
-        let name = key(request)
-        guard let verb = ["open ", "show ", "go to "].first(where: { name.hasPrefix($0) }) else { return nil }
-        let path: [(String, String)]
-        switch name.dropFirst(verb.count) {
-        case "general settings", "settings general": path = [("General", "Software Update")]
-        case "about settings", "settings general about": path = [("General", "Software Update"), ("About", "Model Name")]
-        case "accessibility settings": path = [("Accessibility", "VoiceOver")]
-        case "battery settings": path = [("Battery", "Low Power Mode")]
-        default: return nil
-        }
-        let lines = [#"{"do":"open","app":"Settings","expect":"\#(path[0].0)"}"#] +
-            path.map { label, check in #"{"do":"tap","on":"\#(label)","expect":"\#(check)"}"# } +
-            [#"{"do":"done"}"#]
-        return try? lines.map { try PlanStep.read($0) }
+        var name = key(request)
+        guard let verb = ["open ", "show me ", "show ", "go to ", "take me to "].first(where: { name.hasPrefix($0) }) else { return nil }
+        name.removeFirst(verb.count)
+        for word in ["the ", "my "] where name.hasPrefix(word) { name.removeFirst(word.count) }
+        if name.hasPrefix("settings ") { name.removeFirst(9) }
+        else if name.hasSuffix(" in settings") { name.removeLast(12) }
+        else if name.hasSuffix(" settings") { name.removeLast(9) }
+        else { return nil }
+        guard let page = SettingsAddress.all.first(where: { $0.names.contains { ScreenFinder.plain($0) == name } }),
+              let done = try? PlanStep.read(#"{"do":"done"}"#) else { return nil }
+        // Written the way a model would, for the history it reads later.
+        let line = #"{"do":"open","app":"Settings","expect":"\#(page.shows)"}"#
+        return [PlanStep(act: .move([.page(page.address)]), check: .shows(page.shows), line: line), done]
     }
     mutating func result(_ request: String, worked: Bool, at date: Date = Date()) {
         let key = Self.fingerprint(Self.key(request))

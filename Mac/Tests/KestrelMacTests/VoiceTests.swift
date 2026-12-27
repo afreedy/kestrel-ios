@@ -244,6 +244,48 @@ import Testing
         #expect(try await brain.memory(.init()).on == false)
     }
 
+    /// With shared memory off, the app's bridge outlives a call, and stops once unused.
+    @Test func theAppKeepsItsBridgeBetweenCallsForAWhile() async throws {
+        let node = try #require(MacBrain.findNode())
+        let port = try unusedPort()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-idle-test-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let keyFile = folder.appendingPathComponent("bridge.json")
+        // Its own key: connections are shared by key, and these tests run side by side.
+        let key = Data(repeating: 9, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        try JSONSerialization.data(withJSONObject: ["key": key]).write(to: keyFile)
+        let fixture = folder.appendingPathComponent("host.mjs")
+        try Data("""
+            import { createServer } from 'node:net';
+            const s = createServer(sock => sock.end());
+            s.listen(Number(process.env.PORT), '127.0.0.1');
+            process.on('SIGTERM', () => process.exit(0));
+            """.utf8).write(to: fixture)
+        let brain = MacBrain(port: port, keyFile: keyFile, bridgeScript: fixture, nodePath: node, hostMemory: true, idleLife: 1)
+        defer { brain.shutdown() }
+        brain.resetSession()
+        await brain.warm(rules: "test")
+        #expect(brain.ownsChildProcess)
+        brain.close()
+        #expect(brain.ownsChildProcess)
+        // A call in that time keeps it, for as long as the call lasts.
+        brain.resetSession()
+        try await Task.sleep(for: .seconds(1.5))
+        #expect(brain.ownsChildProcess)
+        brain.close()
+        let deadline = ProcessInfo.processInfo.systemUptime + 5
+        while brain.ownsChildProcess, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!brain.ownsChildProcess)
+        // And the next call can start another. Quitting ends it at once.
+        brain.resetSession()
+        await brain.warm(rules: "test")
+        #expect(brain.ownsChildProcess)
+        brain.close()
+        brain.shutdown()
+        #expect(!brain.ownsChildProcess)
+    }
+
     @Test func multichannelVoiceProcessingExtractsProcessedChannel() throws {
         // Reproduce macOS VPIO 5-channel and 9-channel DiscreteInOrder Float32 formats.
         // Direct AVAudioConverter(from: DiscreteInOrder, to: 16k mono Int16) outputs silence;

@@ -52,7 +52,9 @@ final class FlightDriver:@unchecked Sendable {
         async let apps:Void=run(on:labels) { [self] in
             if !stopped,let device=link.device {_=flight_names_load(names.list,device)}
         }
-        _=await (hands,apps)
+        // The first list on a new channel is the slow one. Nobody waits for this.
+        async let list=elements(budget:2200)
+        _=await (hands,apps,list)
     }
     struct Sweep:Sendable {
         var port:UInt16?=nil
@@ -172,6 +174,20 @@ final class FlightDriver:@unchecked Sendable {
             return read(1800)
         }
     }
+    /// Ends iOS's screen reader helper after it stopped answering on every channel.
+    /// iOS starts a new one, so what was open to the old one is dropped.
+    func heal() async -> Bool {
+        let ended=await run(on:looks) { [self] in
+            guard !stopped,context != nil,let device=link.device else {return false}
+            let ended=flight_context_heal(device)
+            resetReader()
+            return ended
+        }
+        await run(on:pageReads) { [self] in
+            if let pageContext {flight_context_free(pageContext);self.pageContext=nil}
+        }
+        return ended
+    }
     func current(budget:UInt32=950)async ->FlightScene? {
         await run(on:looks) {[self] in read(budget)}
     }
@@ -179,18 +195,41 @@ final class FlightDriver:@unchecked Sendable {
         struct Item:Decodable {let words:String,x:Double,y:Double,w:Double,h:Double;let on:Bool?,picked:Bool?}
         let ok:Bool,items:[Item]?
     }
+    /// Answers once, whichever comes first: the list, or the end of the wait.
+    private final class Wait:@unchecked Sendable {
+        private let lock=NSLock()
+        private var caller:CheckedContinuation<[ScreenItem]?,Never>?
+        init(_ caller:CheckedContinuation<[ScreenItem]?,Never>){self.caller=caller}
+        var over:Bool {lock.withLock{caller==nil}}
+        func end(_ items:[ScreenItem]?) {
+            lock.withLock {defer {caller=nil};return caller}?.resume(returning:items)
+        }
+    }
     /// What iOS says is on the page in front. On iPad the page walk has its
     /// own channel, so it can finish beside the foreground reads.
-    func elements(budget:UInt32=600)async->[ScreenItem]? {
-        let separate=DeviceForm.pad
-        return await run(on:separate ? pageReads : looks) { [self] in
-            guard !stopped,let d=link.device else {return nil}
-            if separate,pageContext==nil {pageContext=flight_context_new()}
-            guard let reader=separate ? pageContext:context,let raw=flight_elements_read(reader,d,budget) else {return nil}
-            defer {rr_string_free(raw)}
-            guard let page=try? JSONDecoder().decode(Page.self,from:Data(bytes:raw,count:strnlen(raw,262144))),page.ok else {return nil}
-            return page.items?.map {ScreenItem(words:$0.words,box:CGRect(x:$0.x,y:$0.y,width:$0.w,height:$0.h),control:true,on:$0.on,picked:$0.picked ?? false)}
+    ///
+    /// `budget` is how long the caller waits. The read itself may take longer: iOS
+    /// answers slowly for a second or so on a new channel, and a read cut off
+    /// there costs the channel, so the next one met the same slow spell.
+    func elements(budget:Int=600)async->[ScreenItem]? {
+        await withCheckedContinuation { (caller:CheckedContinuation<[ScreenItem]?,Never>) in
+            let wait=Wait(caller)
+            (DeviceForm.pad ? pageReads:looks).async { [self] in
+                // Nobody is waiting for it anymore. The next caller wants a newer one.
+                guard !wait.over else {return}
+                wait.end(list())
+            }
+            DispatchQueue.global(qos:.userInitiated).asyncAfter(deadline:.now() + .milliseconds(budget)) {wait.end(nil)}
         }
+    }
+    private func list()->[ScreenItem]? {
+        let separate=DeviceForm.pad
+        guard !stopped,let d=link.device else {return nil}
+        if separate,pageContext==nil {pageContext=flight_context_new()}
+        guard let reader=separate ? pageContext:context,let raw=flight_elements_read(reader,d,2200) else {return nil}
+        defer {rr_string_free(raw)}
+        guard let page=try? JSONDecoder().decode(Page.self,from:Data(bytes:raw,count:strnlen(raw,262144))),page.ok else {return nil}
+        return page.items?.map {ScreenItem(words:$0.words,box:CGRect(x:$0.x,y:$0.y,width:$0.w,height:$0.h),control:true,on:$0.on,picked:$0.picked ?? false)}
     }
     func resolve(_ name:String)async->String? {
         guard LaunchName.valid(name) else {return nil}
@@ -245,6 +284,7 @@ final class FlightDriver:@unchecked Sendable {
                 // Settings keeps the page it was left on. Opened anew it starts on
                 // its first page, so a plan can know the way from there.
                 p=app=="com.apple.Preferences" ? rr_device_launch(d,app):rr_device_activate(d,app)
+            case .page(let address):p=flight_open_page(d,address)
             case let .tap(x,y):
                 let at=spot(CGPoint(x:x,y:y))
                 p=rr_device_tap(d,at.x,at.y)

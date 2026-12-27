@@ -10,9 +10,12 @@ import WebKit
 /// controls, records only numbers, and contacts no server.
 ///
 ///     xcrun devicectl device process launch --device <id> <bundle id> -- -selfcheck speed
+///
+/// `-selfcheck pages` times the button list and opens each page of Settings instead.
 struct SpeedCheckView: UIViewControllerRepresentable {
+    var pages = false
     let done: ([String: Any]) -> Void
-    func makeUIViewController(context: Context) -> SpeedCheck { SpeedCheck(report: done) }
+    func makeUIViewController(context: Context) -> SpeedCheck { SpeedCheck(pages: pages, report: done) }
     func updateUIViewController(_ controller: SpeedCheck, context: Context) {}
 }
 
@@ -26,8 +29,10 @@ struct SpeedCheckView: UIViewControllerRepresentable {
     private var released: CGFloat?
     private var activeAt = 0.0
 
-    init(report: @escaping ([String: Any]) -> Void) {
+    private let pagesOnly: Bool
+    init(pages: Bool, report: @escaping ([String: Any]) -> Void) {
         self.report = report
+        pagesOnly = pages
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
@@ -79,14 +84,18 @@ struct SpeedCheckView: UIViewControllerRepresentable {
             _ = await driver.current(budget: 3800)
             // As in a call. Without it, drags on a turned iPad go sideways.
             if DeviceForm.pad { await driver.readPose() }
-            await lookups("lookupHere", driver)
-            await taps("tap", driver)
-            await scrolls("scroll", driver)
-            await busy(driver)
-            await typing("type", driver)
-            await frames()
-            await turns(driver)
-            await trip(driver)
+            if pagesOnly {
+                await pages(driver)
+            } else {
+                await lookups("lookupHere", driver)
+                await taps("tap", driver)
+                await scrolls("scroll", driver)
+                await busy(driver)
+                await typing("type", driver)
+                await frames()
+                await turns(driver)
+                await trip(driver)
+            }
         } catch { note("error", (error as? FlightFault)?.label ?? "\(error)") }
         await link.driver.close()
         note("routeClosed", await link.route.close())
@@ -100,6 +109,48 @@ struct SpeedCheckView: UIViewControllerRepresentable {
             if await driver.current()?.valid == true { times.append(now - t) } else { failed += 1 }
         }
         note(name, spread(times) + (failed > 0 ? ", failed \(failed)" : ""))
+    }
+
+    /// Reads the button list of this app, then opens every page of Settings and looks
+    /// for the words that prove it. Notes whether they came, never what else is there.
+    private func pages(_ driver: FlightDriver) async {
+        let list = UIStackView()
+        list.axis = .vertical
+        list.distribution = .fillEqually
+        for index in 1...50 {
+            let label = UILabel()
+            label.text = "Speed check row \(index)"
+            label.font = .systemFont(ofSize: 9)
+            list.addArrangedSubview(label)
+        }
+        display(list)
+        await pause(500)
+        await reads("elementsHere", driver)
+        let grace = UIApplication.shared.beginBackgroundTask(withName: "Page check")
+        defer { UIApplication.shared.endBackgroundTask(grace) }
+        // iOS allows about 30 s away. The last argument picks where to start.
+        let start = Int(ProcessInfo.processInfo.arguments.last ?? "") ?? 0
+        for page in SettingsAddress.all.dropFirst(start) {
+            guard UIApplication.shared.backgroundTimeRemaining > 5 else { break }
+            let t = now
+            let sent = await driver.issue(.page(page.address), app: "com.apple.Preferences", before: t + 4.5) == .sent
+            let call = now - t
+            var seen: Double?
+            while sent, seen == nil, now - t < 4 {
+                let items = await driver.elements(budget: 1500) ?? []
+                if ScreenFinder.shows(page.shows, in: items) { seen = now - t } else { await pause(150) }
+            }
+            note("page " + page.names[0], (seen.map { String(format: "shown after %.0f ms", $0 * 1000) } ?? "not shown") + (sent ? "" : ", not sent") + String(format: ", call %.0f ms", call * 1000))
+        }
+        _ = await driver.issue(.open("Kestrel"), app: Bundle.main.bundleIdentifier, before: now + 3)
+    }
+    private func reads(_ name: String, _ driver: FlightDriver, count: Int = 12) async {
+        var spent = [Double](), rows = 0, failed = 0
+        for _ in 0..<count {
+            let t = now
+            if let items = await driver.elements(budget: 2500) { spent.append(now - t); rows = items.count } else { failed += 1 }
+        }
+        note(name, spread(spent) + ", \(rows) items, failed \(failed)")
     }
 
     private func taps(_ name: String, _ driver: FlightDriver, count: Int = 16) async {
