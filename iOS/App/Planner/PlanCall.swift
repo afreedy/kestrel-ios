@@ -10,12 +10,35 @@ import Foundation
     private(set) var counters = [String: Int]()
     private(set) var errors = 0
     private(set) var mayRejoin = true
+    #if DEBUG
+    var checkingLocalCommands = false
+    private(set) var commandCheckFailure: String?
+    func prepareCommandCheck() {
+        checkingLocalCommands = true
+        memory = RouteMemory()
+    }
+    #endif
     private let line: ModelLine
     init(book: ProviderBook = .saved) { line = ModelLine(book) }
 
     var valid: (() -> Bool)?
     var clear: (() -> Bool)?
     var perform: ((Gesture) async throws -> Bool)?
+    private(set) var inputUnconfirmed = false
+    private var instantEnabled: Bool { RouterSetup.saved.instant }
+    private var lastScroll: (way: String, view: UInt64, at: Double)?
+    private let repeatScroll: Set<String> = [
+        "another page", "one more page", "scroll another page", "a little more", "scroll a little more", "scroll again",
+    ]
+
+    private func localScroll(_ words: String) -> (way: String, far: String)? {
+        guard !words.contains("?") else { return nil }
+        let key = RouteMemory.key(words)
+        if let scroll = PhoneMove.scrollCommand(key) { return scroll }
+        guard repeatScroll.contains(key), let lastScroll, lastScroll.view == view,
+              now - lastScroll.at < 15 else { return nil }
+        return (lastScroll.way, key.contains("little") ? "little" : key == "scroll again" ? "half" : "page")
+    }
     var onConnected: (() async throws -> Void)?
     var onAnswer: ((String) -> Void)?
     var onAsk: ((OwnerAsk) async -> Bool)?
@@ -122,7 +145,7 @@ import Foundation
                             await follow()
                             // Between requests a few looks a second are plenty; SCStream
                             // pacing already lowers delivery rate when idle.
-                            if work == nil { await pause(0.20) }
+                            if work == nil { await waitFrame(until: now + 0.20) }
                         }
                     }
                     capture.setCaptureActive(false)
@@ -172,6 +195,10 @@ import Foundation
     func arm() { if alive { microphone.enabled = true } }
     func changeView(_ revision: UInt64, after time: Double) {
         view = revision
+        reading = nil
+        fastReading = nil
+        cachedPhoto = nil
+        early?.cancel(); early = nil
         epoch &+= 1
         wakeFrameWaiters()
     }
@@ -186,8 +213,9 @@ import Foundation
         guard active, !words.isEmpty, words.utf8.count <= 4000 else { return false }
         if let word = Steer.read(words), steer(word) { return true }
         quietAt = now
+        let canActLocally = !ends.waiting
         ends.moved()
-        begin(words)
+        begin(words, canActLocally: canActLocally)
         return true
     }
     /// The planner never waits for a yes. Only Skydive's own calls do.
@@ -256,7 +284,7 @@ import Foundation
             if work != nil, heard.pause { heldUntil = now + 1.5; epoch &+= 1 }
             if heard.pause { plan(early: words); return }
             // Opening an app changes nothing, so it needn't wait for the rest.
-            if ThermalEnvelope.shared.policy.allowOpenAhead,
+            if instantEnabled, ThermalEnvelope.shared.policy.allowOpenAhead,
                ahead == nil, work == nil, alive, let app = PhoneMove.opening(words) { open(ahead: app) }
             return
         }
@@ -274,8 +302,9 @@ import Foundation
         spoken.removeAll()
         onBargeIn?()
         defer { ahead = nil }
+        let canActLocally = !ends.waiting
         ends.moved()
-        begin(words)
+        begin(words, canActLocally: canActLocally)
     }
     private var spoken = [Echo]()
     private func echoes(_ heard: String, interim: Bool = false) -> Bool {
@@ -420,10 +449,32 @@ import Foundation
     }
     private var early: EarlyPlan?
     private func plan(early words: String) {
+        #if DEBUG
+        guard !checkingLocalCommands else { return }
+        #endif
         guard ThermalEnvelope.shared.policy.allowPreemptive,
               alive, ahead == nil, early?.words != Self.plain(words),
-              Steer.read(words) == nil, PhoneMove.opening(words) == nil,
-              PhoneMove.instant(words) == nil, !memory.knows(words) else { return }
+              Steer.read(words) == nil, PhoneMove.opening(words) == nil else { return }
+        if work == nil, memory.recall(words) != nil || (instantEnabled && RouteMemory.settingsNavigation(words) != nil) {
+            early?.cancel(); early = nil
+            return
+        }
+        if work == nil, instantEnabled {
+            if PhoneMove.instant(words) != nil || repeatScroll.contains(RouteMemory.key(words)) {
+                early?.cancel(); early = nil
+                return
+            }
+            if let direct = PlanExecutor.directStep(words) {
+                early?.cancel(); early = nil
+                let revision = changedAt
+                Task { [weak self] in
+                    guard let self, self.changedAt == revision else { return }
+                    if case .tap = direct.act { _ = await self.text(fast: true) }
+                    if case .set = direct.act { _ = await self.controls() }
+                }
+                return
+            }
+        }
         early?.cancel()
         counters["early", default: 0] += 1
         // A task under way will have been stopped by the time this counts.
@@ -473,13 +524,14 @@ import Foundation
     }
     /// The request being worked on, and what was heard since it began.
     private var job = [String]()
-    private func begin(_ words: String) {
+    private func begin(_ words: String, canActLocally: Bool = true) {
         epoch &+= 1
         work?.cancel()
         let before = work, ahead = ahead, unfinished = work == nil ? [] : job, waiting = dive.paused
         heldUntil = 0
         wakeUnheldWaiters()
         capture?.setCaptureActive(true)
+        wakeFrameWaiters() // Interrupt the idle capture delay immediately.
         job = Array((unfinished + [words]).suffix(4))
         work = Task { [weak self] in
             // A step under way ends before the next request starts.
@@ -490,7 +542,7 @@ import Foundation
             if !alive, unfinished.isEmpty { dive = DiveLog(asked: words) }
             guard await outside(after: 0) else { return blind() }
             await follow()
-            await serve(words, ahead: ahead, during: unfinished, waiting: waiting)
+            await serve(words, ahead: ahead, during: unfinished, waiting: waiting, canActLocally: canActLocally)
             guard !Task.isCancelled else { return }
             if ignored { dive = DiveLog() } else { workedAt = now; dive.over = true }
             work = nil
@@ -535,42 +587,76 @@ import Foundation
     private static let look = 6.0
     private typealias Trace = [(step: PlanStep, outcome: PlanExecutor.Outcome)]
 
-    private func serve(_ words: String, ahead: (app: String, done: Task<Bool, Never>)?, during unfinished: [String], waiting: Bool) async {
+    private func saveMemory() {
+        #if DEBUG
+        guard !checkingLocalCommands else { return }
+        #endif
+        memory.save()
+    }
+
+    private func rememberLocal(_ words: String) {
+        history += [.init(owner: true, PlanPrompt.asked(words)), .init(owner: false, #"{"do":"done"}"#)]
+        history = ModelTurn.shortened(history, keeping: nil)
+    }
+
+    private func serve(_ words: String, ahead: (app: String, done: Task<Bool, Never>)?, during unfinished: [String], waiting: Bool, canActLocally: Bool) async {
         // Someone talking in the room mustn't end a request that is under way.
         var during = unfinished
         if during.isEmpty { dive = DiveLog(asked: words) }
         let hands = PlanExecutor(self), started = quietAt > 0 ? quietAt : now
-        // "Open Maps" or "go home" needs no model, unless it answers a question.
-        if !ends.waiting, let gesture = PhoneMove.instant(words) {
+        var all: Trace = []
+        let scroll = localScroll(words)
+        lastScroll = nil
+        let standalone = during.isEmpty && canActLocally && ahead == nil
+        let instant = instantEnabled
+        let route = standalone ? memory.recall(words) ?? (instant ? RouteMemory.settingsNavigation(words) : nil) : nil
+        // A page name like "open general settings" is not an app name.
+        if instant, standalone, route == nil,
+           let gesture = scroll.map(PhoneMove.scrollGesture) ?? PhoneMove.instant(words) {
+            early?.cancel(); early = nil
             if await perform(gesture) {
                 dive = DiveLog(asked: words)
                 dive.start(PlanStep(act: { if case .open(let app) = gesture { .open(app) } else { .move([gesture]) } }()).told ?? words)
                 dive.end(fine: true)
                 counters["instant", default: 0] += 1
-                history += [.init(owner: true, PlanPrompt.asked(words)), .init(owner: false, #"{"do":"done"}"#)]
+                lastScroll = scroll.map { ($0.way, view, now) }
+                rememberLocal(words)
                 onStep?(.success)
                 return
             }
+            if inputUnconfirmed {
+                tell("The input may have been sent. Check the screen before repeating it.")
+                return
+            }
+        } else if instant, standalone, route == nil, !words.contains("?"), repeatScroll.contains(RouteMemory.key(words)) {
+            tell("There is no recent scroll here.")
+            return
         }
         // Unambiguous single-step on-screen command ("tap General", "turn off Wi-Fi")
         // executes locally in <100ms when already visible on this screen, with zero LLM call.
-        if !ends.waiting, during.isEmpty, ahead == nil, !memory.knows(words),
+        if instant, standalone, route == nil,
            let direct = PlanExecutor.directStep(words) {
             hands.saw(frame)
-            if let outcome = await hands.tryDirect(direct), outcome.fine {
-                dive = DiveLog(asked: words)
-                if let told = direct.told { dive.start(told); dive.end(fine: true) }
-                counters["direct", default: 0] += 1
-                history += [.init(owner: true, PlanPrompt.asked(words)), .init(owner: false, #"{"do":"done"}"#)]
-                note("direct", since: started)
-                onStep?(.success)
-                if !outcome.note.isEmpty { tell(outcome.note) }
-                return
+            if let outcome = await hands.tryDirect(direct) {
+                if case .unsure = outcome {
+                    all.append((direct, outcome))
+                } else if outcome.fine {
+                    dive = DiveLog(asked: words)
+                    if let told = direct.told { dive.start(told); dive.end(fine: true) }
+                    counters["direct", default: 0] += 1
+                    rememberLocal(words)
+                    note("direct", since: started)
+                    onStep?(.success)
+                    if !outcome.note.isEmpty { tell(outcome.note) }
+                    return
+                }
             }
         }
+        lastScroll = nil
         var opened: String?
         if let ahead, await ahead.done.value { opened = ahead.app; dive.start("Open \(ahead.app)"); dive.end(fine: true) }
-        var text = PlanPrompt.asked(words, opened: opened, during: during), kept = false, all: Trace = [], answered = false
+        var text = PlanPrompt.asked(words, opened: opened, during: during), kept = false, answered = false
+        if !all.isEmpty { text += "\n" + PlanPrompt.report(all) + " Verify the result before trying that action again." }
         defer {
             // The owner said something else. What was sent before still counts.
             if kept, !answered { history.append(Self.dropped) }
@@ -582,7 +668,7 @@ import Foundation
             if request == nil { request = history.last }
         }
 
-        if let route = memory.recall(words) {
+        if let route {
             guard await outside(after: Self.look), !Task.isCancelled else { return blind() }
             counters["recalled", default: 0] += 1
             hands.remembered = true
@@ -593,7 +679,7 @@ import Foundation
                     keep(text)
                     history.append(.init(owner: false, route.map(\.line).joined(separator: "\n")))
                     answered = true
-                    memory.result(words, worked: true); memory.save()
+                    memory.result(words, worked: true); saveMemory()
                     note("recalled \(route.count) steps", since: started)
                     onStep?(.success)
                     if !said.isEmpty { tell(said) }
@@ -602,14 +688,22 @@ import Foundation
                 let outcome = await run(step, hands)
                 guard !Task.isCancelled else { return }
                 all.append((step, outcome))
-                if !outcome.fine { break }
+                if !outcome.fine {
+                    #if DEBUG
+                    if checkingLocalCommands { commandCheckFailure = outcome.note }
+                    #endif
+                    break
+                }
             }
             hands.remembered = false
-            if alive { memory.result(words, worked: false); memory.save() }
+            if alive { memory.result(words, worked: false); saveMemory() }
             text += "\nKestrel started from what worked last time. " + PlanPrompt.report(all)
             all.append((PlanStep(act: .look), .held("")))
         }
 
+        #if DEBUG
+        if checkingLocalCommands { return }
+        #endif
         var strikes = 0, steps = 0, headway = Headway(at: now), blanks = Blanks(), screens = Screens()
         var ready = opened == nil && all.isEmpty ? await takeEarly(words) : nil
         early?.cancel(); early = nil
@@ -624,9 +718,16 @@ import Foundation
             var image: (full: CGImage, small: Data)?
             if given == nil {
                 if !(now - changedAt >= 0.085 && seenAt >= changedAt) {
-                    await hands.settle(since: changedAt - 0.001, least: 0, most: 0.38, rest: 0.085)
+                    // Encode during the remaining settle interval. Only reuse it
+                    // if the same screen is still current when the wait ends.
+                    let revision = changedAt, token = epoch
+                    async let prepared = preparePicture()
+                    await hands.settle(since: revision - 0.001, least: 0, most: 0.38, rest: 0.085)
+                    let candidate = await prepared
+                    if revision == changedAt, token == epoch { image = candidate }
                 }
-                image = await picture()
+                guard alive, !Task.isCancelled else { continue }
+                if image == nil { image = await picture() }
                 if image == nil { headway.blind(at: now); await waitFrame(until: now + 0.08); continue }
             }
             headway.sees()
@@ -741,19 +842,19 @@ import Foundation
                 case .done(let said):
                     // "Done" has to follow from something on the screen.
                     guard proven(trace) else {
-                        text = PlanPrompt.report(Array(trace.dropLast()), still: true) + " Check on this picture that it is really done."
+                        text = PlanPrompt.report(Array(trace.dropLast()), still: true, compact: true) + " Check on this picture that it is really done."
                         continue
                     }
                     answered = true
                     let kept = all.filter { if case .look = $0.step.act { !$0.outcome.fine } else { true } }
                     // Half a request, or two mixed together, is no route to repeat.
-                    if unfinished.isEmpty { memory.learn(words, kept.map(\.step), outcomes: kept.map(\.outcome)); memory.save() }
+                    if unfinished.isEmpty { memory.learn(words, kept.map(\.step), outcomes: kept.map(\.outcome)); saveMemory() }
                     note("done in \(steps) steps", since: started)
                     if !said.isEmpty { tell(said) }
                     return
                 case .answer(let said):
                     guard !trace.contains(where: \.step.acts) else {
-                        text = PlanPrompt.report(Array(trace.dropLast())) + " Your answer wasn't given, because you hadn't seen this picture yet. Read it now."
+                        text = PlanPrompt.report(Array(trace.dropLast()), compact: true) + " Your answer wasn't given, because you hadn't seen this picture yet. Read it now."
                         continue
                     }
                     answered = true
@@ -779,7 +880,7 @@ import Foundation
                 }
             }
             let sent = trace.last { $0.step.acts } != nil
-            text = PlanPrompt.report(trace, still: sent && changedAt < asking) + (headway.stalled ? PlanPrompt.stuck : "")
+            text = PlanPrompt.report(trace, still: sent && changedAt < asking, compact: true) + (headway.stalled ? PlanPrompt.stuck : "")
         }
     }
     /// The last thing it did was checked, or at least changed the screen.
@@ -826,8 +927,18 @@ import Foundation
     var frame: CGImage? { capture?.latestFrame }
     private var reading: (at: Double, taken: Double, work: Task<[ScreenItem], Never>)?
     private var fastReading: (at: Double, taken: Double, work: Task<[ScreenItem], Never>)?
-    private var cachedControls: (at: Double, view: UInt64, taken: Double, items: [ScreenItem]?)?
+    private var cachedControls: (at: Double, view: UInt64, taken: Double, items: [ScreenItem])?
+    private var readingControls: (at: Double, view: UInt64, id: UInt64, work: Task<[ScreenItem]?, Never>)?
+    private var controlReadID: UInt64 = 0
 
+    func prepareText() {
+        guard ThermalEnvelope.shared.policy.allowPreemptive else { return }
+        let token = epoch
+        Task { [weak self] in
+            guard let self, self.alive, self.epoch == token else { return }
+            _ = await self.text(fast: true)
+        }
+    }
     func text() async -> [ScreenItem] { await text(fast: ThermalEnvelope.shared.policy.preferFastOCR) }
     func text(fast: Bool) async -> [ScreenItem] {
         guard let image = frame else { return [] }
@@ -849,14 +960,29 @@ import Foundation
             return cached.items
         }
         let at = changedAt, v = view
-        let items = await elements?()
-        if items != nil { cachedControls = (at, v, now, items) }
+        let pending: (at: Double, view: UInt64, id: UInt64, work: Task<[ScreenItem]?, Never>)
+        if let readingControls {
+            guard readingControls.at == at, readingControls.view == v, readingControls.id == controlReadID else { return nil }
+            pending = readingControls
+        } else {
+            controlReadID &+= 1
+            pending = (at, v, controlReadID, Task { await elements?() })
+            readingControls = pending
+        }
+        let items = await pending.work.value
+        guard pending.id == controlReadID, at == changedAt, v == view else {
+            if readingControls?.id == pending.id { readingControls = nil }
+            return nil
+        }
+        if readingControls?.id == pending.id { readingControls = nil }
+        if let items { cachedControls = (at, v, now, items) }
         return items
     }
     func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
     func say(_ text: String) { tell(text) }
     func perform(_ gesture: Gesture) async -> Bool { await perform(gesture, epoch: epoch) }
     func perform(_ gesture: Gesture, epoch expected: UInt64) async -> Bool {
+        inputUnconfirmed = false
         // Reject stale gestures immediately if barge-in, stop, pause, or view change occurred.
         guard epoch == expected || gesture.navigation else { counters["fenced", default: 0] += 1; return false }
         // After a wait, a place on the old picture means nothing. An app still opens.
@@ -875,22 +1001,36 @@ import Foundation
         guard gesture.valid, alive, !Task.isCancelled, let perform else { return false }
         actedAt = now
         cachedControls = nil
-        guard (try? await perform(gesture)) == true else { counters["undelivered", default: 0] += 1; return false }
-        return true
+        reading = nil
+        fastReading = nil
+        cachedPhoto = nil
+        controlReadID &+= 1
+        do {
+            if try await perform(gesture) { return true }
+        } catch is UnconfirmedInput {
+            inputUnconfirmed = true
+        } catch {}
+        counters["undelivered", default: 0] += 1
+        return false
     }
     private func follow() async {
         guard let capture, capture.lastFrameAt != seenAt, let image = capture.latestFrame else { return }
-        let at = capture.lastFrameAt, before = seen
-        seenAt = at
+        let at = capture.lastFrameAt
         let next = await Task.detached(priority: .userInitiated) { ScreenPatch.outline(image) }.value
-        guard !next.isEmpty else { return }
+        // The capture pump and a new request can finish out of order.
+        guard active, at > seenAt, !next.isEmpty else { return }
+        seenAt = at
         onFrame?()
-        if ScreenPatch.differs(before, next) {
+        if ScreenPatch.differs(seen, next) {
             changedAt = at
             seen = next
             cachedPhoto = nil
         }
         wakeFrameWaiters()
+    }
+    private func preparePicture() async -> (full: CGImage, small: Data)? {
+        guard ThermalEnvelope.shared.policy.allowPreemptive, alive else { return nil }
+        return await picture()
     }
     private func picture() async -> (full: CGImage, small: Data)? {
         let policy = ThermalEnvelope.shared.policy
@@ -898,10 +1038,11 @@ import Foundation
         if let cached = cachedPhoto, cached.at == changedAt, cached.side == side, cached.quality == quality {
             return (cached.full, cached.small)
         }
+        let frameAt = changedAt, token = epoch
         guard let image = frame, ScreenFrame.hasContrast(image),
               let photo = await Task.detached(priority: .userInitiated, operation: { ScreenPatch.photo(image, tall: side, quality: quality) }).value else { return nil }
-        let frameAt = changedAt
-        cachedPhoto = (frameAt, side, quality, image, photo.data)
+        guard active, token == epoch, !Task.isCancelled else { return nil }
+        if frameAt == changedAt { cachedPhoto = (frameAt, side, quality, image, photo.data) }
         counters["pictures", default: 0] += 1
         return (image, photo.data)
     }

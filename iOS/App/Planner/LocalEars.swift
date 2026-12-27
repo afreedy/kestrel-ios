@@ -49,6 +49,10 @@ struct EarsEnd {
             core.removeLast()
         }
         let joined = core.joined(separator: " ")
+        if PhoneMove.scrollCommand(joined) != nil ||
+            ["another page", "one more page", "scroll again", "scroll another page", "a little more", "scroll a little more"].contains(joined) {
+            return .immediateCommand
+        }
 
         // Immediate steering / navigation commands finish right away.
         if ["stop", "stop it", "stop that", "cancel", "cancel it", "never mind", "nevermind", "forget it",

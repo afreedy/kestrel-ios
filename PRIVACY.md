@@ -32,6 +32,8 @@ The code also contains two older ways to run a call, Skydive and an OpenRouter m
 
 ## On the Mac
 
+The Mac app keeps learned Settings routes in `~/Library/Application Support/Kestrel/routes.json`. Each device indexes routes by a fingerprint of your normalized request. The steps can include Settings labels and switch states. Routes stay on that device.
+
 The bridge keeps its key in `~/Library/Application Support/Mobile Dive`. The iPhone gets the names, email addresses and plans of your signed-in accounts so you can pick one. It never gets their tokens.
 
 To remove everything, see [Remove](Docs/Setup.md#remove).

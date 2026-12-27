@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Claude Code as its owner installed and signed in to it. No tools, no settings,
 // no saved sessions: it only gets to write a plan.
 import { spawn } from 'node:child_process';
@@ -164,12 +165,14 @@ export class Claude {
       if (usable && prev.proc.alive && !signal.aborted) {
         let yielded = false;
         try {
-          const gen = this.runTurn(prev.proc, deltaContent(messages.at(-1)), signal, true);
+          const last = messages.at(-1);
+          const screen = continuationScreen(last, prev.screen);
+          const gen = this.runTurn(prev.proc, deltaContent(screen.message), signal, true);
           let step;
           while (!(step = await gen.next()).done) { yielded = true; yield step.value; }
           const { full, reusable } = step.value;
           if (reusable && !this.closed) {
-            this.sessions.set(session, { proc: prev.proc, for: wanted, messages: stripImages(messages), reply: full, at: Date.now() });
+            this.sessions.set(session, { proc: prev.proc, for: wanted, messages: stripImages(messages), reply: full, screen: screen.id, at: Date.now() });
             this.pruneSessions();
           } else prev.proc.kill();
           this.warm({ rules, model, effort });
@@ -193,7 +196,7 @@ export class Claude {
       while (!(step = await gen.next()).done) yield step.value;
       const { full, reusable } = step.value;
       if (reusable && session && !this.closed) {
-        this.sessions.set(session, { proc, for: wanted, messages: stripImages(messages), reply: full, at: Date.now() });
+        this.sessions.set(session, { proc, for: wanted, messages: stripImages(messages), reply: full, screen: continuationScreen(messages.at(-1)).id, at: Date.now() });
         this.pruneSessions();
         kept = true;
       }
@@ -236,6 +239,15 @@ export function imageBase64(image) {
   return Buffer.isBuffer(image) ? image.toString('base64') : String(image);
 }
 
+/** Compare exact image bytes only inside a confirmed continuing session.
+ * A fresh or retried session always gets the original image. */
+export function continuationScreen(last, previous) {
+  const image = last?.image;
+  if (!image) return { message: last, id: null };
+  const id = createHash('sha256').update(Buffer.isBuffer(image) ? image : Buffer.from(image, 'base64')).digest('hex');
+  if (id !== previous) return { message: last, id };
+  return { message: { ...last, image: null, text: last.text + '\nThe screen is unchanged from the last image.' }, id };
+}
 /** Single-message payload when continuing an existing live session. */
 export function deltaContent(last) {
   const parts = [];

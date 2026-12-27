@@ -11,6 +11,7 @@ import Testing
     var lookError: Error?
     var lookCount = 0
     var ran = [MacStep]()
+    var acceptsLocalCommands = false
     var runHandler: ((MacStep) async -> MacOutcome)?
 
     private static let defaultImage: CGImage = {
@@ -187,6 +188,53 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
 // MARK: - MacCall Tests
 
 @Suite @MainActor struct CallTests {
+    @Test func exactCommandBypassesTheBrainAndUncertainInputIsNotReplayed() async {
+        let body = FakeBody(), state = CallState(), brain = FakeBrain()
+        body.acceptsLocalCommands = true
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        await call.start()
+        call.say("Open Calculator")
+        #expect(await waitUntil { state.steps == 1 })
+        #expect(body.ran.map(\.act) == [.open("calculator")])
+        #expect(brain.turns.isEmpty)
+
+        body.runHandler = { _ in .unsure("It may have opened.") }
+        call.say("Open Notes")
+        #expect(await waitUntil { state.reply == "It may have opened." })
+        #expect(brain.turns.isEmpty)
+        #expect(body.ran.count == 2)
+        call.hangUp()
+    }
+
+    @Test func settingsRecipesUseLabelsAndDropReplyText() throws {
+        let lines = [
+            #"{"do":"open","app":"System Settings"}"#,
+            #"{"do":"click","on":"General","at":[20,200],"expect":"About"}"#,
+            #"{"do":"done","text":"Private test answer"}"#,
+        ]
+        let steps = try lines.map(MacStep.read)
+        #expect(MacRecipes.replayable(steps))
+        var memory = RouteMemory()
+        memory.store("Show general settings", lines: lines)
+        let replay = try #require(MacRecipes.recall("please show general settings", from: memory))
+        #expect(replay[1].act == .click(.init(words: "General"), .left))
+        #expect(replay[2].act == .done(""))
+        #expect(memory.routes.values.allSatisfy { !$0.lines.joined().contains("Private test answer") })
+        #expect(MacCommand.read("open Calculator and type two") == nil)
+        #expect(MacCommand.read("click Send") == nil)
+        #expect(MacRecipes.recall("Show general settings?", from: memory) == nil)
+        guard case .browserKeys("cmd+t") = MacCommand.read("Open a new tab") else {
+            Issue.record("Browser command mistaken for an app launch")
+            return
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Kestrel/routes.json")
+        memory.save(to: file)
+        let restored = try JSONDecoder().decode(RouteMemory.self, from: Data(contentsOf: file))
+        #expect(restored == memory)
+    }
+
     @Test func normalMultiStepPlanAndConversationHistory() async {
         let body = FakeBody()
         let state = CallState()

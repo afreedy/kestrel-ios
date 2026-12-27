@@ -24,6 +24,14 @@ A tap takes a few hundredths of a second. A model takes a second or more. With o
 
 A plan is plain text, one JSON object to a line (`PlanStep`, `PlanPrompt`). No service's tool calls are needed, so anything that streams text can plan.
 
+## Local actions
+
+With Instant commands enabled, the iPhone and iPad can open apps, scroll, repeat a recent scroll and use visible controls locally. Try “Show General settings” or “Open Accessibility settings” on a new device. Kestrel has built-in paths for General, About, Accessibility and Battery. Each page must pass its screen check. If a step fails, the planner gets the attempted steps and a fresh picture.
+
+On Mac, standalone commands can open an app, scroll, use a supported shortcut in the frontmost browser or press a uniquely matched accessibility control. A repeat scroll expires after 15 seconds or when the foreground app changes.
+
+The bridge can omit an identical JPEG on the next turn of the same live session. A fresh session still receives the picture.
+
 ## What keeps it honest
 
 - A place on the picture counts only while that part of the screen still looks the same. After that, a step has to find its words. Two matches without a clear place are refused.
@@ -31,7 +39,7 @@ A plan is plain text, one JSON object to a line (`PlanStep`, `PlanPrompt`). No s
 - A step that was sent is never sent again. If its check fails, the model is told it was sent but not confirmed.
 - A request has no fixed number of steps. It ends when at least twelve answers in a row and a minute changed nothing, when there is no picture for 20 seconds, or after 400 answers.
 - “Done” needs a check that came true or a screen that changed. An answer needs a picture from after the last step.
-- Only routes that start by opening an app, find everything by words and were checked at every step are remembered. Typed text never is. Two failures in a row forget a route.
+- Each device remembers up to 100 successful Settings routes. The saved steps use labels and checks. Kestrel strips coordinates, typed text and final replies. Two consecutive failures discard a learned route.
 
 ## Services
 

@@ -33,7 +33,10 @@ import Foundation
 
     // MARK: Eyes
 
-    func look() async throws -> MacLook {
+    func look() async throws -> MacLook { try await capture(planning: false) }
+    func planningLook() async throws -> MacLook { try await capture(planning: true) }
+
+    private func capture(planning: Bool) async throws -> MacLook {
         let context = frontContext()
         let t0 = ProcessInfo.processInfo.systemUptime
         async let axTimed: (AXSnapshot, Double) = {
@@ -49,6 +52,10 @@ import Foundation
 
         let image = try await imageTask
         let capMs = (ProcessInfo.processInfo.systemUptime - t0) * 1000
+        // A planner needs all three products of the same capture. Start encoding
+        // while Vision and accessibility are working. Local checks skip this work.
+        async let jpeg = planning ? MacPrompt.encode(image) : nil
+        async let outline = planning ? ScreenPatch.outline(image) : nil
         let tOCR = ProcessInfo.processInfo.systemUptime
         // OCR runs off the main thread in parallel with whatever remains of the AX walk.
         async let ocrTimed: ([ScreenItem], Double) = {
@@ -68,11 +75,58 @@ import Foundation
             display: context.display.bounds,
             app: context.appName,
             window: ax.windowTitle,
-            focus: ax.focusLabel
+            focus: ax.focusLabel,
+            jpeg: await jpeg,
+            outline: await outline
         )
     }
 
     // MARK: Hands
+
+    var acceptsLocalCommands: Bool { true }
+
+    var foregroundToken: String? {
+        NSWorkspace.shared.frontmostApplication.map { "\($0.processIdentifier)" }
+    }
+
+    func runLocal(_ command: MacCommand) async -> MacOutcome {
+        switch command {
+        case .repeatScroll: return .held("There is no recent scroll here.")
+        case .browserKeys(let chord):
+            let supported = ["com.apple.Safari", "com.google.Chrome", "com.microsoft.edgemac",
+                             "org.mozilla.firefox", "com.brave.Browser", "com.operasoftware.Opera"]
+            guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
+                  supported.contains(bundle), !Task.isCancelled else { return .held("No supported browser is in front.") }
+            guard case .success(let keys) = MacKeys.parse(chord, layout: .current()) else { return .held("This shortcut is unavailable.") }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+                return .held("The foreground app changed.")
+            }
+            return await MacEvents.pressChord(keys, times: 1) ? .did("") : .unsure("The shortcut may have been sent.")
+        case .step(let step):
+            guard case .click(let target, .left) = step.act, let label = target.words else {
+                return await run(step)
+            }
+            let context = frontContext()
+            let snapshot = await MacAX.snapshot(pid: context.pid, bundleID: context.bundleID, bundleURL: context.bundleURL,
+                                               displayBounds: context.display.bounds, budget: 0.18)
+            let matches = snapshot.nodes.filter { $0.item.control && MacFinder.plain($0.item.words) == MacFinder.plain(label) }
+            guard matches.count == 1, let node = matches.first, node.enabled, !node.secure,
+                  MacAX.supportsPress(node.ref), !Task.isCancelled,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == context.pid else {
+                return .held("There is no unique actionable control named \(label).")
+            }
+            onPoint?(MacScreen.toGlobal(node.item.middle, on: context.display.bounds), .press)
+            let answer = await MacAX.press(node.ref)
+            if answer == .success {
+                if let check = step.check, !(await waitForCheck(check, limit: 2.5)) {
+                    return .unsure("Pressed \(label), but \(describeCheck(check)) was not confirmed.")
+                }
+                return .did("")
+            }
+            if answer == .actionUnsupported { return .held("That control does not support pressing.") }
+            return .unsure("The press may have landed.")
+        }
+    }
 
     func run(_ step: MacStep) async -> MacOutcome {
         if Task.isCancelled { return .held("Cancelled.") }
@@ -236,6 +290,11 @@ import Foundation
             if let bundle = app.bundleURL?.deletingPathExtension().lastPathComponent,
                normalizeAppName(bundle) == wanted { return true }
             return false
+        }
+
+        if let running, running.isActive, MacAX.hasWindow(pid: running.processIdentifier),
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier {
+            return .already("\(query) is already in front.")
         }
 
         let appURL: URL?

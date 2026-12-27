@@ -129,19 +129,36 @@ enum PhoneMove: Equatable {
         return !quoted.isEmpty && heard.contains(quoted) && heard.count <= 60 && quoted.count * 2 >= heard.count
     }
 
+    static func scrollCommand(_ words: String) -> (way: String, far: String)? {
+        for way in ["up", "down", "left", "right"] {
+            switch words {
+            case "scroll \(way)": return (way, "half")
+            case "scroll \(way) a page", "page \(way)": return (way, "page")
+            case "scroll \(way) a little", "scroll a little \(way)": return (way, "little")
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    static func scrollGesture(_ scroll: (way: String, far: String)) -> Gesture {
+        let length: Double = switch scroll.far { case "page": 0.66; case "little": 0.22; default: 0.44 }
+        let (from, to) = Gesture.stroke(length, ahead: scroll.way == "down" || scroll.way == "right",
+                                         sideways: scroll.way == "left" || scroll.way == "right", at: nil)
+        return .drag(from.x, from.y, to.x, to.y, 0.16)
+    }
+
     /// Whole sentences that mean exactly one step, in English.
     static func instant(_ words: String) -> Gesture? {
+        guard !words.contains("?") else { return nil }
         var plain = words.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " || $0 == "&" }
             .split(separator: " ").joined(separator: " ")
         for extra in ["please ", "okay ", "ok ", "hey ", "can you ", "could you ", "now "] where plain.hasPrefix(extra) { plain.removeFirst(extra.count) }
         for extra in [" please", " now", " app", " for me"] where plain.hasSuffix(extra) { plain.removeLast(extra.count) }
+        if let scroll = scrollCommand(plain) { return scrollGesture(scroll) }
         switch plain {
         case "go home", "go to the home screen", "go to home screen": return .home
         case "go back", "back": return .drag(0.004, 0.5, 0.72, 0.5, 0.2)
-        case "scroll down": return .drag(0.5, 0.72, 0.5, 0.28, 0.16)
-        case "scroll up": return .drag(0.5, 0.28, 0.5, 0.72, 0.16)
-        case "scroll left": return .drag(0.2, 0.5, 0.8, 0.5, 0.16)
-        case "scroll right": return .drag(0.8, 0.5, 0.2, 0.5, 0.16)
         case "swipe up", "quick swipe up", "flick up": return Gesture.flick("up", at: nil)
         case "swipe down", "quick swipe down", "flick down": return Gesture.flick("down", at: nil)
         case "swipe left", "quick swipe left", "flick left": return Gesture.flick("left", at: nil)

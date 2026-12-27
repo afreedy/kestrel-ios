@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agyEnv } from './accounts.mjs';
-import { ending, flat, imageBase64, isContinuation, reason, stripImages, waitDrain } from './claude.mjs';
+import { continuationScreen, ending, flat, imageBase64, isContinuation, reason, stripImages, waitDrain } from './claude.mjs';
 
 const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 // An agent of its own takes the place of the coding one, with its tools, skills, rules and servers.
@@ -194,7 +194,8 @@ export class Antigravity {
       signal.addEventListener('abort', stop, { once: true });
       let saved = false, retryFresh = false, finished = false;
       try {
-        const last = messages.at(-1), prompt = [];
+        const { message: last, id: screen } = continuationScreen(messages.at(-1), reuse ? prev.screen : null);
+        const prompt = [];
         const imageData = imageBase64(last.image);
         if (imageData) prompt.push({ type: 'image', data: imageData, mimeType: 'image/jpeg' });
         prompt.push({ type: 'text', text: reuse ? last.text : flat(messages.slice(0, -1)) + last.text });
@@ -205,7 +206,7 @@ export class Antigravity {
           await new Promise(go => { wake = go; });
         }
         if (session && !cancelled && !failure && full.length > 0 && this.child && !this.closed) {
-          this.sessions.set(session, { sessionId: id, key, messages: stripImages(messages), reply: full, settled, at: Date.now() });
+          this.sessions.set(session, { sessionId: id, key, messages: stripImages(messages), reply: full, screen, settled, at: Date.now() });
           this.pruneSessions();
           saved = true;
         }

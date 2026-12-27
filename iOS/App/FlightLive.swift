@@ -758,7 +758,7 @@ import AVFAudio
         }
         service.perform={ [weak self] action in
             guard let self else {throw CancellationError()}
-            return try await self.deliver(action,id:id)
+            return try await self.deliver(action,id:id,reportUncertain:self.session is PlanCall)
         }
     }
     /// The owner is still sharing, so a call that dropped is dialled again on
@@ -989,7 +989,7 @@ import AVFAudio
         if now-lastAudit>3 {audit("live");lastAudit=now}
     }
 
-    private func deliver(_ command:Gesture,id:UUID) async throws ->Bool {
+    private func deliver(_ command:Gesture,id:UUID,reportUncertain:Bool=false) async throws ->Bool {
         guard ticket==id else {return false}
         // An app too busy to say it is in front holds up the taps. Leaving it is
         // safe wherever the phone is, and often the only way on.
@@ -1021,6 +1021,10 @@ import AVFAudio
         if command.navigation {arriving=deadline}
         let sent=await driver.issue(command,app:requested,before:deadline)
         try check(id)
+        if sent == .uncertain,reportUncertain {
+            arriving=0
+            throw UnconfirmedInput()
+        }
         guard sent == .sent else {arriving=0;return refuse("not sent")}
         events+=1
         switch command {
@@ -1046,6 +1050,37 @@ import AVFAudio
         service.changeView(revision,after:moved ? issued : capture.lastFrameAt-0.001)
         return true
     }
+    #if DEBUG
+    /// Real paired-device input through the normal call and planner entry point.
+    /// The test only opens Settings, scrolls its list, and opens Calculator.
+    func checkLocalCommands() async -> [String: Any] {
+        guard let plan=session as? PlanCall else {return ["done":true,"error":"Use Kestrel's planner"]}
+        plan.prepareCommandCheck()
+        defer {stop()}
+        var results=[String:Bool]()
+        let requests = ["Open Settings","Scroll up a page","Show general settings","Scroll down a page","Another page","Open Calculator"]
+        for request in requests {
+            let route = request=="Show general settings"
+            let kind = route ? "recalled" : "instant"
+            let before=plan.counters[kind,default:0]
+            guard reply(request) else {results[request]=false;break}
+            let deadline=now+7
+            while phase == .live,now<deadline,!Task.isCancelled {
+                if dive.asked==request,dive.over {break}
+                try? await Task.sleep(for:.milliseconds(80))
+            }
+            let passed=dive.asked==request && dive.over && dive.done==(route ? 2 : 1) &&
+                plan.counters[kind,default:0]==before+1
+            results[request]=passed
+            if !passed {
+                return ["done":true,"commands":results,"plannerTurns":plan.counters["turns",default:0],
+                        "verifiedSteps":dive.done,"heldSteps":dive.tags.count(where:{$0.state == .held}),
+                        "failure":plan.commandCheckFailure ?? "No verified result"]
+            }
+        }
+        return ["done":true,"commands":results,"plannerTurns":plan.counters["turns",default:0]]
+    }
+    #endif
     private var quietLimit:Double {QuietLimit.seconds(brain)}
     /// Hold the task still, or let it go on. The button in the Dynamic Island.
     func holdOrGoOn(){(session as? PlanCall)?.holdOrGoOn()}

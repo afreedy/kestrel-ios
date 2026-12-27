@@ -88,7 +88,7 @@ enum MacPrompt {
     static let stuck = " The last few plans led nowhere new. If you aren't waiting for something, try another way: a keyboard shortcut, menu bar item, search, or another app."
 
     /// What became of a plan, for the next turn.
-    static func report(_ steps: [(step: MacStep, outcome: MacOutcome)], unread: [String] = [], still: Bool = false) -> String {
+    static func report(_ steps: [(step: MacStep, outcome: MacOutcome)], unread: [String] = [], still: Bool = false, compact: Bool = false) -> String {
         var lines = steps.enumerated().map { index, pair -> String in
             let word = switch pair.outcome {
             case .did: "ok"
@@ -96,7 +96,8 @@ enum MacPrompt {
             case .held: "NOT DONE"
             case .unsure: "SENT, NOT CONFIRMED"
             }
-            return "\(index + 1). \(pair.step.line): \(word)\(pair.outcome.note.isEmpty ? "" : ". " + pair.outcome.note)"
+            let step = compact || pair.step.line.isEmpty ? (pair.step.told ?? "Step") : pair.step.line
+            return "\(index + 1). \(step): \(word)\(pair.outcome.note.isEmpty ? "" : ". " + pair.outcome.note)"
         }
         if !unread.isEmpty { lines.append("Not started: " + unread.prefix(12).joined(separator: " ")) }
         let header = lines.isEmpty ? "" : "What happened:\n" + lines.joined(separator: "\n") + "\n"
