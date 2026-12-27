@@ -11,21 +11,27 @@ import Foundation
 
 @MainActor final class AVAudioSession {
     enum Category { case playback, playAndRecord }
-    enum Mode { case `default` }
+    enum Mode { case `default`, voiceChat }
     enum CategoryOptions { case mixWithOthers, defaultToSpeaker, allowBluetoothA2DP, notifyOthersOnDeactivation }
     enum ErrorCode: Int { case cannotStartPlaying = 561015905 }
     static let shared = AVAudioSession()
     static func sharedInstance() -> AVAudioSession { shared }
     var categories = [Category]()
+    var modes = [Mode]()
+    var lastOptions = [CategoryOptions]()
     var category: Category? { categories.last }
+    var mode: Mode? { modes.last }
     var active = false
     var refused = false
-    var isEchoCancelledInputAvailable: Bool { category == .playAndRecord }
+    var supportsEchoCancel = true
+    var isEchoCancelledInputAvailable: Bool { supportsEchoCancel && category == .playAndRecord }
     var cancelled = 0
     func setPrefersEchoCancelledInput(_ value: Bool) throws { cancelled += value ? 1 : 0 }
     func setCategory(_ category: Category, mode: Mode, options: [CategoryOptions]) throws {
         precondition(options.contains(.mixWithOthers))
         categories.append(category)
+        modes.append(mode)
+        lastOptions = options
     }
     func setActive(_ enabled: Bool, options: CategoryOptions? = nil) throws {
         if enabled && refused {
@@ -79,7 +85,21 @@ import Foundation
         session.cancelled = 0
         try manual.configureAudio(&step)
         precondition(session.cancelled == 1, "media would drown out requests")
-        precondition(session.categories.last == .playAndRecord && session.active && audioOwner === manual)
-        print("PASS control output before approval, fallback, failed player cleanup and manual call audio")
+        precondition(session.categories.last == .playAndRecord && session.mode == .default && session.active && audioOwner === manual)
+        precondition(session.lastOptions.contains(.defaultToSpeaker) && session.lastOptions.contains(.allowBluetoothA2DP))
+        audioOwner = nil
+        try session.setActive(false)
+
+        // iPads and older iPhones have no hardware echo-cancelled input: stay in .default mode
+        // with speaker + A2DP instead of switching into muffled VoiceChat mode.
+        let ipad = VoiceCapture()
+        session.supportsEchoCancel = false
+        session.cancelled = 0
+        try ipad.configureAudio(&step)
+        precondition(session.cancelled == 0)
+        precondition(session.categories.last == .playAndRecord && session.mode == .default && session.active && audioOwner === ipad)
+        precondition(session.lastOptions.contains(.defaultToSpeaker) && session.lastOptions.contains(.allowBluetoothA2DP))
+        precondition(session.modes.allSatisfy { $0 == .default })
+        print("PASS control output before approval, fallback, failed player cleanup, iPhone and iPad call audio")
     }
 }
