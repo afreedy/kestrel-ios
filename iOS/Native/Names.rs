@@ -65,7 +65,7 @@ pub struct FlightNames(Mutex<Option<(Instant, Vec<Named>)>>);
 const STALE: Duration = Duration::from_secs(20);
 
 /// Asks one service without holding the device, so inputs go on meanwhile.
-fn ask<T: Send, F: std::future::Future<Output = Option<T>>>(device: &RRDevice, budget_ms: u64, work: impl FnOnce(AdapterHandle, RsdHandshake) -> F + Send) -> Option<T> {
+pub(super) fn ask<T: Send, F: std::future::Future<Output = Option<T>>>(device: &RRDevice, budget_ms: u64, work: impl FnOnce(AdapterHandle, RsdHandshake) -> F + Send) -> Option<T> {
     with_room(||{
         let (handle,handshake,stop)={
             let link=device.link.lock().unwrap_or_else(|e|e.into_inner());

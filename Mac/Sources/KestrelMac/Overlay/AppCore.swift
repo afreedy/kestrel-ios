@@ -270,7 +270,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         setupComponents()
         setupStatusBar()
         startObservingState()
-        if !demoMode { PreciseText.shared.warm() }
+        if !demoMode { PreciseText.shared.warm(); MacApps.shared.warm() }
         if !demoMode, askPrompt == nil {
             if let memoryHost { Task { await memoryHost.startMemoryHost() } }
             VoiceStore.shared.inCall = { [weak self] in self?.state.live ?? false }

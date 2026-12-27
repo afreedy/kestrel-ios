@@ -8,7 +8,7 @@ import Darwin
 ///
 ///     xcrun devicectl device process launch --device <id> <bundle id> -- -selfcheck link
 enum SelfCheck: String {
-    case link, tap, check, pair, speed, commands, ask
+    case link, tap, check, pair, speed, commands, ask, pages
     /// `ask` puts the last argument to the owner's AI, as if it had been said in a call.
     static var requested: Self? {
         let args = ProcessInfo.processInfo.arguments
@@ -25,7 +25,7 @@ struct SelfCheckView: View {
     var body: some View {
         NavigationStack {
             if kind == .tap { FlightView(model: model) }
-            else if kind == .speed { SpeedCheckView(done: save).ignoresSafeArea() }
+            else if kind == .speed || kind == .pages { SpeedCheckView(pages: kind == .pages, done: save).ignoresSafeArea() }
             else if kind != .link { LiveView(model: live, setup: model) }
             else {
                 List(lines, id: \.self) { Text($0).font(.footnote.monospaced()) }.navigationTitle("Self check")
@@ -35,7 +35,7 @@ struct SelfCheckView: View {
         .task {
             try? FileManager.default.removeItem(at: URL.documentsDirectory.appending(path: "selfcheck.json"))
             try? await Task.sleep(for: .seconds(1.2))
-            if kind == .speed { return }
+            if kind == .speed || kind == .pages { return }
             if kind == .commands || kind == .ask {
                 guard await ready() else { save(["done": true, "error": "Kestrel call did not become ready"]); return }
                 if kind == .ask { save(await live.checkAsk(ProcessInfo.processInfo.arguments.last ?? "")) }

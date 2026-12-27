@@ -89,7 +89,7 @@ import AVFAudio
     private var arriving=0.0
     private var tapped=0.0
     private var recovery=ControlRecovery()
-    private var recoveryCount=0
+    private var recoveryCount=0,healedAt=0.0
     private var retiredReads=[String:Int]()
     private var frames=0, rejected=0, taps=0, switches=0
     /// Why a step didn't reach the phone, in fixed words, for the report.
@@ -536,9 +536,17 @@ import AVFAudio
         var front=await control.current(budget:3800)
         // A stalled reader is separate from the link, and iOS can hold on to an
         // old answer. Ask again on a new channel before believing either.
-        for pause in [0,400,900] {
+        // When no channel answers, iOS's own reader is stuck. End it once.
+        var healed=false
+        for (turn,pause) in [0,400,900,1500,2500].enumerated() {
             try check(id)
             if front?.valid==true,front?.pid==own {break}
+            if turn==2,front?.valid != true {
+                healed=await control.heal()
+                try check(id)
+                path.mark(healed ? "reader-restarted":"reader-stays")
+            }
+            if turn>2,!healed {break}
             path.mark("context-retry",note:front?.valid==true ? "other":front?.reason)
             try await Task.sleep(for:.milliseconds(pause))
             front=await control.reopenContext()
@@ -895,7 +903,15 @@ import AVFAudio
                 switch action {
                 case .poll:front=await driver.current(budget:2000)
                 case .reopenContext:front=await driver.reopenContext()
-                case .replaceDriver:front=await self.replaceDriver(id,old:driver)
+                case .replaceDriver:
+                    if let next=await self.replaceDriver(id,old:driver) {front=next;break}
+                    guard self.ticket==id,self.phase == .live else {continue}
+                    // A new connection didn't help, so iOS's own reader is stuck.
+                    if self.now-self.healedAt>60 {
+                        self.healedAt=self.now
+                        self.link?.mark(await driver.heal() ? "reader-restarted":"reader-stays")
+                    }
+                    front=await driver.reopenContext()
                 }
                 guard self.ticket==id else {continue}
                 if self.poseDue {await self.followFold(id,driver:driver)}
@@ -1010,7 +1026,7 @@ import AVFAudio
             requested=await driver.resolve(name)
             try check(id)
             guard requested != nil else {return refuse("no such app")}
-        } else {requested=nil}
+        } else if case .page=command {requested="com.apple.Preferences"} else {requested=nil}
         if command.types,now<tapped+0.2 {
             // A web page takes a moment to focus the field that was tapped.
             // Sent at once, the first letter was lost.
@@ -1061,28 +1077,29 @@ import AVFAudio
         guard let plan=session as? PlanCall else {return ["done":true,"error":"Use Kestrel's planner"]}
         plan.prepareCommandCheck()
         defer {stop()}
-        var results=[String:Bool]()
-        let requests = ["Open Settings","Scroll up a page","Show general settings","Scroll down a page","Another page","Open Calculator"]
+        var results=[String:Bool](),took=[String:Int]()
+        let requests = ["Open Settings","Scroll up a page","Show general settings","Open Battery settings","Open Siri settings","Scroll down a page","Another page","Open Calculator"]
         for request in requests {
-            let route = request=="Show general settings"
+            let route = request.hasSuffix("settings")
             let kind = route ? "recalled" : "instant"
             let before=plan.counters[kind,default:0]
             guard reply(request) else {results[request]=false;break}
-            let deadline=now+7
+            let asked=now,deadline=now+7
             while phase == .live,now<deadline,!Task.isCancelled {
                 if dive.asked==request,dive.over {break}
                 try? await Task.sleep(for:.milliseconds(80))
             }
-            let passed=dive.asked==request && dive.over && dive.done==(route ? 2 : 1) &&
+            let passed=dive.asked==request && dive.over && dive.done==1 &&
                 plan.counters[kind,default:0]==before+1
             results[request]=passed
+            took[request]=Int((now-asked)*1000)
             if !passed {
                 return ["done":true,"commands":results,"plannerTurns":plan.counters["turns",default:0],
                         "verifiedSteps":dive.done,"heldSteps":dive.tags.count(where:{$0.state == .held}),
                         "failure":plan.commandCheckFailure ?? "No verified result"]
             }
         }
-        return ["done":true,"commands":results,"plannerTurns":plan.counters["turns",default:0]]
+        return ["done":true,"commands":results,"milliseconds":took,"plannerTurns":plan.counters["turns",default:0]]
     }
     /// One request in the owner's own words, through the AI they chose, as if it had been said.
     func checkAsk(_ words: String) async -> [String: Any] {

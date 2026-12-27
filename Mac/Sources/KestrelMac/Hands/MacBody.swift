@@ -25,7 +25,6 @@ import Foundation
     }
 
     private var lastLook: LastLook?
-    private var appCache: (at: Double, entries: [(name: String, url: URL)])?
     /// Per-stage timing from the most recent look(), in milliseconds.
     var lastLookTiming: (captureMs: Double, axMs: Double, ocrMs: Double) = (0, 0, 0)
 
@@ -285,12 +284,12 @@ import Foundation
     // MARK: Open app & URL
 
     private func openApp(_ query: String) async -> MacOutcome {
-        let wanted = normalizeAppName(query)
+        let wanted = MacApps.plain(query)
         let running = NSWorkspace.shared.runningApplications.first { app in
             guard app.activationPolicy != .prohibited else { return false }
-            if let loc = app.localizedName, normalizeAppName(loc) == wanted { return true }
+            if let loc = app.localizedName, MacApps.plain(loc) == wanted { return true }
             if let bundle = app.bundleURL?.deletingPathExtension().lastPathComponent,
-               normalizeAppName(bundle) == wanted { return true }
+               MacApps.plain(bundle) == wanted { return true }
             return false
         }
 
@@ -303,7 +302,7 @@ import Foundation
         if let running, let url = running.bundleURL {
             appURL = url
         } else {
-            appURL = findInstalledApp(named: wanted)
+            appURL = MacApps.shared.find(wanted)
         }
 
         let targetPID: pid_t
@@ -381,62 +380,6 @@ import Foundation
         }
         let isFront = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         return (isFront, isFront && MacAX.hasWindow(pid: pid))
-    }
-
-    private func normalizeAppName(_ name: String) -> String {
-        var s = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.lowercased().hasSuffix(".app") { s = String(s.dropLast(4)) }
-        return s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-    }
-
-    private func findInstalledApp(named wanted: String) -> URL? {
-        let now = ProcessInfo.processInfo.systemUptime
-        let entries: [(name: String, url: URL)]
-        if let cache = appCache, now - cache.at < 15 {
-            entries = cache.entries
-        } else {
-            let scanned = scanInstalledApps()
-            appCache = (now, scanned)
-            entries = scanned
-        }
-        return entries.first(where: { $0.name == wanted })?.url
-    }
-
-    private func scanInstalledApps() -> [(name: String, url: URL)] {
-        let fm = FileManager.default
-        let dirs = [
-            URL(fileURLWithPath: "/Applications"),
-            URL(fileURLWithPath: "/System/Applications"),
-            URL(fileURLWithPath: "/System/Applications/Utilities"),
-            URL(fileURLWithPath: "/System/Library/CoreServices"),
-            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications"),
-        ]
-        var out = [(String, URL)]()
-        func inspectDir(_ dir: URL, depth: Int) {
-            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
-                return
-            }
-            for url in items {
-                if url.pathExtension.lowercased() == "app" {
-                    let base = normalizeAppName(url.deletingPathExtension().lastPathComponent)
-                    out.append((base, url))
-                    let localized = normalizeAppName(fm.displayName(atPath: url.path))
-                    if localized != base { out.append((localized, url)) }
-                    if let bundle = Bundle(url: url) {
-                        for key in ["CFBundleDisplayName", "CFBundleName"] {
-                            if let val = bundle.object(forInfoDictionaryKey: key) as? String {
-                                let norm = normalizeAppName(val)
-                                if norm != base && norm != localized { out.append((norm, url)) }
-                            }
-                        }
-                    }
-                } else if depth < 1, (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                    inspectDir(url, depth: depth + 1)
-                }
-            }
-        }
-        for d in dirs { inspectDir(d, depth: 0) }
-        return out
     }
 
     // MARK: Click & Set

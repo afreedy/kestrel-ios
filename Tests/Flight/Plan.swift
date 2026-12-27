@@ -325,7 +325,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(PhoneMove.scrollCommand("scroll down a page")?.far == "page", "bounded page scroll")
     }
 
-    static func memory() async throws {
+    @MainActor static func memory() async throws {
         let good = try [#"{"do":"open","app":"Settings"}"#, #"{"do":"tap","on":"Display","at":[500,300],"expect":"Appearance"}"#, #"{"do":"done","text":"Open."}"#].map { try PlanStep.read($0) }
         let fine = good.map { _ in PlanExecutor.Outcome.did("") }
         var memory = RouteMemory()
@@ -334,11 +334,33 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(route?.count == 3, "the same words, written another way")
         if case .tap(let target) = route?[1].act { check(target.spot == nil && target.words == "Display", "places are forgotten") } else { check(false, "tap") }
         check(memory.recall("Open display settings?") == nil, "a question never triggers replay")
-        for (words, destination) in [("Show general settings", "Software Update"), ("Open about settings", "Model Name"),
-                                     ("Please open accessibility settings", "VoiceOver"), ("Go to battery settings", "Low Power Mode")] {
+        for (words, address) in [("Show general settings", "General"), ("Open about settings", "General&path=About"), ("Open settings general about", "General&path=About"),
+                                 ("Please open accessibility settings", "ACCESSIBILITY"), ("Go to battery settings", "BATTERY_USAGE"),
+                                 ("Take me to my Wi-Fi settings", "WIFI"), ("Show me Bluetooth in Settings", "Bluetooth"),
+                                 ("Open the Sounds & Haptics settings", "Sounds")] {
             let path = RouteMemory.settingsNavigation(words)
-            check(path?.dropLast().last?.check?.words == destination, "first-use Settings navigation: \(words)")
+            check(path?.count == 2 && path?[0].act == .move([.page("prefs:root=" + address)]) && path?[0].check != nil, "first-use Settings navigation: \(words)")
         }
+        for words in ["Open settings", "Open Bluetooth", "Open Spotify settings", "Turn on Bluetooth settings"] {
+            check(RouteMemory.settingsNavigation(words) == nil, "not a page: \(words)")
+        }
+        check(Set(SettingsAddress.all.map(\.address)).count == SettingsAddress.all.count && Set(SettingsAddress.all.flatMap(\.names)).count == SettingsAddress.all.flatMap(\.names).count
+              && SettingsAddress.all.allSatisfy { FlightPolicy.supports(.page($0.address)) } && !FlightPolicy.supports(.page("prefs:root=Passwords")), "only listed pages open")
+        // The page is checked, and one that is already in front counts.
+        let about = RouteMemory.settingsNavigation("Open about settings")![0]
+        for start in ["Home", "Settings"] {
+            let p = DrawnPhone()
+            p.pages = ["Home": .init(items: [item("Maps", 0.3)], goes: ["scroll": "Settings"]),
+                       "Settings": .init(items: [item(about.check!.words, 0.3)], goes: ["scroll": "Settings"])]
+            p.go(start)
+            let hands = PlanExecutor(p); hands.remembered = true
+            let outcome = await hands.run(about)
+            check(outcome == .did("") && p.sent == [.page("prefs:root=General&path=About")], "opens a page from \(start)")
+        }
+        let elsewhere = DrawnPhone()
+        elsewhere.pages = ["Home": .init(items: [item("Maps", 0.3)])]; elsewhere.go("Home")
+        let lost = PlanExecutor(elsewhere); lost.remembered = true
+        if case .unsure = await lost.run(about) {} else { check(false, "a page that didn't come goes to the planner") }
         check(RouteMemory.settingsNavigation("Open battery settings and switch it on") == nil, "whole request only")
         check(RouteMemory.settingsNavigation("Open general settings?") == nil, "questions need context")
         check(memory.recall("open sound settings") == nil, "other words")
@@ -406,6 +428,14 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(pad.map.relevant(to: "show Settings", foreground: .clock).isEmpty, "named app scopes the hints")
         check(pad.map.relevant(to: "show Clock", foreground: nil, mac: true).isEmpty, "mobile and Mac maps stay separate")
         check(!pad.map.record(.init(app: 0, from: 0, control: 5, to: 6), worked: false), "a failed step is never learned")
+        // "About", "start" and the like are ordinary words. They only point at an
+        // app that was named or is already in front.
+        var settings = NavigationMemory()
+        settings.record(.init(app: 1, from: 0, control: 1, to: 3), worked: true)
+        check(settings.relevant(to: "Write a note about cats", foreground: nil).isEmpty, "everyday words bring no hints")
+        check(settings.relevant(to: "What is this about", foreground: .settings).count == 1
+              && settings.relevant(to: "Open about in Settings", foreground: nil).count == 1
+              && settings.relevant(to: "Find the model name", foreground: nil).count == 1, "the app or a distinct page still brings them")
         pad.map.record(edge, worked: false)
         check(pad.map.relevant(to: "Clock", foreground: nil).contains(edge), "one failure retains a move")
         pad.map.record(edge, worked: false)

@@ -55,6 +55,15 @@ struct PlanStep: Equatable, Sendable {
         switch act { case .open, .tap, .set, .hold, .type, .move, .all: true; default: false }
     }
 
+    /// Whether it opens an app, or a page of Settings, by name. That may already be in front.
+    var opens: Bool {
+        switch act {
+        case .open: true
+        case .move(let gestures): if case .page? = gestures.first, gestures.count == 1 { true } else { false }
+        default: false
+        }
+    }
+
     struct Refused: Error, Equatable { let why: String }
 
     /// `size` is what the model counts in: pixels of the picture or thousandths.
@@ -217,6 +226,7 @@ extension PlanStep {
             case .drag: return "Move the page"
             case .spotlight: return "Open Search"
             case .switcher: return "Show open apps"
+            case .page(let address): return SettingsAddress.all.first { $0.address == address }.map { "Open \($0.names[0].capitalized) settings" } ?? "Open Settings"
             default: return "Press a key"
             }
         case .wait(let words, _): return words.map { "Wait for \($0)" }

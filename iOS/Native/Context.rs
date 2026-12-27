@@ -6,7 +6,7 @@
 //! delay a tap. Inputs and lookups run side by side.
 use super::{c_string, find_touchscreen, quoted, with_room, AdapterHandle, Link, RRDevice, Stop};
 use ictl_ax::{archive::Param, session::request, tree::{attr, trait_bit}, Element, Session};
-use idevice::{core_device::{IndigoHidClient, UniversalHidServiceClient}, ReadWrite, RsdService as _};
+use idevice::{core_device::{AppServiceClient, IndigoHidClient, UniversalHidServiceClient}, ReadWrite, RsdService as _};
 use std::{ffi::c_char, fmt::Write as _, sync::Mutex, time::{Duration, Instant}};
 
 type Ax = Session<Box<dyn ReadWrite>>;
@@ -131,9 +131,15 @@ unsafe fn fetch(ctx:*mut FlightContext,dev:*mut RRDevice,timeout_ms:u32,whole:bo
             state.way=Some(way(&device.link.lock().unwrap_or_else(|e|e.into_inner()),key)?);
         }
         let rem=budget.checked_sub(start.elapsed()).ok_or("timeout")?;
+        let stop=Stop(state.way.as_ref().ok_or("ax-unavailable")?.stop.0);
         device.runtime.block_on(async {
             let look=async {if whole {elements(&mut state,rem).await} else {read(&mut state,rem).await}};
-            tokio::time::timeout(rem,look).await.map_err(|_|"timeout")?.map_err(str::to_owned)
+            // A call that ended doesn't wait for a slow page.
+            let ended=async {while !stop.raised() {tokio::time::sleep(Duration::from_millis(40)).await}};
+            tokio::select! {
+                answer=tokio::time::timeout(rem,look) => answer.map_err(|_|"timeout")?.map_err(str::to_owned),
+                ()=ended => Err("stopped".to_owned()),
+            }
         })
     });
     match answer {Ok(s)=>c_string(s),Err(reason)=>error(&reason)}
@@ -160,6 +166,22 @@ pub unsafe extern "C" fn flight_context_read(ctx:*mut FlightContext,dev:*mut RRD
 #[no_mangle]
 pub unsafe extern "C" fn flight_elements_read(ctx:*mut FlightContext,dev:*mut RRDevice,ms:u32)->*mut c_char{
     unsafe{fetch(ctx,dev,ms,true)}
+}
+
+/// Ends iOS's own screen reader helper, which iOS starts again for the next
+/// lookup. When it hangs, every new channel hangs with it, for every tool.
+/// From Mobile Dive.
+/// # Safety
+/// The device is live.
+#[no_mangle]
+pub unsafe extern "C" fn flight_context_heal(dev:*mut RRDevice)->bool {
+    let Some(device)=(unsafe{dev.as_ref()}) else {return false};
+    super::flight_names::ask(device,4000,|mut handle,mut handshake| async move {
+        let mut apps=AppServiceClient::connect_rsd(&mut handle,&mut handshake).await.ok()?;
+        let helper=apps.list_processes().await.ok()?.into_iter().find(|p|p.executable_url.as_ref().is_some_and(|url|url.relative.ends_with("/AccessibilityAudit.framework/Support/axauditd")))?;
+        apps.send_signal(helper.pid,9).await.ok()?;
+        Some(())
+    }).is_some()
 }
 
 /// Opens the touch and key channels before the first action needs them. Sends

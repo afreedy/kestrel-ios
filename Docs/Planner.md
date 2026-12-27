@@ -26,7 +26,9 @@ A plan is plain text, one JSON object to a line (`PlanStep`, `PlanPrompt`). No s
 
 ## Local actions
 
-With Instant commands enabled, the iPhone and iPad can open apps, scroll, repeat a recent scroll and use visible controls locally. Try “Show General settings” or “Open Accessibility settings” on a new device. Kestrel has built-in paths for General, About, Accessibility and Battery. Each page must pass its screen check. If a step fails, the planner gets the attempted steps and a fresh picture.
+With Instant commands enabled, the iPhone and iPad can open apps, scroll, repeat a recent scroll and use visible controls locally. Try “Show General settings” or “Open Accessibility settings” on a new device. Each page must pass its screen check. If a step fails, the planner gets the attempted steps and a fresh picture.
+
+Settings pages such as Bluetooth, Wi-Fi, Battery and Siri open directly by their address, without the AI. Say “Open Bluetooth settings” or “Show Battery in Settings”. Kestrel checks for words that only that page shows. If they don’t appear, for example because your region names them differently, the planner carries on from there. The addresses are from Mobile Dive.
 
 On Mac, standalone commands can open an app, scroll, use a supported shortcut in the frontmost browser or press a uniquely matched accessibility control. A repeat scroll expires after 15 seconds or when the foreground app changes.
 

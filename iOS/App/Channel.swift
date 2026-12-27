@@ -73,10 +73,12 @@ struct UnconfirmedInput: Error {}
 enum Gesture:Codable, Equatable {
     case tap(Double,Double), hold(Double,Double,Double), drag(Double,Double,Double,Double,Double), text(String), enter, erase
     case home, spotlight, switcher, open(String)
+    /// A page of Settings, by an address in `SettingsAddress`.
+    case page(String)
     /// Long enough for iOS to open a menu.
     static let press=0.9
     var navigation:Bool {
-        switch self {case .home,.spotlight,.switcher,.open:return true;default:return false}
+        switch self {case .home,.spotlight,.switcher,.open,.page:return true;default:return false}
     }
     var types:Bool {
         switch self {case .text,.enter,.erase:return true;default:return false}
@@ -140,9 +142,40 @@ enum Gesture:Codable, Equatable {
         case let .drag(x,y,u,v,d):return good(x,y) && good(u,v) && (0.06...0.65).contains(d) && (x != u || y != v)
         case .text(let s):return !LaunchName.reserved(s) && (1...128).contains(s.utf8.count) && !s.unicodeScalars.contains{CharacterSet.controlCharacters.contains($0)}
         case .open(let name):return LaunchName.valid(name)
+        case .page(let address):return SettingsAddress.all.contains{$0.address==address}
         case .home,.spotlight,.switcher,.enter,.erase:return true
         }
     }
+}
+/// The pages of Settings that iOS opens by address. The addresses are from Mobile Dive.
+struct SettingsAddress: Equatable {
+    let names:[String], address:String
+    /// Words this page shows and the list of Settings doesn't, since that names most
+    /// pages. Seen on an iPhone and an iPad on 27.2. Where a region or a version says
+    /// something else, the planner goes on from the page.
+    let shows:String
+    init(_ names:[String],_ address:String,shows:String) {self.names=names;self.address=address;self.shows=shows}
+    static let all:[Self]=[
+        .init(["bluetooth"],"prefs:root=Bluetooth",shows:"My Devices"),
+        .init(["wi-fi","wifi","wi fi"],"prefs:root=WIFI",shows:"Ask to Join Networks"),
+        .init(["battery"],"prefs:root=BATTERY_USAGE",shows:"Battery Percentage"),
+        .init(["display","display & brightness","display and brightness","brightness"],"prefs:root=DISPLAY",shows:"True Tone"),
+        .init(["sound","sounds","sounds & haptics","sounds and haptics"],"prefs:root=Sounds",shows:"Ringtone"),
+        .init(["notification","notifications"],"prefs:root=NOTIFICATIONS_ID",shows:"Scheduled Summary"),
+        .init(["cellular","mobile data","cellular data","mobile service"],"prefs:root=MOBILE_DATA_SETTINGS_ID",shows:"Network Provider"),
+        .init(["hotspot","personal hotspot"],"prefs:root=INTERNET_TETHERING",shows:"Allow Others to Join"),
+        .init(["general"],"prefs:root=General",shows:"AirDrop"),
+        .init(["focus","do not disturb"],"prefs:root=DO_NOT_DISTURB",shows:"Share Across Devices"),
+        .init(["storage","iphone storage","ipad storage"],"prefs:root=General&path=STORAGE_MGMT",shows:"Recommendations"),
+        .init(["software update"],"prefs:root=General&path=SOFTWARE_UPDATE_LINK",shows:"Automatic Updates"),
+        .init(["about","general about"],"prefs:root=General&path=About",shows:"Model Name"),
+        .init(["accessibility"],"prefs:root=ACCESSIBILITY",shows:"VoiceOver"),
+        .init(["location","location services"],"prefs:root=Privacy&path=LOCATION",shows:"Location Alerts"),
+        .init(["wallpaper"],"prefs:root=Wallpaper",shows:"Add New Wallpaper"),
+        .init(["control center"],"prefs:root=ControlCenter",shows:"Access Within Apps"),
+        .init(["siri"],"prefs:root=SIRI",shows:"Voice"),
+        .init(["appearance","dark mode"],"settings-navigation://com.apple.Settings.Appearance",shows:"Bold Text"),
+    ]
 }
 struct Input: Codable {
     let id:UUID

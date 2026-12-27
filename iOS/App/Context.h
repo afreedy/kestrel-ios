@@ -18,6 +18,13 @@ char *flight_context_read(FlightContext *, RRDevice *, uint32_t timeout_ms);
 // this phone. Never what a field holds. Same rules as the call above.
 char *flight_elements_read(FlightContext *, RRDevice *, uint32_t timeout_ms);
 
+// End iOS's own screen reader helper after it stopped answering. iOS starts it
+// again for the next lookup.
+bool flight_context_heal(RRDevice *);
+
+// Open one page of Settings by its address. JSON {"ok":true} once iOS took it.
+char *flight_open_page(RRDevice *, const char *address);
+
 // Which of the phone's own screens is lit, its size and how it is turned. Safe
 // beside inputs. Notes a fold, so the next touch goes to the lit screen.
 char *flight_screen_read(RRDevice *, uint32_t timeout_ms);
