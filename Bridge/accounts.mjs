@@ -13,7 +13,7 @@ const read = file => { try { return JSON.parse(readFileSync(file, 'utf8')); } ca
 const folders = at => { try { return readdirSync(at, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return []; } };
 const safe = name => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const title = word => word ? word[0].toUpperCase() + word.slice(1) : '';
-const own = (user, maker) => join(user, 'Library/Application Support/Mobile Dive/accounts', maker);
+const own = (user, maker) => join(user, process.platform === 'win32' ? 'AppData/Local/Kestrel/accounts' : 'Library/Application Support/Mobile Dive/accounts', maker);
 
 /** Whose sign-in a Codex folder holds. Only the name and plan are taken out of it. */
 function codexOwner(home) {
@@ -67,7 +67,7 @@ export function claudeEnv(config) {
   return config ? { ...env, CLAUDE_CONFIG_DIR: config } : env;
 }
 /** With a home of its own, Antigravity keeps the sign-in in a file there. */
-export const agyEnv = home => ({ ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...(home ? { HOME: home } : {}) });
+export const agyEnv = home => ({ ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...(home ? { HOME: home, ...(process.platform === 'win32' ? { USERPROFILE: home } : {}) } : {}) });
 
 function named(list) {
   const used = new Set();
@@ -85,7 +85,8 @@ export class Accounts {
   running = new Map(); known = null;
   constructor(find, make) { this.find = find; this.make = make; }
   async accounts(fresh = false) {
-    if (!fresh && this.known) return this.known;
+    // Nobody signed in isn't worth remembering: they may be doing it now.
+    if (!fresh && this.known?.length) return this.known;
     return this.known = await this.find();
   }
   /** Never another account than the one that was asked for. */

@@ -86,6 +86,7 @@ Read [Privacy](PRIVACY.md) and [Security](SECURITY.md) for the details.
 | [Planner and Mac bridge](Docs/Planner.md) | How requests are planned, checked and sent |
 | [Architecture](Docs/Architecture.md) | Pairing, the local route, capture and input |
 | [Kestrel on a Mac](Docs/Mac.md) | Building and using the Mac app |
+| [Kestrel on Windows](Windows/README.md) | Installing, using and building the Windows app |
 | [Development](Docs/Development.md) | Tests, releases and working on the code |
 
 ## On a Mac
@@ -93,6 +94,10 @@ Read [Privacy](PRIVACY.md) and [Security](SECURITY.md) for the details.
 The same kestrel can work your Mac: press Control + Option + K and say what you want. It is newer than the iPhone app. See [Kestrel on a Mac](Docs/Mac.md).
 
 The [Kestrel MCP tool](https://github.com/afreedy/kestrel) is something else. It lets an agent on your Mac use an iPhone over USB or Wi-Fi.
+
+## On Windows
+
+There is a native app for Windows 11 too: press Ctrl + Alt + K and say what you want. It is the newest of them. See [Kestrel on Windows](Windows/README.md).
 
 ## License
 
