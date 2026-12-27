@@ -23,11 +23,6 @@
 | **Mac** | Apple Silicon, macOS 26 | Control + Option + K | Newer. Used on a real Mac |
 | **Windows** | Windows 11 on x64 | Ctrl + Alt + K | The newest. Used on one laptop, mostly with Codex |
 
-Not proven yet:
-
-- ChatGPT sign-in and API keys on iPhone and iPad have passed offline tests only.
-- On Windows, Claude Code and Antigravity have answered a test question, but we haven't recorded a full task with either. Several displays and ARM PCs are untried. The app isn't code-signed, so Windows may warn you the first time.
-- Other people talking nearby can be taken as a request.
 
 ## What it does
 
