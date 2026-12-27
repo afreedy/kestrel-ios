@@ -1080,6 +1080,35 @@ import AVFAudio
         }
         return ["done":true,"commands":results,"plannerTurns":plan.counters["turns",default:0]]
     }
+    /// Learn a non-Settings route through the normal planner, then replay it after decoding the saved format.
+    func checkWorkflowMemory() async -> [String: Any] {
+        guard let plan = session as? PlanCall else { return ["done": true, "error": "Use Kestrel's planner"] }
+        plan.prepareCommandCheck()
+        defer { stop() }
+        plan.commandCheckPlan = [
+            #"{"do":"open","app":"Clock","expect":"Stopwatch","replay":true}"#,
+            #"{"do":"tap","on":"Stopwatch","expect":"Lap","replay":true}"#,
+            #"{"do":"done"}"#,
+        ]
+        func run(_ request: String) async -> Bool {
+            guard reply(request) else { return false }
+            let deadline = now + 15
+            while phase == .live, now < deadline, !Task.isCancelled {
+                if dive.asked == request, dive.over { return dive.done == 2 }
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            return false
+        }
+
+        let learned = await run("Show the Clock stopwatch")
+        try? plan.reloadCommandCheckMemory()
+        let before = plan.counters["turns", default: 0]
+        let replayed = learned ? await run("Please show the Clock stopwatch") : false
+        return ["done": true, "learned": learned && before == 1,
+                "replayed": replayed && plan.counters["recalled", default: 0] == 1,
+                "plannerTurnsOnRepeat": plan.counters["turns", default: 0] - before,
+                "verifiedSteps": dive.done, "failure": plan.commandCheckFailure ?? ""]
+    }
     #endif
     private var quietLimit:Double {QuietLimit.seconds(brain)}
     /// Hold the task still, or let it go on. The button in the Dynamic Island.

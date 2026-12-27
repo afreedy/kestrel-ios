@@ -15,10 +15,10 @@ If you set a backup, it gets the same when it takes over. With **Your Mac**, eve
 
 The code also contains two older ways to run a call, Skydive and an OpenRouter mix. They are hidden in the app. With those, your voice leaves the iPhone too, to OpenAI or ElevenLabs.
 
-## On the iPhone
+## On the iPhone and iPad
 
 - The pairing, keys and sign-ins are in the Keychain.
-- Remembered routes hold the steps of tasks that worked. Text you had it type is never remembered.
+- Workflow memory holds app names, UI labels, action types and checks from completed requests. Kestrel keeps it on the device and uses it as context for the chosen AI when a matching request needs planning. It omits screenshots, coordinates, typed text, URLs and final replies.
 - Reports you copy from **Details** hold fixed words and numbers, not names, screen contents or what you typed.
 
 ## Other connections
@@ -30,7 +30,7 @@ The code also contains two older ways to run a call, Skydive and an OpenRouter m
 
 ## On the Mac
 
-The Mac app keeps learned Settings routes in `~/Library/Application Support/Kestrel/routes.json`. Each device indexes routes by a fingerprint of your normalized request. The steps can include Settings labels and switch states. Routes stay on that device.
+The Mac app keeps learned workflows in `~/Library/Application Support/Kestrel/routes.json`. Each device indexes routes by a fingerprint of your normalized request. It saves the same workflow details as the iPhone and iPad and supplies them to the chosen AI when needed. There is no sync between devices.
 
 The bridge keeps its key in `~/Library/Application Support/Mobile Dive`. The iPhone gets the names, email addresses and plans of your signed-in accounts so you can pick one. It never gets their tokens.
 

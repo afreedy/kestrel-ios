@@ -32,6 +32,7 @@ struct MacStep: Equatable, Sendable {
     var act: Act
     var check: Check?
     var line = ""
+    var replay = false
 
     var ends: Bool { switch act { case .ask, .answer, .done, .ignore, .hangUp: true; default: false } }
     var acts: Bool { switch act { case .open, .url, .click, .set, .type, .keys, .menu, .scroll, .drag: true; default: false } }
@@ -120,7 +121,7 @@ struct MacStep: Equatable, Sendable {
                 }
             } else { throw Refused(why: "expect is text, or one of shows, gone, on and off.") }
         }
-        return MacStep(act: act, check: check, line: line)
+        return MacStep(act: act, check: check, line: line, replay: body["replay"] as? Bool == true)
     }
 
     /// The step as its owner reads it. Nil when there is nothing to watch.

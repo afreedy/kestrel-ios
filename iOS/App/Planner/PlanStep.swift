@@ -44,6 +44,7 @@ struct PlanStep: Equatable, Sendable {
     var check: Check?
     /// The line as the model wrote it, for its own history.
     var line = ""
+    var replay = false
 
     var ends: Bool {
         switch act { case .ask, .answer, .done, .ignore, .hangUp: true; default: false }
@@ -154,7 +155,7 @@ struct PlanStep: Equatable, Sendable {
                 }
             } else { throw Refused(why: "expect is text, or one of shows, gone, on and off.") }
         }
-        return PlanStep(act: act, check: check, line: line)
+        return PlanStep(act: act, check: check, line: line, replay: body["replay"] as? Bool == true)
     }
 }
 

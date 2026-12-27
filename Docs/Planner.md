@@ -39,7 +39,7 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 - A step that was sent is never sent again. If its check fails, the model is told it was sent but not confirmed.
 - A request has no fixed number of steps. It ends when at least twelve answers in a row and a minute changed nothing, when there is no picture for 20 seconds, or after 400 answers.
 - “Done” needs a check that came true or a screen that changed. An answer needs a picture from after the last step.
-- Each device remembers up to 100 successful Settings routes. The saved steps use labels and checks. Kestrel strips coordinates, typed text and final replies. Two consecutive failures discard a learned route.
+- iPhone, iPad and Mac each remember up to 100 completed workflows, including workflows in third-party apps. When the request matches, Kestrel can replay a verified route that starts by opening a named app and uses checked navigation or explicit switch states. Other workflows give the planner the previous UI steps to adapt to the current screen and request. Saved steps omit coordinates, typed text, URLs and final replies. Two consecutive replay failures retire the automatic route and retain the steps as planner context.
 
 ## Services
 

@@ -12,10 +12,16 @@ import Foundation
     private(set) var mayRejoin = true
     #if DEBUG
     var checkingLocalCommands = false
+    var commandCheckPlan: [String]?
     private(set) var commandCheckFailure: String?
     func prepareCommandCheck() {
         checkingLocalCommands = true
         memory = RouteMemory()
+    }
+
+    /// Exercise the persisted format without replacing the owner's routes.
+    func reloadCommandCheckMemory() throws {
+        memory = try JSONDecoder().decode(RouteMemory.self, from: JSONEncoder().encode(memory))
     }
     #endif
     private let line: ModelLine
@@ -481,7 +487,8 @@ import Foundation
         let during = work == nil ? [] : job
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
-        let promptText = PlanPrompt.asked(words, during: during) + "\nThe screen now:"
+        let promptText = PlanPrompt.asked(words, during: during)
+            + (during.isEmpty ? memory.plannerContext(words) : "") + "\nThe screen now:"
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, promptText: String)? in
             guard let self, let image = await self.picture(), !Task.isCancelled else { return nil }
@@ -668,6 +675,7 @@ import Foundation
             if request == nil { request = history.last }
         }
 
+        if standalone, route == nil { text += memory.plannerContext(words) }
         if let route {
             guard await outside(after: Self.look), !Task.isCancelled else { return blind() }
             counters["recalled", default: 0] += 1
@@ -702,7 +710,7 @@ import Foundation
         }
 
         #if DEBUG
-        if checkingLocalCommands { return }
+        if checkingLocalCommands, commandCheckPlan == nil { return }
         #endif
         var strikes = 0, steps = 0, headway = Headway(at: now), blanks = Blanks(), screens = Screens()
         var ready = opened == nil && all.isEmpty ? await takeEarly(words) : nil
@@ -772,8 +780,25 @@ import Foundation
                     queue = given.queue
                     producer = given.producer
                 } else {
-                    let answer = line.ask(ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true, device: DeviceForm.name),
-                                                    messages: history + [.init(owner: true, sentPrompt, image: image?.small)]))
+                    let turn = ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true, device: DeviceForm.name),
+                                         messages: history + [.init(owner: true, sentPrompt, image: image?.small)])
+                    let answer: AsyncThrowingStream<String, Error>
+                    #if DEBUG
+                    if checkingLocalCommands, let script = commandCheckPlan {
+                        answer = AsyncThrowingStream { stream in
+                            stream.yield(script.joined(separator: "\n"))
+                            stream.finish()
+                        }
+                        commandCheckPlan = nil
+                    } else if checkingLocalCommands {
+                        answered = true
+                        return
+                    } else {
+                        answer = line.ask(turn)
+                    }
+                    #else
+                    answer = line.ask(turn)
+                    #endif
                     let q = PlanLineQueue()
                     queue = q
                     producer = Task {
@@ -848,7 +873,10 @@ import Foundation
                     answered = true
                     let kept = all.filter { if case .look = $0.step.act { !$0.outcome.fine } else { true } }
                     // Half a request, or two mixed together, is no route to repeat.
-                    if unfinished.isEmpty { memory.learn(words, kept.map(\.step), outcomes: kept.map(\.outcome)); saveMemory() }
+                    if canActLocally, unfinished.isEmpty {
+                        memory.learn(words, kept.map(\.step), outcomes: kept.map(\.outcome))
+                        saveMemory()
+                    }
                     note("done in \(steps) steps", since: started)
                     if !said.isEmpty { tell(said) }
                     return

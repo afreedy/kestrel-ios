@@ -235,6 +235,70 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(restored == memory)
     }
 
+    @Test func workflowsInOtherAppsKeepGuardedReplayAndRedactedPlanningContext() throws {
+        let finder = [
+            #"{"do":"open","app":"Finder","expect":"Favorites","replay":true}"#,
+            #"{"do":"click","on":"Applications","expect":"Utilities","replay":true,"at":[100,100]}"#,
+            #"{"do":"done","text":"Applications is open."}"#,
+        ]
+        var memory = RouteMemory()
+        #expect(MacRecipes.replayable(try finder.map(MacStep.read)))
+        memory.store("Show Applications in Finder", lines: finder)
+        let replay = try #require(MacRecipes.recall("Show Applications in Finder", from: memory))
+        #expect(replay[1].act == .click(.init(words: "Applications"), .left))
+
+        let search = [
+            #"{"do":"open","app":"Safari"}"#,
+            #"{"do":"url","url":"https://example.com/private"}"#,
+            #"{"do":"type","into":"Search","text":"private test payload","expect":"Results"}"#,
+            #"{"do":"done","text":"private test result"}"#,
+        ]
+        #expect(try !MacRecipes.replayable(search.map(MacStep.read)))
+        memory.store("Search in Safari", lines: search, replay: false)
+        #expect(MacRecipes.recall("Search in Safari", from: memory) == nil)
+        let context = memory.plannerContext("Search in Safari")
+        #expect(context.contains("Safari"))
+        #expect(context.contains("Results"))
+        #expect(!context.contains("private"))
+        #expect(!context.contains("example.com"))
+    }
+
+    @Test func completedClockWorkflowReplaysInAFreshCall() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "routes.json")
+        let body = FakeBody()
+        body.acceptsLocalCommands = true
+        let live = ProcessInfo.processInfo.environment["KESTREL_TEST_MAC_WORKFLOW"] == "1"
+        let hands: any MacBodyControl = live ? MacBody() : body
+        let brain = FakeBrain(), state = CallState()
+        brain.handler = { _, _ in
+            FakeBrain.lines([
+                #"{"do":"open","app":"Clock","expect":"Stopwatch","replay":true}"#,
+                #"{"do":"click","on":"Stopwatch","expect":"Lap","replay":true}"#,
+                #"{"do":"done"}"#,
+            ])
+        }
+
+        let learn = MacCall(body: hands, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice(), recipeFile: file)
+        defer { learn.hangUp() }
+        await learn.start()
+        learn.say("Show the Clock stopwatch")
+        #expect(await waitUntil(timeout: live ? 16 : 3) { FileManager.default.fileExists(atPath: file.path) })
+        let saved = RouteMemory.load(from: file)
+        #expect(MacRecipes.recall("Show the Clock stopwatch", from: saved)?.count == 3)
+        #expect(brain.turns.count == 1)
+        learn.hangUp()
+
+        let repeatBrain = FakeBrain(), repeatState = CallState()
+        let replay = MacCall(body: hands, state: repeatState, brain: repeatBrain, ears: FakeEars(), voice: FakeVoice(), recipeFile: file)
+        defer { replay.hangUp() }
+        await replay.start()
+        replay.say("Please show the Clock stopwatch")
+        #expect(await waitUntil(timeout: live ? 16 : 3) { repeatState.steps == 2 && repeatState.phase == .listening })
+        #expect(repeatBrain.turns.isEmpty)
+    }
+
     @Test func normalMultiStepPlanAndConversationHistory() async {
         let body = FakeBody()
         let state = CallState()

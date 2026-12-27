@@ -124,7 +124,7 @@ enum ScreenFinder {
     }
     /// For a tap, the whole label has to match, or nearly all of it from the start.
     /// "Play" isn't "Playlists" and isn't "Play Next".
-    static func find(_ words: String, in items: [ScreenItem], near spot: CGPoint? = nil) -> Found {
+    static func find(_ words: String, in items: [ScreenItem], near spot: CGPoint? = nil, exact: Bool = false) -> Found {
         let wanted = plain(words)
         guard !wanted.isEmpty else {
             // Labels such as "+" have no letters.
@@ -133,6 +133,7 @@ enum ScreenFinder {
         }
         let top = DeviceForm.pad ? 0.026 : 0.055
         let body = items.filter { $0.box.midY > top }.map { ($0, plain($0.words)) }
+        if exact { return pick(body.filter { $0.1 == wanted }.map(\.0), near: nil) }
         for test in [
             { (label: String) in label == wanted },
             { alike($0) == alike(wanted) },
