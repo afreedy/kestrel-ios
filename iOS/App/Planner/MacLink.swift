@@ -343,12 +343,14 @@ enum MacLink {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
-                    let accounts = MacAccounts.saved.chosen
+                    let memory = kind == "memory"
+                    let accounts = memory ? [:] : MacAccounts.saved.chosen
                     for attempt in 0..<2 {
                         let (mux, reused) = try await acquire(pair)
+                        try Task.checkCancellation()
                         var received = 0
                         do {
-                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, accounts: accounts, rules: nil, firstTimeout: 75, nextTimeout: 40)
+                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, accounts: accounts, rules: nil, firstTimeout: memory ? 5 : 75, nextTimeout: memory ? 5 : 40)
                             for try await answer in stream {
                                 received += 1
                                 lastWay.withLock { $0 = mux.way }
@@ -360,7 +362,7 @@ enum MacLink {
                             }
                             throw ProviderFault(kind: .unreachable, code: "mac-cut")
                         } catch {
-                            let retryable = attempt == 0 && reused && received == 0 && !(error is CancellationError) && {
+                            let retryable = !memory && attempt == 0 && reused && received == 0 && !(error is CancellationError) && {
                                 guard let fault = error as? ProviderFault else { return true }
                                 return fault.kind == .unreachable
                             }()

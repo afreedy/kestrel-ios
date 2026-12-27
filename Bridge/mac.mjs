@@ -25,7 +25,7 @@ const biggest = 12_000_000, most = 4;
 const strangers = 8, strangerSize = 4_000_000, strangerTime = 30_000;
 
 /** `away` is the internet address the phone is told. `outside` is for the door that faces it. */
-export function serve(key, engines, { log = () => {}, away = '', outside = false, door = new Door(key), patience = strangerTime } = {}) {
+export function serve(key, engines, { log = () => {}, away = '', outside = false, door = new Door(key), patience = strangerTime, memory } = {}) {
   const unknown = new Set();
   let busy = 0;
   return createServer(socket => {
@@ -167,7 +167,11 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     // Which account to use for each maker, by the names `accounts` gave.
     const account = name => { const id = ask.accounts && Object.hasOwn(ask.accounts, name) ? ask.accounts[name] : undefined; if (id !== undefined && !/^[a-z0-9-]{1,60}$/.test(id)) throw new Error('account'); return id; };
     try {
-      if (ask.kind === 'accounts') {
+      if (ask.kind === 'memory') {
+        const message = Array.isArray(ask.messages) && ask.messages.length === 1 ? ask.messages[0] : null;
+        if (message?.owner !== true || message.image != null) throw new Error('service');
+        say({ text: memory ? memory.reply(message.text) : 'Shared memory is off on the Mac bridge.' });
+      } else if (ask.kind === 'accounts') {
         const all = await Promise.all(Object.entries(engines).map(async ([name, engine]) => (await engine.accounts?.(true).catch(() => []) ?? []).map(a => ({ maker: name, service: makers[name] ?? name, id: a.id, name: a.name, email: a.email, plan: a.plan }))));
         say({ accounts: all.flat() });
       } else if (ask.kind === 'models') {
@@ -236,7 +240,8 @@ function address() {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const port = Number(process.env.PORT || 8765), key = pairing(join(homedir(), 'Library/Application Support/Mobile Dive'));
+  const folder = join(homedir(), 'Library/Application Support/Mobile Dive');
+  const port = Number(process.env.PORT || 8765), key = pairing(folder);
   const host = process.env.HOST_NAME || address();
   if (!host) { console.error('Connect this Mac to Wi-Fi first.'); process.exit(1); }
   const engines = {
@@ -247,10 +252,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   // Set by Tools/anywhere.sh: the address Tailscale Funnel answers at, and the port here it hands on to.
   const away = process.env.AWAY || '', awayPort = Number(process.env.AWAY_PORT || port + 1), door = new Door(key);
   const log = line => console.log(new Date().toLocaleTimeString(), line);
-  const server = serve(key, engines, { log, away, door });
+  const memory = process.argv.includes('--shared-memory') || process.env.KESTREL_SHARED_MEMORY === '1'
+    ? (await import('./memory.mjs')).sharedMemory(join(folder, 'memory.sqlite'))
+    : undefined;
+  const server = serve(key, engines, { log, away, door, memory });
   if (away) {
     // The same door, so a question used at one can't be used again at the other.
-    const outer = serve(key, engines, { log: line => log(`away: ${line}`), away, outside: true, door });
+    const outer = serve(key, engines, { log: line => log(`away: ${line}`), away, outside: true, door, memory });
     outer.on('error', error => { console.error(`Away port ${awayPort}: ${error.message}`); process.exit(1); });
     outer.listen(awayPort, '127.0.0.1');
   }
@@ -264,5 +272,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (process.argv.includes('--copy')) { execFileSync('pbcopy', { input: link }); console.log('The link is on your clipboard. On the iPhone, open Your AI, Your Mac, and paste it.'); } else console.log('Paste this on the iPhone, under Your AI, Your Mac. Treat it like a password:\n\n' + link);
     console.log('');
   });
-  for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, () => { Object.values(engines).forEach(e => e.close()); process.exit(0); });
+  for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, () => { memory?.close(); Object.values(engines).forEach(e => e.close()); process.exit(0); });
 }

@@ -458,6 +458,7 @@ import Foundation
         #if DEBUG
         guard !checkingLocalCommands else { return }
         #endif
+        if SharedMemory.matches(words) { early?.cancel(); early = nil; return }
         guard ThermalEnvelope.shared.policy.allowPreemptive,
               alive, ahead == nil, early?.words != Self.plain(words),
               Steer.read(words) == nil, PhoneMove.opening(words) == nil else { return }
@@ -532,6 +533,8 @@ import Foundation
     /// The request being worked on, and what was heard since it began.
     private var job = [String]()
     private func begin(_ words: String, canActLocally: Bool = true) {
+        let personal = SharedMemory.matches(words)
+        if personal { early?.cancel(); early = nil }
         epoch &+= 1
         work?.cancel()
         let before = work, ahead = ahead, unfinished = work == nil ? [] : job, waiting = dive.paused
@@ -548,8 +551,20 @@ import Foundation
             dive.paused = false
             if !alive, unfinished.isEmpty { dive = DiveLog(asked: words) }
             guard await outside(after: 0) else { return blind() }
-            await follow()
-            await serve(words, ahead: ahead, during: unfinished, waiting: waiting, canActLocally: canActLocally)
+            if personal {
+                let answer: String
+                if let pair = MacPair.saved {
+                    answer = (try? await SharedMemory.reply(to: words, through: pair)) ?? SharedMemory.unavailable
+                } else {
+                    answer = SharedMemory.unpaired
+                }
+                guard !Task.isCancelled else { return }
+                tell(answer)
+                job = []
+            } else {
+                await follow()
+                await serve(words, ahead: ahead, during: unfinished, waiting: waiting, canActLocally: canActLocally)
+            }
             guard !Task.isCancelled else { return }
             if ignored { dive = DiveLog() } else { workedAt = now; dive.over = true }
             work = nil

@@ -5,6 +5,7 @@ import os
 protocol MacBrainServing: AnyObject, Sendable {
     func warm(rules: String) async
     func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error>
+    func memory(_ words: String) async -> String
     func models() async -> [ModelChoice]
     func explain(_ error: Error) -> String
     func close()
@@ -117,6 +118,14 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
             }
             feed.onTermination = { _ in task.cancel() }
         }
+    }
+
+    func memory(_ words: String) async -> String {
+        do {
+            let pair = try await ensureBridge()
+            try Task.checkCancellation()
+            return try await SharedMemory.reply(to: words, through: pair)
+        } catch { return SharedMemory.unavailable }
     }
 
     /// Lists available models from the local bridge for the settings window.

@@ -52,6 +52,7 @@ private final class FakeBrain: MacBrainServing, @unchecked Sendable {
     var closed = 0
     var turns = [ModelTurn]()
     var handler: ((ModelTurn, Int) -> AsyncThrowingStream<String, Error>)?
+    var memoryReply = SharedMemory.unpaired
 
     func warm(rules: String) async {
         lock.withLock { warmed += 1 }
@@ -68,6 +69,7 @@ private final class FakeBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func models() async -> [ModelChoice] { [] }
+    func memory(_ words: String) async -> String { memoryReply }
     func explain(_ error: Error) -> String { MacBrain.explainFault(error) }
     func close() { lock.withLock { closed += 1 } }
 
@@ -188,6 +190,19 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
 // MARK: - MacCall Tests
 
 @Suite @MainActor struct CallTests {
+    @Test func memoryQuestionsUseThePairedBridgeWithoutPlanning() async {
+        let body = FakeBody(), state = CallState(), brain = FakeBrain(), ears = FakeEars()
+        brain.memoryReply = "Your name is Jun."
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: FakeVoice())
+        await call.start()
+        ears.emit("What’s my name?", final: false, pause: true)
+        ears.emit("What’s my name?", final: true)
+        #expect(await waitUntil { state.reply == "Your name is Jun." })
+        #expect(brain.turns.isEmpty)
+        #expect(body.ran.isEmpty)
+        call.hangUp()
+    }
+
     @Test func exactCommandBypassesTheBrainAndUncertainInputIsNotReplayed() async {
         let body = FakeBody(), state = CallState(), brain = FakeBrain()
         body.acceptsLocalCommands = true

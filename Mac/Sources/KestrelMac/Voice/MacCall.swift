@@ -443,6 +443,7 @@ import os
     }
 
     private func planEarly(_ words: String) {
+        if SharedMemory.matches(words) { early?.cancel(); early = nil; return }
         let normalized = Self.plain(words)
         guard active, !normalized.isEmpty, early?.words != normalized, Steer.read(words) == nil else { return }
         if work == nil, !ends.waiting, body.acceptsLocalCommands,
@@ -565,6 +566,13 @@ import os
     }
 
     private func serve(_ words: String, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
+        if SharedMemory.matches(words) {
+            early?.cancel(); early = nil
+            state.phase = .thinking
+            let reply = await brain.memory(words)
+            if active, !Task.isCancelled { tell(reply) }
+            return
+        }
         var during = unfinished
         var text = MacPrompt.asked(words, during: during)
         var completed = Trace()

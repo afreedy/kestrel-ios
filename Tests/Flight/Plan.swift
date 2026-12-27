@@ -64,6 +64,13 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
 
 @main struct PlanChecks {
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--memory",
+           let link = ProcessInfo.processInfo.environment["KESTREL_TEST_PAIR"] {
+            let words = CommandLine.arguments[2]
+            guard SharedMemory.matches(words) else { fatalError("The call would send this request to the planner") }
+            print(try await SharedMemory.reply(to: words, through: MacPair(link)))
+            return
+        }
         format()
         finder()
         await executor()

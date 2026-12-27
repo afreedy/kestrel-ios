@@ -82,6 +82,32 @@ A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi.
 - The Mac has to be awake and online. The bridge keeps it awake while plugged in with the lid open.
 - On cellular alone, iOS still needs Airplane Mode for a moment when a session starts.
 
+## Shared memory
+
+The Mac bridge can keep one memory for your Mac, iPhone, iPad and PC. To turn it on, use Node.js 24 or newer on the host Mac. Close Kestrel for Mac and stop any bridge already running on port 8765 before starting this one:
+
+```sh
+node Bridge/mac.mjs --shared-memory --copy
+```
+
+Open Kestrel for Mac again. On the iPhone and iPad, paste the link in **Settings → Your AI → Your Mac**. You can still choose another AI for planning. On Windows, choose **Settings → Shared memory → Paste link**. Treat the link like a password. Every device paired to this bridge can read, add and clear its shared memories.
+
+Try these phrases in a call:
+
+| To | Say |
+| --- | --- |
+| Save or update your name | “My name is Jun” |
+| Save a dated activity | “Yesterday I baked bread”, or “Today I baked bread” |
+| Save another fact | “Remember that I prefer oolong” |
+| Recall your name | “What’s my name?” |
+| Recall an activity | “What did I do yesterday?”, “What did I do two days ago?”, or “What did I do on 2026-12-26?” |
+| Recall notes | “What do you remember?”, or “What do you remember about oolong?” |
+| Clear shared memory | “Forget my name”, or “Forget all my shared memories” |
+
+Dates follow the host Mac’s calendar. At midnight a saved activity keeps its original date. Date and topic queries return up to five matches. Kestrel saves only the facts and dated statements you give it through these phrases. Ordinary calls keep using your chosen AI.
+
+Keep the bridge awake and reachable when you save or recall a memory. To use an existing [Funnel setup](#from-anywhere) with memory, run `KESTREL_SHARED_MEMORY=1 bash Tools/anywhere.sh`. For a Windows PC on another network, append `&a=<Funnel hostname>` to the clipboard link before choosing **Paste link**. Run the bridge without the flag, or rerun the Funnel setup without the variable, to turn memory access off. The database stays on the Mac.
+
 ## What is shared
 
 Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. Remembered routes stay on the iPhone.

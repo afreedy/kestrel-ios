@@ -36,6 +36,7 @@ public interface IChoices
     /// <summary>Empty for the model's own.</summary>
     string Effort { get; }
     IReadOnlyDictionary<string, string> Accounts { get; }
+    string? MemoryLink => null;
 }
 
 /// <summary>Code is allowance, key, account, busy, model, service, slow, node or bridge.</summary>
@@ -51,6 +52,7 @@ public interface IBrain
     void NewSession();
     Task WarmAsync(string rules);
     IAsyncEnumerable<string> AskAsync(ModelTurn turn, CancellationToken stop);
+    Task<string> MemoryAsync(string words, CancellationToken stop);
     string Explain(Exception error);
     void Close();
 }
@@ -127,7 +129,8 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
         var to = Ensure(); var answers = Channel.CreateUnbounded<JsonElement>(); long id; bool over = false;
         lock (gate) { id = ++next; waiting[id] = answers; }
         body["id"] = id;
-        if (choices.Accounts is { Count: > 0 } picked) body["accounts"] = new JsonObject(picked.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value)));
+        if (body["kind"]?.GetValue<string>() is "plan" or "models" or "warm" && choices.Accounts is { Count: > 0 } picked)
+            body["accounts"] = new JsonObject(picked.Select(p => KeyValuePair.Create(p.Key, (JsonNode?)p.Value)));
         try
         {
             await Send(to, body);
@@ -187,6 +190,24 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
                 foreach (var one in list.EnumerateArray())
                     found.Add(new(Text(one, "id"), Text(one, "name"), Text(one, "maker"), one.TryGetProperty("efforts", out var e) ? [.. e.EnumerateArray().Select(x => x.GetString()!)] : []));
         return found;
+    }
+    public async Task CheckMemoryLinkAsync(string link, CancellationToken stop)
+    {
+        if (link.Length is 0 or > 2048) throw new BrainFault("pair");
+        await foreach (var _ in Request(new JsonObject { ["kind"] = "pairMemory", ["link"] = link }, stop)) { }
+    }
+    public async Task<string> MemoryAsync(string words, CancellationToken stop)
+    {
+        stop.ThrowIfCancellationRequested();
+        if (choices.MemoryLink is not { } paired) return SharedMemory.Unpaired;
+        try
+        {
+            string reply = SharedMemory.Unavailable;
+            await foreach (var said in Request(new JsonObject { ["kind"] = "memory", ["link"] = paired, ["words"] = words }, stop))
+                reply = Text(said, "text");
+            return reply;
+        }
+        catch (BrainFault) { return SharedMemory.Unavailable; }
     }
     public async Task<List<Account>> AccountsAsync()
     {
