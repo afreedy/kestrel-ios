@@ -89,6 +89,8 @@ import Foundation
         NSWorkspace.shared.frontmostApplication.map { "\($0.processIdentifier)" }
     }
 
+    var foregroundBundle: String? { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
+
     func runLocal(_ command: MacCommand) async -> MacOutcome {
         switch command {
         case .repeatScroll: return .held("There is no recent scroll here.")

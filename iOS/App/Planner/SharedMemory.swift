@@ -20,11 +20,16 @@ import Foundation
     static let unpaired = "This device has no Mac to keep memories on. The owner can pair it in Settings, Shared memory."
 
     /// What goes to the bridge, and what comes back. Sending the same thing twice changes nothing.
-    struct Ask: Codable { var add = [MemoryFact](), drop = [String](), routes: [String: RouteMemory.Route]? }
+    struct Ask: Codable {
+        var add = [MemoryFact](), drop = [String]()
+        var routes: [String: RouteMemory.Route]?
+        var navigation: [NavigationMemory.Edge]?
+    }
     struct Reply: Codable {
         var on: Bool
         var facts: [MemoryFact]?
         var routes: [String: RouteMemory.Route]?
+        var navigation: [NavigationMemory.Edge]?
         var host: String?, away: String?
     }
     private struct Kept: Codable { var facts = [MemoryFact](), add = [MemoryFact](), drop = [String]() }
@@ -56,19 +61,19 @@ import Foundation
     }
 
     /// Delivers what is waiting and fetches the rest, one exchange at a time.
-    @discardableResult func sync(_ routes: [String: RouteMemory.Route]? = nil) async -> [String: RouteMemory.Route]? {
+    @discardableResult func sync(_ routes: [String: RouteMemory.Route]? = nil, navigation: [NavigationMemory.Edge]? = nil) async -> Reply? {
         let before = last
-        let work = Task { () -> [String: RouteMemory.Route]? in
+        let work = Task { () -> Reply? in
             await before?.value
-            return await exchange(routes)
+            return await exchange(routes, navigation: navigation)
         }
         last = Task { _ = await work.value }
         syncing += 1
         defer { syncing -= 1 }
         return await work.value
     }
-    private func exchange(_ routes: [String: RouteMemory.Route]?) async -> [String: RouteMemory.Route]? {
-        let sent = Ask(add: kept.add, drop: kept.drop, routes: routes)
+    private func exchange(_ routes: [String: RouteMemory.Route]?, navigation: [NavigationMemory.Edge]?) async -> Reply? {
+        let sent = Ask(add: kept.add, drop: kept.drop, routes: routes, navigation: navigation)
         defer { syncedAt = now }
         do {
             guard let reply = try await send(sent) else { state = .unpaired; return nil }
@@ -85,7 +90,7 @@ import Foundation
             let gone = Set(kept.drop)
             kept.facts = (gone.contains("all") ? [] : (reply.facts ?? []).filter { !gone.contains($0.id) }) + kept.add
             save()
-            return reply.routes
+            return reply
         } catch {
             state = .unreachable
             return nil

@@ -95,10 +95,15 @@ How it works:
 - The AI you chose gets the saved facts and today’s date with your requests, and has two steps of its own, `remember` and `forget`. No fixed phrases are needed. It also saves lasting things you mention about yourself without being asked to.
 - The list is one file on the Mac, up to 300 facts. When it is full the oldest go first.
 - Each iPhone and iPad keeps a copy. If the Mac is asleep it still knows what it knew, and delivers anything new when the Mac is back. The Mac has to be reachable for another device to hear about it.
-- With Shared memory on, workflows learned on an iPhone also go to your iPad, and the other way round. A workflow that fails twice on one device is dropped on that device only. Mac workflows stay on the Mac, because its screens are different.
 - Turning it off on the Mac stops every device from reading or saving. The file stays, so turning it on again brings everything back.
 
 Windows doesn’t have shared memory yet.
+
+## Navigation memory
+
+Kestrel learns individual moves in Clock and Settings, such as which control opens a page and what text verifies that you reached it. When you ask for something different, the planner can combine those moves from the current screen. Exact repeats can still use a guarded route without another planner call.
+
+With Shared memory on, iPhone and iPad exchange learned moves and exact routes through the Mac bridge. Mac navigation stays on the Mac. Only known app controls and page labels enter the navigation map. A move that fails twice is hidden on that device until it succeeds there again.
 
 ## What is shared
 

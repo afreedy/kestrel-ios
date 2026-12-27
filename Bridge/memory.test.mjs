@@ -59,6 +59,16 @@ test('the newest workflow wins and only routes are taken', t => {
   assert.equal('routes' in ask(), false);
 });
 
+test('navigation sync stores only mobile app indices and does not retain payload text', t => {
+  const { folder, ask } = home(t);
+  const move = { app: 0, from: 0, control: 3, to: 7 };
+  ask({ navigation: [move, { ...move, comment: 'private payload' }, null,
+    { ...move, app: 2 }, { ...move, to: 'private check' }, { app: 0, control: 2, to: 7 }] });
+  assert.deepEqual(ask({ navigation: [] }).navigation, [move]);
+  assert.doesNotMatch(readFileSync(join(folder, 'memory.json'), 'utf8'), /private/);
+  assert.equal('navigation' in ask(), false);
+});
+
 test('two devices share over the sealed bridge, through a restart', { skip: !swift, timeout: 60_000 }, async t => {
   const { folder } = home(t), key = Buffer.alloc(32, 42);
   const start = async () => {
@@ -73,8 +83,10 @@ test('two devices share over the sealed bridge, through a restart', { skip: !swi
       KESTREL_TEST_PAIR: `mobiledive://mac?h=127.0.0.1&p=${server.address().port}&k=${using.toString('base64url')}` }, timeout: 15_000,
   })).stdout;
   assert.match(await device('iphone', 'remember', 'The test word is Thor.'), /^saved/);
+  assert.match(await device('iphone', 'teach', 'Clock'), /Stopwatch/);
   server.close();
   server = await start();
+  assert.match(await device('ipad', 'navigate', 'Bring up the lap timer'), /Stopwatch/);
   assert.match(await device('ipad', 'list'), /The test word is Thor\./);
   assert.doesNotMatch(await device('stranger', 'list', '', Buffer.alloc(32, 34)), /Thor/);
   await device('ipad', 'forget', 'all');

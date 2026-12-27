@@ -703,6 +703,10 @@ import AVFAudio
             if log.working {self.heard=nil}
             self.activity.show(log)
         }
+        (service as? PlanCall)?.foregroundBundle = { [weak self] in
+            guard let self, self.ticket == id else { return nil }
+            return self.lastApp
+        }
         (service as? PlanCall)?.onHeard={ [weak self] words in
             guard let self,self.ticket==id else {return}
             self.heard=words
@@ -1085,15 +1089,19 @@ import AVFAudio
         guard let plan = session as? PlanCall else { return ["done": true, "error": "Use Kestrel's planner"] }
         defer { stop() }
         plan.deaf = true
+        let started = now
         guard reply(words) else { return ["done": true, "error": "The request was refused"] }
         let deadline = now + 60
         while phase == .live, now < deadline, !Task.isCancelled {
             if dive.asked == words, dive.over { break }
             try? await Task.sleep(for: .milliseconds(80))
         }
+        let elapsedMS = Int((now - started) * 1000)
         try? await Task.sleep(for: .seconds(2))
         return ["done": true, "finished": dive.over, "reply": lastAnswer ?? "", "steps": dive.done,
-                "plannerTurns": plan.counters["turns", default: 0], "recalled": plan.counters["recalled", default: 0]]
+                "plannerTurns": plan.counters["turns", default: 0], "recalled": plan.counters["recalled", default: 0],
+                "navigationHints": plan.counters["navigationHints", default: 0],
+                "navigationUpdates": plan.counters["navigationUpdates", default: 0], "elapsedMS": elapsedMS]
     }
     #endif
     private var quietLimit:Double {QuietLimit.seconds(brain)}

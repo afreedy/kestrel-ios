@@ -267,7 +267,7 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(restored == memory)
     }
 
-    @Test func workflowsInOtherAppsKeepGuardedReplayAndRedactedPlanningContext() throws {
+    @Test func workflowsInOtherAppsKeepGuardedReplay() throws {
         let finder = [
             #"{"do":"open","app":"Finder","expect":"Favorites","replay":true}"#,
             #"{"do":"click","on":"Applications","expect":"Utilities","replay":true,"at":[100,100]}"#,
@@ -288,11 +288,7 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(try !MacRecipes.replayable(search.map(MacStep.read)))
         memory.store("Search in Safari", lines: search, replay: false)
         #expect(MacRecipes.recall("Search in Safari", from: memory) == nil)
-        let context = memory.plannerContext("Search in Safari")
-        #expect(context.contains("Safari"))
-        #expect(context.contains("Results"))
-        #expect(!context.contains("private"))
-        #expect(!context.contains("example.com"))
+        #expect(memory.routes.count == 1)
     }
 
     @Test func completedClockWorkflowReplaysInAFreshCall() async throws {
