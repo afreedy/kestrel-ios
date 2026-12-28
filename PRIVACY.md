@@ -11,7 +11,7 @@ Kestrel for iPhone has no server of its own, no analytics and no accounts. What 
 | Pictures of the whole screen, including notifications | The AI you chose |
 | What was done so far in the request | The AI you chose |
 
-If you set a backup, it gets the same when it takes over. With **Your Mac**, everything goes sealed to your own Mac first, then to the service that Claude Code, Codex or Antigravity uses. Each service has its own rules on keeping and training on data.
+If you set a backup, it gets the same when it takes over. With **Your computer**, everything goes sealed to your own Mac or PC first, then to the service that Claude Code, Codex or Antigravity uses. Each service has its own rules on keeping and training on data.
 
 The code also contains two older ways to run a call, Skydive and an OpenRouter mix. They are hidden in the app. With those, your voice leaves the iPhone too, to OpenAI or ElevenLabs.
 
@@ -32,14 +32,14 @@ The code also contains two older ways to run a call, Skydive and an OpenRouter m
 
 The Mac app keeps learned workflows in `~/Library/Application Support/Kestrel/routes.json`. Each device indexes routes by a fingerprint of your normalized request. It saves the same workflow details as the iPhone and iPad and supplies them to the chosen AI when needed. Mac workflows stay on the Mac. iPhone and iPad share theirs only while Shared memory is on.
 
-The bridge keeps its key in `~/Library/Application Support/Mobile Dive`. The iPhone gets the names, email addresses and plans of your signed-in accounts so you can pick one. It never gets their tokens.
+The bridge keeps its key, and one key for each paired device with its name, in `~/Library/Application Support/Mobile Dive`. On a PC that is `%LOCALAPPDATA%\Kestrel\Phone`. The iPhone gets the names, email addresses and plans of your signed-in accounts so you can pick one. It never gets their tokens.
 
 ### Shared memory
 
-[Shared memory](Docs/Planner.md#shared-memory) is off by default. When it is on, facts you tell Kestrel are kept in `~/Library/Application Support/Mobile Dive/memory.json` on the Mac, readable by your Mac user, with a copy on each paired iPhone and iPad. They travel over the sealed pairing connection. **The AI you chose gets the saved facts with your requests**, so it can use them, and it decides what is worth saving. It is told never to save passwords, card numbers or codes. No pictures or sound are saved.
+[Shared memory](Docs/Planner.md#shared-memory) is off by default. When it is on, facts you tell Kestrel are kept in `memory.json` in that same folder on the computer, readable by your user there, with a copy on each paired iPhone and iPad. They travel over the sealed pairing connection. **The AI you chose gets the saved facts with your requests**, so it can use them, and it decides what is worth saving. It is told never to save passwords, card numbers or codes. No pictures or sound are saved.
 
 The same file holds workflows learned on your iPhone and iPad, in the form described above, so that one can use what the other learned.
 
-Every device paired to that Mac can read, add and remove facts. Remove one under **Settings → Shared memory** on an iPhone or iPad, or tell Kestrel to forget it. “Forget everything about me” clears the facts.
+Every device paired to that computer can read, add and remove facts. Remove one under **Settings → Shared memory** on an iPhone or iPad, or tell Kestrel to forget it. “Forget everything about me” clears the facts.
 
 To remove everything, see [Remove](Docs/Setup.md#remove).

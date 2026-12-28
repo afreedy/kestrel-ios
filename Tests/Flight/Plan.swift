@@ -67,6 +67,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
     @MainActor static func device() async throws {
         let env = ProcessInfo.processInfo.environment, act = CommandLine.arguments[2], words = CommandLine.arguments[3]
         let pair = try MacPair(env["KESTREL_TEST_PAIR"]!)
+        if act == "pair" { print(try await pair.traded(id: words, name: words).key.base64URL); return }
         let notes = SharedMemory(file: URL(fileURLWithPath: env["KESTREL_TEST_FILE"]!)) { try await SharedMemory.ask($0, through: pair) }
         await notes.sync()
         switch act {
@@ -513,6 +514,10 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(try MacPair("mobiledive://mac?h=192.168.1.5&p=8765&k=\(key.base64URL)").port == 8765, "link")
         check(try MacPair("mobiledive://mac?h=a&p=1&k=\(key.base64URL)").tag == "17b2760320b0a43a", "announced name")
         for bad in ["", "https://mac?h=a&p=1&k=" + key.base64URL, "mobiledive://mac?h=a&p=99999&k=" + key.base64URL, "mobiledive://mac?h=a&p=1&k=AAAA"] { check((try? MacPair(bad)) == nil, "bad link") }
+        // A device's own key opens things; the computer's says which one it is.
+        let face = Data(repeating: 9, count: 32), code = try MacPair("mobiledive://mac?h=a&p=1&k=\(key.base64URL)&i=\(face.base64URL)")
+        check(code.key == key && code.greeting == face && code.tag != "17b2760320b0a43a", "a link with a code")
+        check((try? MacPair("mobiledive://mac?h=a&p=1&k=\(key.base64URL)&i=AAAA")) == nil, "half an identity")
         // Away from home.
         let link = "mobiledive://mac?h=a&p=1&k=\(key.base64URL)"
         let far = try MacPair(link + "&a=kestrel.example.ts.net"), old = Data(#"{"host":"a","port":1,"key":"\#(key.base64EncodedString())"}"#.utf8)

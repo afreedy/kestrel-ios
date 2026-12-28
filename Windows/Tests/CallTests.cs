@@ -41,6 +41,7 @@ sealed class FakeBrain(params object[] plans) : IBrain
     }
     public string Explain(Exception error) => Brain.Told(error);
     public void Close() { }
+    public Func<string, string?> Memory = _ => null; public Task<string?> MemoryAsync(string ask) => Task.FromResult(Memory(ask));
 }
 sealed class LateVoice : IVoice
 {
@@ -71,6 +72,22 @@ public class CallTests
     }
     static async Task Until(Func<bool> done) { var late = DateTime.UtcNow.AddSeconds(8); while (!done()) { if (DateTime.UtcNow > late) throw new TimeoutException("It never came to that."); await Task.Delay(5); } }
 
+    [Fact] public void RemembersForEveryDevice() => Pump.Run(async () =>
+    {
+        var asks = new List<string>(); var set = new Set("""{"do":"remember","text":"The owner's sister is called Mei."}""" + "\n" + """{"do":"done","text":"I'll remember that."}""");
+        set.Brain.Memory = ask => { asks.Add(ask); return """{"on":true,"facts":[{"id":"a1","text":"The owner likes tea."}]}"""; };
+        await set.Call.StartAsync(); set.Call.Say("my sister is called Mei"); await Until(() => set.State.Reply.Length > 0);
+        Assert.Contains("[a1] The owner likes tea.", set.Brain.Turns[^1].Messages[^1].Text); Assert.Contains("MEMORY", set.Brain.Turns[^1].Rules);
+        Assert.Contains(asks, a => a.Contains("\"add\":[{") && a.Contains("The owner's sister is called Mei.")); Assert.Empty(set.Body.Ran); Assert.Equal("I'll remember that.", set.State.Reply);
+    });
+    [Fact] public async Task MemorySaysWhenItIsOffAndRepeatsNothing()
+    {
+        var on = false; var notes = new Notes(_ => Task.FromResult<string?>(on ? """{"on":true,"facts":[]}""" : """{"on":false}"""));
+        Assert.Equal(Notes.Off, await notes.RememberAsync("x")); Assert.Contains(Notes.Off, notes.News([]));
+        on = true; Assert.Null(await notes.RememberAsync("x")); var news = notes.News([]); Assert.Contains("Nothing is saved yet.", news);
+        Assert.Equal("", notes.News([new(true, "hi" + news + "\nThe screen")])); Assert.Equal("Nothing saved has that id.", await notes.ForgetAsync("zz"));
+        Assert.NotNull(await new Notes(_ => throw new BrainFault("service")).RememberAsync("x"));
+    }
     [Fact] public void DoesWhatWasSaid() => Pump.Run(async () =>
     {
         var s = new Set("{\"do\":\"open\",\"app\":\"Notepad\"}\n{\"do\":\"look\"}", "{\"do\":\"done\",\"text\":\"Notepad is open.\"}");

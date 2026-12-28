@@ -25,6 +25,9 @@ public abstract record Act
     public sealed record Wait(string? For, double Seconds) : Act;
     public sealed record LookAgain : Act;
     public sealed record Say(string Text) : Act;
+    /// <summary>For every device its owner has. Nothing on the screen changes.</summary>
+    public sealed record Remember(string Text) : Act;
+    public sealed record Forget(string Id) : Act;
     // These end a request.
     public sealed record Ask(string Text) : Act;
     public sealed record Answer(string Text) : Act;
@@ -102,6 +105,8 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
             case "wait": act = new Act.Wait(words("for"), Math.Clamp(number("seconds") ?? 3, 0.2, 30)); break;
             case "look": act = new Act.LookAgain(); break;
             case "say": act = new Act.Say(told()); break;
+            case "remember": act = new Act.Remember(Cut(told(), 500)); break;
+            case "forget": act = new Act.Forget(words("id") ?? throw new Refused("Give the id of the fact, or \"all\".")); break;
             case "ask": act = new Act.Ask(told()); break;
             case "answer": act = new Act.Answer(told()); break;
             case "done": act = new Act.Done(Cut(words("text") ?? "", 4000)); break;
@@ -132,6 +137,8 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
             static string named(string verb, Target t) => t.Words is { } w ? $"{verb} {w}" : $"{verb} here";
             return Act switch
             {
+                Act.Remember => "Remember that",
+                Act.Forget => "Forget that",
                 Act.Open a => $"Open {a.App}",
                 Act.Url a => $"Open {a.Address.Host}",
                 Act.Click a => named(a.Kind switch { ClickKind.Left => "Click", ClickKind.Right => "Right-click", _ => "Double-click" }, a.On),

@@ -18,12 +18,14 @@ enum MacFlightPalette {
 /// Locates bundled art, fonts, and Metal shaders, falling back to repo paths when run via `swift run`.
 enum MacResources {
     private static let repoRoot: URL? = {
+        #if DEBUG
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         for _ in 0..<8 {
             let probe = dir.appendingPathComponent("iOS/App/Art/bird.webp")
             if FileManager.default.fileExists(atPath: probe.path) { return dir }
             dir.deleteLastPathComponent()
         }
+        #endif
         return nil
     }()
 

@@ -11,6 +11,8 @@ struct FlightGuide: View {
     /// Opens the page about OpenRouter, the other account that works.
     let router: () -> Void
     let providers: () -> Void
+    /// Shows how to connect the AI on the owner's computer.
+    let computer: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @Environment(\.scenePhase) private var scene
@@ -28,7 +30,7 @@ struct FlightGuide: View {
     private var step: Int { !device.paired || device.pairing || repair ? 1 : (verified ? 3 : 2) }
     private var title: String {
         if device.pairing || device.busy { return device.title }
-        if let fault { return fault.title }
+        if let fault { return fault.title.here }
         if repair && !busy { return "Pair this \(DeviceForm.name) again" }
         if model.signingIn { return "Finish signing in" }
         if let t = model.supportStep.title { return t }
@@ -40,7 +42,7 @@ struct FlightGuide: View {
     }
     private var subtitle: String {
         if device.pairing || device.busy { return device.info }
-        if let fault { return fault.message }
+        if let fault { return fault.message.here }
         if repair && !busy {
             return
                 "\(DeviceForm.os) didn’t accept the saved pairing. Your AI stays connected."
@@ -70,9 +72,9 @@ struct FlightGuide: View {
         if !device.paired { return "Pairing stays on your \(DeviceForm.name). " + files }
         if offer { return "20.5 MB from GitHub or jsDelivr. Apple receives device details to approve setup." }
         if verified && !model.signedIn {
-            return model.brain == .skydive ? "Independent app. Sign-in may say Codex." : "Independent app."
+            return model.brain == .skydive ? "Independent app. Sign-in may say Codex." : model.brain == .plan ? "Kestrel can use the Claude Code, Codex or Antigravity you’re signed in to on your Mac or PC. Independent app." : "Independent app."
         }
-        if complete { return "\(DeviceForm.os) asks to share your screen each time you start. Turn on Microphone and choose Share Entire Screen." }
+        if complete { return "During a call your AI sees the whole screen, notifications too. Kestrel can send, buy and delete without asking you again, so watch the first few tasks.\n\n\(DeviceForm.os) asks to share your screen each time you start. Turn on Microphone and choose Share Entire Screen." }
         return "Uses a local VPN, which may disconnect yours. " + files
     }
     private var mood: BirdMood { busy ? .working : complete ? .done : .low }
@@ -105,7 +107,9 @@ struct FlightGuide: View {
                 if let fault {
                     HStack(spacing: 28) {
                         FaultDetailsButton(fault: fault, report: report)
-                        if fault.fix == .appSettings {
+                        if fault == .borrowedVPN {
+                            Button("Check again", action: check).accessibilityIdentifier("flight.recheck")
+                        } else if fault.fix == .appSettings {
                             Button("Try again") { device.paired ? check() : device.pair() }
                                 .accessibilityIdentifier("flight.recheck")
                         } else if device.paired && fault.fix != .retry && fault.fix != .prepare {
@@ -168,6 +172,14 @@ struct FlightGuide: View {
                     }
                 }
             }
+        } else if fault == .borrowedVPN {
+            // Whichever comes next is the big one.
+            if LoopbackApp.installed {
+                button("Add Kestrel’s profile", "loopback.profile") { UIApplication.shared.open(LoopbackApp.profile) }
+                other("Get Clash Mi", "flight.loopback.store") { UIApplication.shared.open(LoopbackApp.store) }
+            } else {
+                button("Get Clash Mi", "loopback.store") { UIApplication.shared.open(LoopbackApp.store) }
+            }
         } else if let fault, fault.fix != .none {
             switch fault.fix {
             case .pair: button("Pair again", "repair", action: device.pair)
@@ -196,7 +208,7 @@ struct FlightGuide: View {
     /// Either account is enough.
     @ViewBuilder private var accounts: some View {
         if model.brain == .plan {
-            button("Connect \(model.brain.account)", "connect") { if model.brain.asksOnPage { providers() } else { model.signIn() } }
+            button("Use the AI on my computer", "connect", action: computer)
             other("Use another AI", action: providers)
         } else if model.brain.routed {
             button("Connect OpenRouter", "connect", action: router)
@@ -206,10 +218,10 @@ struct FlightGuide: View {
             other("Use OpenRouter instead", action: router)
         }
     }
-    private func other(_ label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+    private func other(_ label: LocalizedStringKey, _ id: String = "flight.connect.other", action: @escaping () -> Void) -> some View {
         Button(label, action: action).font(.subheadline.weight(.medium)).foregroundStyle(.white)
             .buttonStyle(.plain).frame(minHeight: 44).contentShape(Rectangle())
-            .accessibilityIdentifier("flight.connect.other")
+            .accessibilityIdentifier(id)
     }
     private func check() {
         device.repairSuggested = false

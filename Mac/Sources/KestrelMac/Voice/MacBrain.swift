@@ -21,7 +21,6 @@ enum MacBrainFault: Error, Equatable, Sendable {
 
 enum MacMemoryFault: Error {
     case off
-    case network
 }
 
 /// Talks to the local bridge over 127.0.0.1:8765 using the sealed MacLink channel.
@@ -46,6 +45,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     private let lock = NSLock()
     private var sessionID = UUID().uuidString
     private var child: Process?
+    /// One told to stop, which still answers for a moment.
+    private var leaving: Process?
     private var ensureTask: Task<MacPair, Error>?
     private var closed = false
     /// Ends the kept bridge once nothing has used it for `idleLife`.
@@ -89,6 +90,9 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     /// Exposed for tests/diagnostics: true only when this instance spawned and owns the running bridge child.
     var ownsChildProcess: Bool { lock.withLock { child?.isRunning ?? false } }
+
+    /// As if it crashed.
+    func killChildForTest() { lock.withLock { child?.processIdentifier }.map { _ = kill($0, SIGKILL) } }
 
     /// Starts a fresh per-call session id so a new call doesn't inherit a prior call's thread.
     func resetSession() {
@@ -164,30 +168,58 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
     }
 
-    func startMemoryHost() async {
-        guard sharedMemoryEnabled else { return }
-        do { _ = try await ensureBridge() }
-        catch { Self.log.notice("shared memory host failed: \(self.faultCode(error), privacy: .public)") }
+    private var phonesSetting: URL {
+        keyFile.deletingLastPathComponent().appendingPathComponent("phones")
     }
 
-    func memoryPairingLink() async throws -> String {
-        lock.withLock { closed = false }
-        let pair = try await ensureBridge()
-        let status = try await SharedMemory.ask(.init(), through: pair)
-        guard status.on else { throw MacMemoryFault.off }
-        guard let host = status.host, !host.isEmpty else { throw MacMemoryFault.network }
-        let key = pair.key.base64EncodedString().replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        var link = URLComponents()
-        link.scheme = "mobiledive"
-        link.host = "mac"
-        link.queryItems = [.init(name: "h", value: host), .init(name: "p", value: String(pair.port)), .init(name: "k", value: key)]
-        if let away = status.away, MacPair.place(away) != nil {
-            link.queryItems?.append(.init(name: "a", value: away))
-        }
-        guard let url = link.string else { throw MacMemoryFault.network }
-        return url
+    /// Whether iPhones and iPads may plan through this Mac. The bridge then runs as long as the app does.
+    var phonesEnabled: Bool {
+        (try? String(contentsOf: phonesSetting, encoding: .utf8)) == "on"
     }
+
+    func setPhones(_ enabled: Bool) async throws {
+        try Data((enabled ? "on" : "off").utf8).write(to: phonesSetting, options: .atomic)
+        guard enabled else {
+            if !stays { rest() }
+            return
+        }
+        lock.withLock { closed = false }
+        do { _ = try await ensureBridge() } catch {
+            try Data("off".utf8).write(to: phonesSetting, options: .atomic)
+            throw error
+        }
+    }
+
+    /// Something other than a call needs the bridge.
+    private var stays: Bool { sharedMemoryEnabled || phonesEnabled }
+
+    func startHost() async {
+        guard stays else { return }
+        do { _ = try await ensureBridge() }
+        catch { Self.log.notice("bridge host failed: \(self.faultCode(error), privacy: .public)") }
+    }
+
+    /// An iPhone or iPad with a key of its own.
+    struct Device: Decodable, Identifiable, Equatable { let id, name: String }
+    private struct Desk: Decodable { var link: String?; var devices: [Device]? }
+
+    /// Only the app on this Mac may ask the bridge these.
+    private func desk(_ kind: String, _ words: String = "") async throws -> Desk {
+        lock.withLock { closed = false }
+        let turn = ModelTurn(rules: "", messages: [.init(owner: true, words)])
+        for try await answer in MacLink.ask(try await ensureBridge(), kind: kind, turn, model: "", effort: nil) {
+            if case .text(let json) = answer { return try JSONDecoder().decode(Desk.self, from: Data(json.utf8)) }
+        }
+        throw ProviderFault(kind: .service, code: kind)
+    }
+
+    /// A link that pairs one device, once, within ten minutes. It works like a password until then.
+    func pairingLink() async throws -> String {
+        guard let link = try await desk("code").link else { throw ProviderFault(kind: .service, code: "code") }
+        return link
+    }
+    func devices() async throws -> [Device] { try await desk("devices").devices ?? [] }
+    func remove(_ device: Device) async throws -> [Device] { try await desk("remove", device.id).devices ?? [] }
 
     /// Lists available models from the local bridge for the settings window.
     func models() async -> [ModelChoice] {
@@ -224,7 +256,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     func close() {
         guard hostMemory else { shutdown(); return }
         MacLink.closeIdle()
-        if !sharedMemoryEnabled { rest() }
+        if !stays { rest() }
     }
 
     /// Counts down from now. Whatever uses the bridge before then starts it over,
@@ -239,7 +271,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
                 self.idle = nil
                 return true
             }
-            if over, !self.sharedMemoryEnabled { self.stopOwnedChild() }
+            if over, !self.stays { self.stopOwnedChild() }
         }
         lock.withLock {
             idle?.task.cancel()
@@ -269,7 +301,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     static func explainFault(_ error: Error) -> String {
         if let local = error as? MacBrainFault {
             switch local {
-            case .noNode: return "Node.js isn’t installed, so Kestrel can’t start the local bridge."
+            case .noNode: return "Part of Kestrel is missing. Download it again."
             case .noBridge: return "Kestrel couldn’t find the local bridge script."
             case .noKey: return "The local bridge key is missing or unreadable."
             case .startFailed: return "The local bridge couldn’t start on this Mac."
@@ -310,6 +342,11 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     private func connectOrLaunch() async throws -> MacPair {
+        if let old = lock.withLock({ leaving }) {
+            let limit = ProcessInfo.processInfo.systemUptime + 2
+            while old.isRunning, ProcessInfo.processInfo.systemUptime < limit { try await Task.sleep(for: .milliseconds(20)) }
+            lock.withLock { if leaving === old { leaving = nil } }
+        }
         if await Self.portAnswers(port) {
             return try readPair()
         }
@@ -365,12 +402,21 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         var env = ProcessInfo.processInfo.environment
         env["PORT"] = String(port)
         env["KESTREL_BRIDGE_FOLDER"] = keyFile.deletingLastPathComponent().path
+        env["PATH"] = Self.searchPath(node: node)
         // Loopback works even without Wi-Fi (Bridge/mac.mjs otherwise exits when no en* IPv4 exists).
         if env["HOST_NAME"] == nil { env["HOST_NAME"] = "127.0.0.1" }
         process.environment = env
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] ended in
+            guard let self, self.lock.withLock({ self.child === ended && !self.closed }), self.stays else { return }
+            // A phone can't start it again, so this does.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                await self?.startHost()
+            }
+        }
         do {
             try process.run()
         } catch {
@@ -391,6 +437,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     private func stopOwnedChild() {
         let proc: Process? = lock.withLock {
             defer { child = nil }
+            if let child { leaving = child }
             return child
         }
         guard let proc, proc.isRunning else { return }
@@ -410,7 +457,10 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         var roots = [URL]()
         roots.append(URL(fileURLWithPath: fm.currentDirectoryPath))
         roots.append(Bundle.main.bundleURL)
+        #if DEBUG
+        // Never in a release: it would carry the folders of whoever built it.
         roots.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+        #endif
         for start in roots {
             var dir = start.standardizedFileURL
             for _ in 0..<8 {
@@ -424,9 +474,42 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         return nil
     }
 
-    /// Searches common install locations first, then falls back to the user's login shell PATH.
+    /// An app opened from Finder gets a bare PATH, without the folders Claude Code, Codex and
+    /// Antigravity are installed in. The owner's shell knows them. Asked once.
+    /// fnm, nvm and others are set up in .zshrc or .bashrc, which only an interactive shell
+    /// reads. That can be slow or stuck, so the plain login one is there if it is.
+    static let shellPath: String = [askShell("-ilc", for: 5), askShell("-lc", for: 2)].filter { !$0.isEmpty }.joined(separator: ":")
+    private static func askShell(_ flags: String, for seconds: Double) -> String {
+        let probe = Process(), over = DispatchSemaphore(value: 0)
+        // A file, not a pipe: something the shell leaves running would hold a pipe open for good.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-path-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: file.path, contents: nil), let out = try? FileHandle(forWritingTo: file) else { return "" }
+        defer { try? out.close(); try? FileManager.default.removeItem(at: file) }
+        probe.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
+        probe.arguments = [flags, "printf '\\n<path>%s</path>\\n' \"$PATH\""]
+        probe.standardOutput = out
+        probe.standardError = FileHandle.nullDevice
+        probe.standardInput = FileHandle.nullDevice
+        probe.terminationHandler = { _ in over.signal() }
+        guard (try? probe.run()) != nil else { return "" }
+        if over.wait(timeout: .now() + seconds) == .timedOut { kill(probe.processIdentifier, SIGKILL); return "" }
+        guard let said = try? String(contentsOf: file, encoding: .utf8), let start = said.range(of: "<path>", options: .backwards),
+              let end = said.range(of: "</path>", range: start.upperBound..<said.endIndex) else { return "" }
+        return String(said[start.upperBound..<end.lowerBound])
+    }
+    /// Every folder once, the owner's own first. Kestrel's Node comes last, for tools that need one and have none.
+    static func searchPath(node: URL, shell: String = shellPath, now: String = ProcessInfo.processInfo.environment["PATH"] ?? "") -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let all = [shell, now].flatMap { $0.split(separator: ":").map(String.init) }
+            + ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", node.deletingLastPathComponent().path]
+        var seen = Set<String>()
+        return all.filter { $0.hasPrefix("/") && seen.insert($0).inserted }.joined(separator: ":")
+    }
+
+    /// The one inside the app, then common install locations, then the user's login shell PATH.
     static func findNode() -> URL? {
         let fm = FileManager.default
+        if let bundled = Bundle.main.url(forAuxiliaryExecutable: "node"), fm.isExecutableFile(atPath: bundled.path) { return bundled }
         let home = fm.homeDirectoryForCurrentUser.path
         let direct = [
             "/opt/homebrew/bin/node",

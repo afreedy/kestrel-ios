@@ -3,29 +3,49 @@ import Foundation
 import Network
 import os
 
-/// The owner's Mac, running Tools in Bridge/. Every frame both ways is sealed
+/// The owner's Mac or PC, running Bridge/. Every frame both ways is sealed
 /// with a key only the two of them have, so the network between sees nothing and
 /// can't ask for anything.
 struct MacPair: Codable, Equatable, Sendable {
     var host: String
     var port: UInt16
+    /// This device's own, once paired. In a link, a code that works once.
     var key: Data
+    /// Says which computer it is: its hello and announced name are made with this one.
+    /// Every device paired to it has it, and it opens nothing. Without one, `key` does both.
+    var face: Data?
     /// Where the Mac answers from any network, over TLS: `name` or `name:port`.
     var away: String?
-    /// `mobiledive://mac?h=192.168.1.5&p=8765&k=…&a=…`, as the bridge prints it.
+    /// `mobiledive://mac?h=192.168.1.5&p=8765&k=…&i=…&a=…`, as the bridge prints it.
     init(_ link: String) throws {
         guard let url = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme == "mobiledive", url.host == "mac" else { throw GlideError.account("That isn’t a link from Kestrel on your computer.") }
         func field(_ name: String) -> String? { url.queryItems?.first { $0.name == name }?.value }
         guard let host = field("h"), !host.isEmpty, let port = field("p").flatMap(UInt16.init), port > 0, let key = field("k").flatMap(Data.init(base64URL:)), key.count == 32 else { throw GlideError.account("That link is incomplete. Copy it again.") }
         (self.host, self.port, self.key) = (host, port, key)
+        if let face = field("i") {
+            guard let face = Data(base64URL: face), face.count == 32 else { throw GlideError.account("That link is incomplete. Copy it again.") }
+            self.face = face
+        }
         if let away = field("a") {
             guard Self.place(away) != nil else { throw GlideError.account("That link is incomplete. Copy it again.") }
             self.away = away
         }
     }
+    var greeting: Data { face ?? key }
+    /// Hands in the code from a link and gets a key only this device has.
+    func traded(id: String, name: String) async throws -> Self {
+        let about = String(decoding: try JSONEncoder().encode(["id": id, "name": name]), as: UTF8.self)
+        for try await answer in MacLink.ask(self, kind: "pair", ModelTurn(rules: "", messages: [.init(owner: true, about)]), model: "", effort: nil) {
+            guard case .text(let text) = answer, let own = Data(base64URL: text), own.count == 32 else { continue }
+            var mine = self
+            (mine.key, mine.face) = (own, greeting)
+            return mine
+        }
+        throw ProviderFault(kind: .service, code: "mac-pair")
+    }
     /// The name the Mac announces itself by on the network. Only the two with the
     /// key can work it out, and it says nothing about the key.
-    var tag: String { HMAC<SHA256>.authenticationCode(for: Data("find".utf8), using: SymmetricKey(data: key)).prefix(8).map { String(format: "%02x", $0) }.joined() }
+    var tag: String { HMAC<SHA256>.authenticationCode(for: Data("find".utf8), using: SymmetricKey(data: greeting)).prefix(8).map { String(format: "%02x", $0) }.joined() }
     static func place(_ away: String) -> (host: String, port: UInt16)? {
         let parts = away.split(separator: ":", omittingEmptySubsequences: false)
         guard (1...2).contains(parts.count), (1...253).contains(parts[0].count), parts[0].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else { return nil }
@@ -36,7 +56,7 @@ struct MacPair: Codable, Equatable, Sendable {
     /// before it had one learns it without a new link.
     static func learn(_ hello: Data, for pair: Self) {
         guard let away = (try? JSONSerialization.jsonObject(with: hello) as? [String: Any])?["away"] as? String, away != pair.away, place(away) != nil,
-              var now = saved, now.key == pair.key, now.away != away else { return }
+              var now = saved, now.greeting == pair.greeting, now.away != away else { return }
         now.away = away
         if let data = try? JSONEncoder().encode(now) { try? ProviderVault.write(data, ProviderKind.mac.rawValue) }
     }
@@ -296,7 +316,8 @@ enum MacLink {
         if let existing = existingMux(for: pair) {
             return (existing, true)
         }
-        let key = pair.tag
+        // Not the tag: a code and the key it is traded for lead to the same computer.
+        let key = pair.key.base64EncodedString()
         let (task, joined): (Task<MacMux, Error>, Bool) = dialing.withLock { map in
             if let inflight = map[key] { return (inflight, true) }
             let created = Task<MacMux, Error> {
@@ -343,7 +364,7 @@ enum MacLink {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
-                    let memory = kind == "memory"
+                    let memory = kind == "memory" || kind == "pair"
                     let accounts = memory ? [:] : MacAccounts.saved.chosen
                     for attempt in 0..<2 {
                         let (mux, reused) = try await acquire(pair)
@@ -396,7 +417,7 @@ enum MacLink {
                     do {
                         try await withTaskCancellationHandler {
                             try await line.open()
-                            MacPair.learn(try await line.greeted(pair.key), for: pair)
+                            MacPair.learn(try await line.greeted(pair.greeting), for: pair)
                         } onCancel: { line.close() }
                         return .success((line, way))
                     } catch { line.close(); return .failure(error) }

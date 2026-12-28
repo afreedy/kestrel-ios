@@ -8,10 +8,12 @@ namespace Kestrel;
 public sealed class PhoneLink(string script, Func<string?> node) : IDisposable
 {
     public enum State { Off, Starting, On, Failed }
-    /// <summary>The link holds the key to the bridge. It belongs on the owner's screen and clipboard only, never in a log.</summary>
-    public sealed record Shown(State State, string? Link = null, string? Tag = null, int Port = 0, string? Trouble = null);
+    public sealed record Device(string Id, string Name);
+    /// <summary>Link is there while a code can be used: once, for a few minutes. It lets a device in, so it belongs
+    /// on the owner's screen and clipboard only, never in a log.</summary>
+    public sealed record Shown(State State, string? Link = null, string? Tag = null, int Port = 0, string? Trouble = null, IReadOnlyList<Device>? Devices = null);
 
-    readonly Lock gate = new(); CancellationTokenSource? running;
+    readonly Lock gate = new(); CancellationTokenSource? running; StreamWriter? orders;
     public Shown Now { get; private set; } = new(State.Off);
     /// <summary>Comes from any thread.</summary>
     public event Action? Changed;
@@ -29,6 +31,11 @@ public sealed class PhoneLink(string script, Func<string?> node) : IDisposable
         if (mine is null) { Say(new(State.Off), null); return; }
         Say(new(State.Starting), mine); _ = Task.Run(() => Keep(mine));
     }
+    /// <summary>Asks for a code. It comes as Now.Link.</summary>
+    public void Code() => Order("{\"do\":\"code\"}");
+    /// <summary>That device can't ask this PC any more. The others can.</summary>
+    public void Remove(string id) => Order(JsonSerializer.Serialize(new { @do = "remove", id }));
+    void Order(string line) { lock (gate) try { orders?.WriteLine(line); orders?.Flush(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } }
     void Say(Shown now, CancellationTokenSource? from) { lock (gate) { if (from != running || Now == now) return; Now = now; } Changed?.Invoke(); }
 
     async Task Keep(CancellationTokenSource mine)
@@ -53,8 +60,9 @@ public sealed class PhoneLink(string script, Func<string?> node) : IDisposable
         start.ArgumentList.Add(script); start.ArgumentList.Add("--app"); start.Environment["KESTREL_FOR"] = "phone";
         foreach (var (name, value) in Environment) start.Environment[name] = value;
         using var process = Process.Start(start)!; process.ErrorDataReceived += (_, _) => { }; process.BeginErrorReadLine();
+        lock (gate) if (running == mine) orders = process.StandardInput;
         // It ends itself and what it started once its input closes.
-        using var stop = mine.Token.Register(() => { try { process.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } });
+        using var stop = mine.Token.Register(() => { lock (gate) if (orders == process.StandardInput) orders = null; try { process.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } });
         var code = "service";
         while (await process.StandardOutput.ReadLineAsync() is { } line)
         {
@@ -62,7 +70,11 @@ public sealed class PhoneLink(string script, Func<string?> node) : IDisposable
             {
                 using var said = JsonDocument.Parse(line); var all = said.RootElement;
                 if (all.TryGetProperty("error", out var error)) code = error.GetString() ?? code;
-                else if (all.TryGetProperty("link", out var link)) Say(new(State.On, link.GetString(), all.GetProperty("tag").GetString(), all.GetProperty("port").GetInt32()), mine);
+                else if (all.TryGetProperty("ready", out _)) Say(new(State.On, null, all.GetProperty("tag").GetString(), all.GetProperty("port").GetInt32()), mine);
+                else if (all.TryGetProperty("link", out var link)) Say(Now with { Link = link.GetString(), Trouble = null }, mine);
+                // Whoever just came in used the code up.
+                else if (all.TryGetProperty("devices", out var list)) Say(Now with { Link = null, Devices = [.. list.EnumerateArray().Select(d => new Device(d.GetProperty("id").GetString()!, d.GetProperty("name").GetString()!))] }, mine);
+                else if (all.TryGetProperty("trouble", out var trouble)) Say(Now with { Trouble = trouble.GetString() == "network" ? Told("network") : "The code couldn’t be made. Try again." }, mine);
             }
             catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException) { }
         }

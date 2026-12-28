@@ -244,6 +244,52 @@ import Testing
         #expect(try await brain.memory(.init()).on == false)
     }
 
+    /// The real bridge: a code pairs one device, which can be taken off, and it comes back if it dies.
+    @Test func phonesPairWithACodeAndCanBeRemoved() async throws {
+        let port = try unusedPort()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-phones-test-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let brain = MacBrain(port: port, keyFile: folder.appendingPathComponent("bridge.json"), hostMemory: true, idleLife: 0.2)
+        defer { brain.shutdown() }
+        #expect(!brain.phonesEnabled)
+        try await brain.setPhones(true)
+        #expect(try await brain.devices().isEmpty)
+        // The address of this Mac's network, which the tests can always reach here.
+        var link = try MacPair(try await brain.pairingLink())
+        #expect(link.host != "127.0.0.1" && link.face != nil)
+        link.host = "127.0.0.1"
+        let phone = try await link.traded(id: "one", name: "iPhone")
+        #expect(phone.key != link.key && phone.greeting == link.greeting)
+        await #expect(throws: ProviderFault.self) { try await link.traded(id: "two", name: "iPad") }
+        let list = try await brain.devices()
+        #expect(list.map(\.name) == ["iPhone"])
+        // Only this Mac decides who comes in.
+        await #expect(throws: ProviderFault.self) { for try await _ in MacLink.ask(phone, kind: "code", nil, model: "", effort: nil) {} }
+        brain.close()
+        try await Task.sleep(for: .seconds(0.6))
+        #expect(brain.ownsChildProcess, "a call ending doesn't cut the phones off")
+        #expect(try await brain.remove(try #require(list.first)).isEmpty)
+        await #expect(throws: ProviderFault.self) { for try await _ in MacLink.ask(phone, kind: "accounts", nil, model: "", effort: nil) {} }
+        brain.killChildForTest()
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        try await Task.sleep(for: .seconds(1))
+        while !brain.ownsChildProcess, ProcessInfo.processInfo.systemUptime < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(brain.ownsChildProcess, "it starts again by itself")
+        try await brain.setPhones(false)
+        try await Task.sleep(for: .seconds(1))
+        #expect(!brain.ownsChildProcess)
+    }
+
+    @Test func theBridgeLooksWhereTheOwnersShellDoes() {
+        let node = URL(fileURLWithPath: "/Applications/Kestrel.app/Contents/MacOS/node")
+        let path = MacBrain.searchPath(node: node, shell: "/me/fnm/bin:/usr/bin", now: "/usr/bin:/bin").split(separator: ":").map(String.init)
+        #expect(path.prefix(3) == ["/me/fnm/bin", "/usr/bin", "/bin"])
+        #expect(path.last == "/Applications/Kestrel.app/Contents/MacOS" && Set(path).count == path.count)
+        #expect(path.contains { $0.hasSuffix("/.local/bin") })
+        #expect(MacBrain.shellPath.contains("/usr/bin"))
+    }
+
     /// With shared memory off, the app's bridge outlives a call, and stops once unused.
     @Test func theAppKeepsItsBridgeBetweenCallsForAWhile() async throws {
         let node = try #require(MacBrain.findNode())

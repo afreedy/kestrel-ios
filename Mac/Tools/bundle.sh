@@ -12,8 +12,12 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Building Kestrel (release)..."
-(cd "$MAC_DIR" && swift build -c release --product Kestrel)
-BIN_PATH="$(cd "$MAC_DIR" && swift build -c release --product Kestrel --show-bin-path)/Kestrel"
+# RELEASE=1 makes a copy for other people: no paths from this Mac, and signed with a certificate that names nobody.
+FLAGS=(); [[ "${RELEASE:-0}" != 1 ]] || FLAGS=(-Xswiftc -file-prefix-map -Xswiftc "$ROOT=." -Xswiftc -gnone -Xlinker -S)
+(cd "$MAC_DIR" && swift build -c release --product Kestrel ${JOBS:+-j "$JOBS"} ${FLAGS[@]+"${FLAGS[@]}"})
+BIN_PATH="$(cd "$MAC_DIR" && swift build -c release --product Kestrel ${JOBS:+-j "$JOBS"} ${FLAGS[@]+"${FLAGS[@]}"} --show-bin-path)/Kestrel"
+VERSION="${VERSION:-$(cat "$ROOT/VERSION")}"
+NUMBER="$(sed -n 's/.*CURRENT_PROJECT_VERSION: //p' "$ROOT/iOS/project.yml")"
 
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "Release binary not found at $BIN_PATH" >&2
@@ -24,6 +28,10 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RES_DIR" "$RES_DIR/Licenses"
 
 cp "$BIN_PATH" "$MACOS_DIR/Kestrel"
+# The bridge to Claude Code, Codex and Antigravity runs on it. Its own signature stays.
+NODE="$(bash "$ROOT/Tools/node.sh" mac)"
+cp "$NODE/bin/node" "$MACOS_DIR/node"
+cp "$NODE/LICENSE" "$RES_DIR/Licenses/Node-LICENSE.txt"
 
 # Compile Metal shaders into Resources/default.metallib
 echo "Compiling KestrelSky.metal..."
@@ -50,7 +58,7 @@ cp "$ROOT/iOS/App/Fonts/"*.ttf "$RES_DIR/"
 if [[ -d "$MAC_DIR/Resources" ]]; then
     cp -R "$MAC_DIR/Resources/." "$RES_DIR/"
 fi
-cp -R "$ROOT/Bridge" "$RES_DIR/Bridge"
+mkdir "$RES_DIR/Bridge"; for f in "$ROOT/Bridge/"*.mjs; do [[ "$f" == *.test.mjs ]] || cp "$f" "$RES_DIR/Bridge/"; done
 cp "$ROOT/NOTICE" "$RES_DIR/NOTICE"
 cp "$ROOT/LICENSE" "$RES_DIR/LICENSE"
 cp "$ROOT/iOS/App/DiveVoice-LICENSES.txt" "$RES_DIR/Licenses/"
@@ -60,7 +68,7 @@ if [[ -d "$ROOT/Docs/Licenses" ]]; then
 fi
 
 # Write Info.plist
-cat > "$CONTENTS/Info.plist" <<'PLIST'
+cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -82,9 +90,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$NUMBER</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>LSUIElement</key>
@@ -100,6 +108,12 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 PLIST
 
 # Sign with the first Apple Development identity when available, otherwise ad hoc.
+if [[ "${RELEASE:-0}" == 1 ]]; then
+    read -r IDENTITY CHAIN <<<"$(bash "$MAC_DIR/Tools/identity.sh")"
+    codesign --force --sign "$IDENTITY" --keychain "$CHAIN" --identifier "io.github.afreedy.kestrel.mac" --timestamp=none "$APP_DIR"
+    codesign --verify --strict "$APP_DIR"
+    echo "Bundled: $APP_DIR"; exit
+fi
 IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ { print $2; exit }')"
 if [[ -n "$IDENTITY" ]]; then
     echo "Signing with: $IDENTITY"

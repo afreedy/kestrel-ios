@@ -86,7 +86,11 @@ struct LiveView: View {
                             pendingCheck = false
                             model.dismissError()
                             completedSetup = true
-                        }, test: { showTest = true }, router: { sheet = .router }, providers: { sheet = .providers })
+                        }, test: { showTest = true }, router: { sheet = .router }, providers: { sheet = .providers },
+                        computer: {
+                            link = ""
+                            sheet = .computer
+                        })
                 } else {
                     home
                 }
@@ -252,7 +256,7 @@ struct LiveView: View {
         if model.signingIn { return "Finish signing in" }
         switch model.phase {
         case .idle:
-            if interrupted, let fault = model.fault { return fault.title }
+            if interrupted, let fault = model.fault { return fault.title.here }
             if !setup.paired { return setup.title.isEmpty ? "Your \(DeviceForm.name), by voice" : setup.title }
             if model.checked { return "Controls verified" }
             if shouldCheck { return "Check \(DeviceForm.name) controls" }
@@ -271,7 +275,7 @@ struct LiveView: View {
     private var detail: String {
         if setup.pairing || setup.busy { return setup.info }
         if model.signingIn { return "Return here after approving in Safari." }
-        if interrupted { return model.fault?.message ?? "" }
+        if interrupted { return model.fault?.message.here ?? "" }
         if !model.status.isEmpty && model.phase != .idle { return model.status }
         switch model.phase {
         case .idle:
@@ -348,6 +352,10 @@ struct LiveView: View {
                 FaultDetailsButton(fault: fault, report: model.report)
                 Button("Dismiss", action: model.dismissError)
                     .buttonStyle(FlightTextButton()).accessibilityIdentifier("flight.dismiss")
+                if fault == .borrowedVPN {
+                    Button("Get Clash Mi") { UIApplication.shared.open(LoopbackApp.store) }
+                        .buttonStyle(FlightTextButton()).accessibilityIdentifier("flight.loopback.store")
+                }
             }
         }
         if !idle {

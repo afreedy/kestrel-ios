@@ -37,7 +37,7 @@ dest="generic/platform=iOS"
 [[ -z "${DEVICE:-}" ]] || dest="id=$DEVICE"
 data="$repo/build/personal"; signing=(-allowProvisioningUpdates)
 # Each target's own groups, for the signing tool to carry over with the right team.
-[[ "${IPA:-0}" != 1 ]] || { data="$repo/build/ipa"; signing=(CODE_SIGNING_ALLOWED=NO "AppIdentifierPrefix=$TEAM."); }
+[[ "${IPA:-0}" != 1 ]] || { data="$repo/build/ipa"; signing=(CODE_SIGNING_ALLOWED=NO "AppIdentifierPrefix=$TEAM." "MARKETING_VERSION=$(cat "$repo/VERSION")"); }
 xcodebuild -project Personal.xcodeproj -scheme MobileDive -configuration "${CONFIG:-Release}" \
     -destination "$dest" -derivedDataPath "$data" "${signing[@]}" build >"$log" 2>&1 || { grep -E "error:|requires|No profiles" "$log" | sort -u | tail -20; exit 1; }
 app="$data/Build/Products/${CONFIG:-Release}-iphoneos/MobileDive.app"
@@ -46,6 +46,8 @@ if [[ "${IPA:-0}" == 1 ]]; then
     out="$repo/build/ipa/out"; rm -rf "$out"; mkdir -p "$out/Payload"
     ditto "$app" "$out/Payload/Kestrel.app"; app="$out/Payload/Kestrel.app"
     groups "$TEAM.$BUNDLE" "$TEAM.$BUNDLE.Controls" >"$out/app.plist"; groups "$TEAM.$BUNDLE.Controls" >"$out/controls.plist"
+    # Debug symbols name the folders of whoever built it.
+    strip -S "$app/MobileDive" "$app/PlugIns/DiveControls.appex/DiveControls" 2>/dev/null
     # No identity. It only holds the groups until someone signs it.
     for item in "$app"/Frameworks/*; do codesign -f -s - "$item"; done
     codesign -f -s - --entitlements "$out/controls.plist" "$app/PlugIns/DiveControls.appex"
@@ -54,6 +56,8 @@ fi
 codesign --verify --deep --strict "$app"
 if [[ "${IPA:-0}" == 1 ]]; then
     rm -f "$repo/build/Kestrel.ipa"
+    # Nothing about who built it may go out with it.
+    if grep -rqaF "$HOME" "$app"; then echo "The app has your home folder in it:" >&2; grep -rlaF "$HOME" "$app" >&2; exit 1; fi
     (cd "$out" && COPYFILE_DISABLE=1 zip -qryX "$repo/build/Kestrel.ipa" Payload)
     echo "Built $repo/build/Kestrel.ipa"; exit
 fi

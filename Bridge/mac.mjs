@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Lets Kestrel on your iPhone plan with the Claude Code, Codex or
 // Antigravity you are signed in to on this Mac or PC. Run `node Bridge/mac.mjs`, copy the link it prints
-// and paste it on the iPhone. Nothing here can act on the computer: the phone sends a
+// and paste it on the iPhone. `--devices` lists who is paired and `--remove <id>` takes one off. Nothing here can act on the computer: the phone sends a
 // picture and words, and gets a plan back. Kestrel for Windows runs it with --app.
 import { createServer } from 'node:net';
 import { createHmac, randomBytes } from 'node:crypto';
@@ -9,15 +9,17 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, networkInterfaces } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import {
-  close, closeRaw, openRaw, Door,
+  close, closeRaw, openRaw, opened, Door,
   encodeFrame, FRAME_MAGIC, FRAME_HEADER_LEN, FRAME_REQUEST, FRAME_DATA, FRAME_CANCEL,
 } from './seal.mjs';
 import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
+import { pairedDevices } from './devices.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 import { programs } from './pc.mjs';
 
@@ -26,8 +28,14 @@ const biggest = 12_000_000, most = 4;
 // From the internet, someone who hasn't shown the key yet gets little room and little time.
 const strangers = 8, strangerSize = 4_000_000, strangerTime = 30_000;
 
-/** `away` is the internet address the phone is told. `outside` is for the door that faces it. */
-export function serve(key, engines, { log = () => {}, away = '', outside = false, door = new Door(key), patience = strangerTime, memory } = {}) {
+const loopback = /^(::1|(::ffff:)?127\.\d+\.\d+\.\d+)$/;
+
+/**
+ * `key` says which computer this is, in its hello and its announced name. With `devices`
+ * it opens nothing except for the app on this computer: everyone else has a key of their own.
+ * `away` is the internet address the phone is told. `outside` is for the door that faces it.
+ */
+export function serve(key, engines, { log = () => {}, away = '', outside = false, door = new Door(key), patience = strangerTime, memory, devices, link } = {}) {
   const unknown = new Set();
   let busy = 0;
   return createServer(socket => {
@@ -36,6 +44,10 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     let mode = null;
     // Multiplexed active streams for v2 binary framing: streamId -> AbortController.
     const streams = new Map();
+    // Only the app on this computer comes in from here. What the relay hands on does too, by the other door.
+    const local = !outside && loopback.test(socket.remoteAddress ?? '');
+    const people = () => devices ? [...(local ? [{ key, kind: 'main' }] : []), ...devices.keys()] : [{ key, kind: 'main' }];
+    let last = null;
     const known = () => { clearTimeout(late); unknown.delete(socket); limit = biggest; };
     // Avoid idle cellular keepalives that trigger radio tail energy.
     socket.setKeepAlive(false);
@@ -81,30 +93,32 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
 
         if (type === FRAME_CANCEL) {
           // Verify authenticated cancel frame so only the paired phone can abort a stream.
-          try { openRaw(payload, key, `v2:cancel:${streamId}`); } catch { return socket.destroy(); }
-          known();
           const controller = streams.get(streamId);
+          try { openRaw(payload, (controller?.who ?? last)?.key ?? key, `v2:cancel:${streamId}`); } catch { return socket.destroy(); }
+          known();
           if (controller) {
             streams.delete(streamId);
             controller.abort();
             refreshIdleTimeout();
           }
         } else if (type === FRAME_REQUEST) {
-          let ask;
-          try { ask = door.readBinary(payload, streamId); } catch { return socket.destroy(); }
+          let ask, who;
+          try { ({ what: ask, who } = opened(people(), last, key => door.readBinary(payload, streamId, key))); } catch { return socket.destroy(); }
+          last = who;
           known();
           // Duplicate streamId replaces/aborts any stale entry cleanly.
           if (streams.has(streamId)) { streams.get(streamId).abort(); streams.delete(streamId); }
           const controller = new AbortController();
+          controller.who = who;
           streams.set(streamId, controller);
           refreshIdleTimeout();
           let seq = 0;
           const sayBinary = body => {
             if (socket.destroyed || controller.signal.aborted) return;
-            const sealed = closeRaw(Buffer.from(JSON.stringify(body), 'utf8'), key, `v2:ans:${streamId}:${seq++}`);
+            const sealed = closeRaw(Buffer.from(JSON.stringify(body), 'utf8'), who.key, `v2:ans:${streamId}:${seq++}`);
             socket.write(encodeFrame(FRAME_DATA, streamId, sealed));
           };
-          answer(ask, socket, controller.signal, sayBinary).then(() => {
+          answer(ask, who, controller.signal, sayBinary).then(() => {
             if (streams.get(streamId) === controller) streams.delete(streamId);
             refreshIdleTimeout();
           }, () => {
@@ -132,15 +146,16 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
       const tail = buf.subarray(end + 1);
       rest = tail.length ? [tail] : [];
       size = tail.length;
-      let ask;
+      let ask, who;
       // Someone without the key learns nothing, not even that it was wrong.
-      try { ask = door.read(raw); } catch { return socket.destroy(); }
+      try { ({ what: ask, who } = opened(people(), last, key => door.read(raw, key))); } catch { return socket.destroy(); }
+      last = who;
       known();
       const over = active = new AbortController();
       refreshIdleTimeout();
       let index = 0;
-      const sayLine = body => { if (!socket.destroyed) socket.write(close(Buffer.from(JSON.stringify(body)), key, `${ask.id}:${index++}`) + '\n'); };
-      answer(ask, socket, over.signal, sayLine).then(keep => {
+      const sayLine = body => { if (!socket.destroyed) socket.write(close(Buffer.from(JSON.stringify(body)), who.key, `${ask.id}:${index++}`) + '\n'); };
+      answer(ask, who, over.signal, sayLine).then(keep => {
         if (active === over) active = null;
         if (!keep || socket.destroyed) return socket.end();
         refreshIdleTimeout();
@@ -160,8 +175,10 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     });
   });
 
-  async function answer(ask, socket, signal, say) {
+  async function answer(ask, who, signal, say) {
     const keep = ask.keep === true;
+    // Removed, or a code that was used or ran out.
+    if (who.kind === 'gone' || (who.kind === 'code') !== (ask.kind === 'pair')) { say({ error: 'key' }); return false; }
     if (busy >= most) { say({ error: 'busy' }); return keep; }
     busy++;
     const start = Date.now();
@@ -169,7 +186,15 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     // Which account to use for each maker, by the names `accounts` gave.
     const account = name => { const id = ask.accounts && Object.hasOwn(ask.accounts, name) ? ask.accounts[name] : undefined; if (id !== undefined && !/^[a-z0-9-]{1,60}$/.test(id)) throw new Error('account'); return id; };
     try {
-      if (ask.kind === 'memory') {
+      if (ask.kind === 'pair') {
+        let about = {};
+        try { about = JSON.parse(ask.messages?.[0]?.text) ?? {}; } catch {}
+        say({ text: devices.trade(who.key, about) });
+      } else if (['code', 'devices', 'remove'].includes(ask.kind)) {
+        // Who may come in is decided on this computer only.
+        if (who.kind !== 'main' || !devices) throw new Error('service');
+        say({ text: JSON.stringify(ask.kind === 'code' ? { link: link() } : { devices: ask.kind === 'remove' ? devices.remove(ask.messages?.[0]?.text) : devices.list() }) });
+      } else if (ask.kind === 'memory') {
         if (!memory) throw new Error('service');
         say({ text: memory(ask.messages?.[0]?.text) });
       } else if (ask.kind === 'accounts') {
@@ -207,7 +232,7 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
       }
     } catch (error) {
       if (!signal.aborted) {
-        const code = ['allowance', 'key', 'busy', 'model', 'account'].includes(error.message) ? error.message : 'service';
+        const code = ['allowance', 'key', 'busy', 'model', 'account', 'network'].includes(error.message) ? error.message : 'service';
         say({ error: code });
         log(`${ask.kind} ${ask.model ?? ''} failed: ${code}`);
       }
@@ -255,6 +280,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const port = Number(process.env.PORT || 8765), key = pairing(folder);
   const host = process.env.HOST_NAME || address();
   if (!host) fail('network', 'Connect this computer to Wi-Fi first.');
+  // An app on this computer sets HOST_NAME to 127.0.0.1 so the bridge runs without Wi-Fi. No phone can use that.
+  const shown = () => process.env.HOST_NAME && !loopback.test(process.env.HOST_NAME) ? process.env.HOST_NAME : undefined;
+  const tellDevices = list => { if (app) tell({ devices: list }); };
+  const devices = pairedDevices(folder, { changed: tellDevices });
+  const only = name => { const at = process.argv.indexOf(name); return at < 0 ? undefined : process.argv[at + 1] ?? ''; };
+  if (process.argv.includes('--devices') || only('--remove') !== undefined) {
+    const list = only('--remove') !== undefined ? devices.remove(only('--remove')) : devices.list();
+    console.log(list.length ? list.map(one => `${one.name}  ${one.id}`).join('\n') : 'No iPhone or iPad is paired.');
+    process.exit(0);
+  }
   const engines = {
     claude: new Accounts(claudeAccounts, options => new Claude(options)),
     codex: new Accounts(codexAccounts, options => new Codex(options)),
@@ -264,33 +299,59 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const away = process.env.AWAY || '', awayPort = Number(process.env.AWAY_PORT || port + 1), door = new Door(key);
   const log = app ? line => tell({ log: line }) : line => console.log(new Date().toLocaleTimeString(), line);
   const memory = sharedMemory(folder, () => ({ host: address(), away }));
-  const server = serve(key, engines, { log, away, door, memory });
+  const link = () => {
+    const at = shown() ?? address();
+    if (!at) throw new Error('network');
+    return `mobiledive://mac?h=${encodeURIComponent(at)}&p=${port}&k=${devices.code().key}&i=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
+  };
+  const server = serve(key, engines, { log, away, door, memory, devices, link });
   if (away) {
     // The same door, so a question used at one can't be used again at the other.
-    const outer = serve(key, engines, { log: line => log(`away: ${line}`), away, outside: true, door, memory });
+    const outer = serve(key, engines, { log: line => log(`away: ${line}`), away, outside: true, door, memory, devices });
     outer.on('error', error => { console.error(`Away port ${awayPort}: ${error.message}`); process.exit(1); });
     outer.listen(awayPort, '127.0.0.1');
   }
-  server.on('error', error => fail(error.code === 'EADDRINUSE' ? 'port' : 'service', error.code === 'EADDRINUSE' ? `Port ${port} is in use. Is the bridge already running?` : error.message));
+  const showLink = () => {
+    const once = 'It works once, for ten minutes. Run this again for another device.';
+    if (process.argv.includes('--copy')) { execFileSync(windows ? 'clip' : 'pbcopy', { input: link() }); console.log(`The link is on your clipboard. On the iPhone or iPad, open Your AI, Your computer, and paste it. ${once}`); }
+    else console.log(`Paste this on the iPhone or iPad, under Your AI, Your computer. ${once}\n\n${link()}`);
+    console.log('');
+  };
+  server.on('error', error => {
+    // The one that is running reads the same file, so it takes a code made here.
+    if (error.code === 'EADDRINUSE' && !app && !process.argv.includes('--quiet')) { console.log('Kestrel is already running on this computer.\n'); showLink(); process.exit(0); }
+    fail(error.code === 'EADDRINUSE' ? 'port' : 'service', error.code === 'EADDRINUSE' ? `Port ${port} is in use. Is the bridge already running?` : error.message);
+  });
   server.listen(port, () => {
     announce(key, port);
-    const link = (host = process.env.HOST_NAME || address()) => `mobiledive://mac?h=${encodeURIComponent(host)}&p=${port}&k=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
     if (app) {
-      // The PC can move to another Wi-Fi while this runs.
-      let last;
-      const show = () => { const at = process.env.HOST_NAME || address(); if (at && at !== last) tell({ link: link(last = at), tag: tag(key), port }); };
-      show();
-      setInterval(show, 10_000);
+      tell({ ready: true, tag: tag(key), port });
+      tellDevices(devices.list());
       return;
     }
     console.log('Ready. Keep this window open.\n');
-    // For a phone that already has the link, so it isn't shown or copied again.
-    if (process.argv.includes('--quiet')) return;
-    if (process.argv.includes('--copy')) { execFileSync(windows ? 'clip' : 'pbcopy', { input: link() }); console.log('The link is on your clipboard. On the iPhone, open Your AI, Your Mac, and paste it.'); } else console.log('Paste this on the iPhone, under Your AI, Your Mac. Treat it like a password:\n\n' + link());
-    console.log('');
+    if (!process.argv.includes('--quiet')) showLink();
   });
   const end = () => { Object.values(engines).forEach(e => e.close()); process.exit(0); };
   for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);
   // It never outlives the app that started it.
-  if (app) { process.stdin.on('end', end).on('error', end).resume(); process.stdout.on('error', end); }
+  if (app) {
+    let late;
+    const orders = {
+      code: () => {
+        tell({ link: link() });
+        clearTimeout(late);
+        late = setTimeout(() => tell({ link: null }), Math.max(0, devices.code().until - Date.now())).unref();
+      },
+      remove: ask => devices.remove(ask.id),
+    };
+    createInterface({ input: process.stdin }).on('line', line => {
+      let ask;
+      try { ask = JSON.parse(line); } catch { return; }
+      if (!Object.hasOwn(orders, ask?.do ?? '')) return;
+      try { orders[ask.do](ask); } catch (error) { tell({ trouble: error.message === 'network' ? 'network' : 'service' }); }
+    }).on('close', end);
+    process.stdin.on('error', end);
+    process.stdout.on('error', end);
+  }
 }

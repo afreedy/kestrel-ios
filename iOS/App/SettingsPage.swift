@@ -81,6 +81,8 @@ struct SettingsPage: View {
                     FlightRow(title: "Set up the cellular shortcut")
                 }
                 .disclosureGroupStyle(FlightDisclosure())
+                Outside(title: "Cellular guide", note: "Every step, with how to test it",
+                    link: URL(string: "https://github.com/afreedy/kestrel-ios/blob/main/Docs/CellularShortcut.md")!)
                 if !DeviceForm.pad {
                     DisclosureGroup { Text(ActionButton.steps) } label: {
                         FlightRow(title: "Action button", note: "Start a call with one press")
@@ -99,7 +101,7 @@ struct SettingsPage: View {
                     footer: "Checks use a local VPN that may disconnect another VPN. No screen sharing or call.") {
                     Step(title: "Check connection", note: "See if this \(DeviceForm.name) can be controlled", id: "check") { go(.check) }
                     Step(title: "Test one tap", note: "Watch Kestrel tap a target", id: "test") { go(.test) }
-                    Step(title: "Pair again", note: "If iOS stopped accepting this pairing", id: "settings.repair") { go(.pair) }
+                    Step(title: "Pair again", note: "If \(DeviceForm.os) stopped accepting this pairing", id: "settings.repair") { go(.pair) }
                     Step(title: "Setup guide", note: "Go through setup from the start", id: "guide") { go(.guide) }
                     Outside(title: "Fix a problem", note: "Look up a code such as MD-31",
                         link: FlightFault.guide)
@@ -117,6 +119,10 @@ struct SettingsPage: View {
                     .buttonStyle(RowButton()).accessibilityIdentifier("flight.help")
                 Outside(title: "The bird", note: "American Kestrel by Andy Reago & Chrissy McClarren, CC BY 2.0. Cut out and animated.",
                     link: URL(string: "https://commons.wikimedia.org/wiki/File:American_Kestrel_(32312986168).jpg")!)
+            }
+            if let over = Expiry.own {
+                Text("Signed with a free Apple account. Install it again before \(over.formatted(date: .abbreviated, time: .shortened)) to keep using it.").font(.footnote).foregroundStyle(FlightPalette.detail)
+                    .frame(maxWidth: .infinity).multilineTextAlignment(.center)
             }
             Text("Kestrel \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
                 .frame(maxWidth: .infinity).textSelection(.enabled)

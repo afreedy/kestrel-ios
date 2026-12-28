@@ -1,13 +1,28 @@
 import SwiftUI
 import UIKit
 
+extension String {
+    /// The catalogue says iPhone, like the guide it matches. On an iPad it says iPad.
+    @MainActor var here: String {
+        DeviceForm.pad ? replacingOccurrences(of: "iPhone", with: "iPad").replacingOccurrences(of: "iOS", with: "iPadOS").replacingOccurrences(of: "the phone", with: "the iPad").replacingOccurrences(of: "The phone", with: "The iPad") : self
+    }
+}
+
+/// The free app that carries the connection in copies signed with a free Apple
+/// account. Both links leave Kestrel, and nothing is installed without the owner.
+@MainActor enum LoopbackApp {
+    static let store = URL(string: "https://apps.apple.com/app/id6744321968")!
+    static let profile = URL(string: "clashmi://install-config?url=https%3A%2F%2Fraw.githubusercontent.com%2Fafreedy%2Fkestrel-ios%2Fmain%2FDocs%2Floopback.yaml&name=Kestrel&overwrite=false")!
+    static var installed: Bool { UIApplication.shared.canOpenURL(profile) }
+}
+
 /// The numbered steps for one failure, on paper or in the sky.
 struct FaultSteps: View {
     let fault: FlightFault
     var body: some View {
         if !fault.steps.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(Array(fault.steps.enumerated()), id: \.offset) { index, step in
+                ForEach(Array(fault.steps.map(\.here).enumerated()), id: \.offset) { index, step in
                     HStack(alignment: .firstTextBaseline, spacing: 14) {
                         Text("\(index + 1)").font(FlightFont.serif(20, .title3)).frame(minWidth: 14, alignment: .leading).accessibilityHidden(true)
                         Text(step).font(.body).lineSpacing(2).multilineTextAlignment(.leading)
@@ -52,8 +67,8 @@ struct FaultSheet: View {
     var body: some View {
         FlightPage(title: "\(fault.label)", id: "flight.fault.done", close: { dismiss() }) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(fault.title).font(FlightFont.serif(32)).tracking(-0.4).accessibilityAddTraits(.isHeader)
-                Text(fault.message).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
+                Text(fault.title.here).font(FlightFont.serif(32)).tracking(-0.4).accessibilityAddTraits(.isHeader)
+                Text(fault.message.here).font(.body).foregroundStyle(FlightPalette.detail).lineSpacing(2)
             }
             FlightSection {
                 Link(destination: fault.link) {

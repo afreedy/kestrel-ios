@@ -8,22 +8,30 @@ import Foundation
     static func save(_ text: String, for kind: ProviderKind, sharedMemory: Bool = false) async -> String? {
         do {
             if kind == .mac {
-                var pair = try MacPair(text)
-                do {
-                    if sharedMemory {
-                        let status = try await SharedMemory.ask(.init(), through: pair)
-                        guard status.on else { return "Turn on Shared memory in Kestrel Settings on your Mac." }
-                        if let away = status.away, MacPair.place(away) != nil { pair.away = away }
-                    } else {
-                        for try await _ in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) {}
+                let link = try MacPair(text)
+                let pair: MacPair
+                do { pair = try await link.traded(id: device, name: DeviceForm.name) } catch {
+                    return switch (error as? ProviderFault)?.kind {
+                    case .key: "That code was already used, or ran out. Show a new one on your computer."
+                    case .busy: "Your computer is busy, or has no room for another device. You can remove one there."
+                    default: link.away == nil ? "Couldn’t reach your computer. Is Kestrel running there, on the same Wi-Fi?" : "Couldn’t reach your computer. Is it awake, online and running Kestrel?"
                     }
-                } catch {
-                    return (error as? ProviderFault)?.kind == .key ? "Your computer uses another link now. Copy it again." : pair.away == nil ? "Couldn’t reach your computer. Is Kestrel running there, on the same Wi-Fi?" : "Couldn’t reach your computer. Is it awake, online and running Kestrel?"
                 }
+                // The code is spent now, so this is kept whatever comes next.
                 try ProviderVault.write(try JSONEncoder().encode(pair), kind.rawValue)
+                if sharedMemory, (try? await SharedMemory.ask(.init(), through: pair))?.on != true {
+                    return "Connected. Now turn on Shared memory in Kestrel Settings on your computer."
+                }
             } else { try ProviderVault.save(text, for: kind) }
             return nil
         } catch { return (error as? GlideError)?.message ?? "Couldn’t save it." }
+    }
+    /// So pairing again replaces this device on the computer's list instead of adding another.
+    private static var device: String {
+        if let id = UserDefaults.standard.string(forKey: "computer.device") { return id }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: "computer.device")
+        return id
     }
     /// Where a link leads, or nothing when it isn’t one of ours.
     static func address(of link: String) -> String? { (try? MacPair(link))?.host }
@@ -35,8 +43,8 @@ import Foundation
         let notes = SharedMemory.phone
         await notes.sync()
         let note: String? = switch notes.state {
-        case .off: "Shared memory is off. Turn it on in Kestrel Settings on your Mac."
-        case .unreachable, .unknown: "Couldn’t reach your Mac. This is the copy on this \(DeviceForm.name)."
+        case .off: "Shared memory is off. Turn it on in Kestrel Settings on your computer."
+        case .unreachable, .unknown: "Couldn’t reach your computer. This is the copy on this \(DeviceForm.name)."
         case .on, .unpaired: nil
         }
         return (notes.facts, note)

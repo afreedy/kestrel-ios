@@ -48,7 +48,7 @@ private struct MacAccountRows: View {
     /// Such as "codex:gpt-6.3-astra".
     let model: String
     var body: some View {
-        FlightSection(title: "Accounts on your computer", footer: "To add one, run “node Bridge/accounts.mjs add codex work” on that Mac. It also takes claude and antigravity, and any name.") {
+        FlightSection(title: "Accounts on your computer", footer: "To add one, run “node Bridge/accounts.mjs add codex work” on that computer. It also takes claude and antigravity, and any name.") {
             if accounts.known.isEmpty { Text("Looking on your computer…").font(.subheadline).foregroundStyle(FlightPalette.detail).padding(.vertical, 14) }
             ForEach(accounts.makers, id: \.self) { maker in row(maker) }
         }
@@ -163,7 +163,7 @@ private struct ProviderDetail: View {
                     Button("Save") { run { let trouble = await ProviderDesk.save(secret, for: kind); if trouble == nil { secret = "" }; return trouble ?? "Saved." } }
                         .disabled(secret.isEmpty || working).accessibilityIdentifier("provider.save")
                 } footer: {
-                    if kind == .mac { Text("On a PC, open Kestrel Settings, turn on iPhone & iPad, and scan the code with this \(DeviceForm.name)’s camera. On a Mac, use the link from Kestrel Settings, or the one the bridge printed.") }
+                    if kind == .mac { Text("On your computer, open Kestrel Settings, choose Show code under iPhone & iPad, and scan it with this \(DeviceForm.name)’s camera. Or copy the link there and paste it here.") }
                 }
             }
             Section("Model") {
@@ -217,8 +217,8 @@ struct MacMemoryPage: View {
             }
             Section {
                 Text(paired
-                     ? "Connected to your Mac."
-                     : "On your Mac, open Kestrel Settings, turn on Shared memory, and choose Copy pairing link.")
+                     ? "Connected to your computer."
+                     : "In Kestrel Settings on your computer, turn on Shared memory. Then show a code, copy its link and paste it here.")
                 PasteButton(payloadType: String.self) { links in
                     guard let link = links.first else { return }
                     pairing = true
@@ -226,7 +226,7 @@ struct MacMemoryPage: View {
                     Task {
                         let error = await ProviderDesk.save(link, for: .mac, sharedMemory: true)
                         paired = ProviderDesk.ready(.mac)
-                        note = error ?? "Mac connected. Try asking Kestrel what it remembers."
+                        note = error ?? "Connected. Try asking Kestrel what it remembers."
                         pairing = false
                         if error == nil { changed(); await load() }
                     }
@@ -234,10 +234,10 @@ struct MacMemoryPage: View {
                 .disabled(pairing)
                 .accessibilityLabel(paired ? "Replace pairing link" : "Paste link")
                 .accessibilityIdentifier("memory.paste")
-                if pairing { ProgressView("Connecting to Mac…") }
+                if pairing { ProgressView("Connecting…") }
                 if !note.isEmpty { Text(note) }
             } footer: {
-                Text("This \(DeviceForm.name) keeps a copy, and catches up when it reaches your Mac.")
+                Text("This \(DeviceForm.name) keeps a copy, and catches up when it reaches your computer.")
             }
         }
         .scrollContentBackground(.hidden).background { FlightPalette.paper.ignoresSafeArea() }
@@ -256,7 +256,8 @@ struct MacMemoryPage: View {
 /// Opened by a link or a scanned code. Anyone can make one, and whoever answers it
 /// gets pictures of the screen, so nothing is saved before the owner agrees.
 struct ComputerLinkPage: View {
-    let link: String
+    /// Empty when setup opens this to say where to find the code.
+    @State var link: String
     let changed: () -> Void
     let close: () -> Void
     @State private var working = false
@@ -264,14 +265,22 @@ struct ComputerLinkPage: View {
     @State private var trouble: String?
 
     var body: some View {
-        FlightPage(title: connected ? "Connected" : "Connect to this computer?", id: "link.close", close: close) {
-            if let address = ProviderDesk.address(of: link) {
+        FlightPage(title: connected ? "Connected" : link.isEmpty ? "Your computer" : "Connect to this computer?", id: "link.close", close: close) {
+            if link.isEmpty {
+                FlightSection(footer: "Your computer stays on and online while you use Kestrel. It plans with the AI you’re signed in to there.") {
+                    FlightRow(title: "1. Open Kestrel on your Mac or PC", note: "Sign in to Claude Code, Codex or Antigravity there first.")
+                    FlightRow(title: "2. Choose Show code", note: "It’s in Kestrel Settings, under iPhone & iPad.")
+                    FlightRow(title: "3. Scan it with this \(DeviceForm.name)’s Camera app", note: "Tap the link it finds. Stay on the same Wi-Fi.")
+                }
+                PasteButton(payloadType: String.self) { links in link = links.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+                    .accessibilityLabel("Paste link").accessibilityIdentifier("link.paste")
+            } else if let address = ProviderDesk.address(of: link) {
                 FlightSection(footer: connected ? nil : "Only connect if you just opened this from Kestrel on your own computer. During a call it gets pictures of your screen and your words.") {
                     LabeledContent("Address", value: address).padding(.vertical, 14)
                 }
                 if let trouble { Text(trouble).foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.trouble") }
                 if connected {
-                    Text("Kestrel now plans with the AI on that computer. Change it any time under Your AI.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.connected")
+                    Text("Kestrel now plans with the AI on that computer. Change it any time under Your AI.\n\nTo have it remember what you tell it across your devices, turn on Shared memory in Kestrel Settings on the computer. It’s off until you do.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.connected")
                 } else {
                     Button(working ? "Connecting…" : "Connect") {
                         working = true

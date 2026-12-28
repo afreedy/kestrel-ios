@@ -38,6 +38,17 @@ Increment CURRENT_PROJECT_VERSION in iOS/project.yml, which all three targets sh
 
 Upload only with authorization. Check processing and the account holder’s export declaration before requesting external review. Describe the independent login, device control, local tunnel and developer support flow accurately. An accepted upload does not establish on-device behavior.
 
+### Downloads on GitHub
+
+```sh
+bash Mac/Tools/dmg.sh        # build/Kestrel-Mac.dmg
+bash Windows/build.sh        # build/Kestrel-Windows.zip, needs the .NET 10 SDK
+IPA=1 bash Tools/personal.sh # build/Kestrel.ipa
+(cd build && shasum -a 256 Kestrel-Mac.dmg Kestrel-Windows.zip Kestrel.ipa > SHA256SUMS.txt)
+```
+
+The version comes from `VERSION`. Node.js is pinned in `Tools/node.sh` with its hash and travels with the Mac and Windows apps. The Mac and Windows scripts stop if the result contains your home folder. Attach all four files to one release, as a draft first, and publish only with authorization.
+
 ## Free Apple account
 
 `TEAM=<team id> DEVICE=<udid> bash Tools/personal.sh` signs and installs a build without the VPN extension, which free accounts can't sign. `CONFIG=Debug` builds faster. The app stops opening after seven days. Run the command again then.

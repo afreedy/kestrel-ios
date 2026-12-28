@@ -62,9 +62,9 @@ A backup takes over when the first service is out of allowance or can't be reach
 node Bridge/mac.mjs --copy
 ```
 
-Then open Your AI → Your computer on the iPhone and paste. The link holds a key: treat it like a password. To pair again with a new one, delete `~/Library/Application Support/Mobile Dive/bridge.json` and restart the bridge.
+Then open Your AI → Your computer on the iPhone and paste. The link holds a code that works once, for ten minutes: treat it like a password until then. The device trades it for a key of its own. `node Bridge/mac.mjs --devices` lists the devices and `--remove <id>` cuts one off, which Kestrel Settings on the computer can do too. The others don't notice.
 
-Each question and answer is sealed with that key (ChaCha20-Poly1305) and good once. Claude Code runs without tools, settings or saved sessions. The bridge uses the newest Codex on the Mac, including the one inside the ChatGPT app, because an old one isn't told about new models. Codex runs with its shell, web search, code runner, other agents and MCP servers off, read-only, and every permission request refused. Codex still reads your global `AGENTS.md`, because it has no switch for that, and is told to ignore it.
+Each question and answer is sealed with the device's key (ChaCha20-Poly1305) and good once. Claude Code runs without tools, settings or saved sessions. The bridge uses the newest Codex on the Mac, including the one inside the ChatGPT app, because an old one isn't told about new models. Codex runs with its shell, web search, code runner, other agents and MCP servers off, read-only, and every permission request refused. Codex still reads your global `AGENTS.md`, because it has no switch for that, and is told to ignore it.
 
 **Several accounts.** Your AI lists every Codex, Claude Code and Antigravity sign-in the bridge finds and marks the one in use. Pick another there. `node Bridge/accounts.mjs` lists them on the Mac, and `node Bridge/accounts.mjs add codex work` signs in to one more (also `claude` and `antigravity`, with any name). The iPhone gets their names, email addresses and plans, never a token or a folder. An account that has signed out gives an error and is never swapped for another.
 
@@ -82,22 +82,22 @@ A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi.
 - Anyone can knock at that address, and its name appears in public certificate logs. Without the key they get nothing: at most eight unproven connections stay open, for up to 30 seconds each, and the oldest makes room.
 - Tailscale's relay passes on TLS it can't read. Inside it every line is sealed with your key as well.
 - The Mac has to be awake and online. The bridge keeps it awake while plugged in with the lid open.
-- On cellular alone, iOS needs a brief Airplane Mode switch when a call starts. [Kestrel Cellular Start](ControlCenter.md#start-a-call-on-cellular) can handle it.
+- On cellular alone, iOS needs a brief Airplane Mode switch when a call starts. [A shortcut](CellularShortcut.md) can handle it.
 
 ## Shared memory
 
 Tell Kestrel something on one device and ask about it on another, in your own words: “my sister's called Mei”, “remember the locker code word is Thor”, “I went bouldering yesterday”, then “who's my sister?” or “what did I do on Sunday?”.
 
-1. On the Mac, open Kestrel’s **Settings** and turn on **Shared memory**.
-2. An iPhone or iPad already paired to that Mac needs nothing else. For a new one, choose **Copy pairing link** on the Mac and paste it under **Settings → Shared memory** on the device. Treat the link like a password.
+1. On your Mac or PC, open Kestrel’s **Settings** and turn on **Shared memory**. It's off until you do.
+2. An iPhone or iPad already connected to that computer needs nothing else. For a new one, choose **Show code** under **iPhone & iPad** and scan it.
 3. To see what is saved, open **Settings → Shared memory** on the iPhone or iPad. Swipe a line to forget it everywhere.
 
 How it works:
 
 - The AI you chose gets the saved facts and today’s date with your requests, and has two steps of its own, `remember` and `forget`. No fixed phrases are needed. It also saves lasting things you mention about yourself without being asked to.
-- The list is one file on the Mac, up to 300 facts. When it is full the oldest go first.
+- The list is one file on the computer, up to 300 facts. When it is full the oldest go first.
 - Each iPhone and iPad keeps a copy. If the Mac is asleep it still knows what it knew, and delivers anything new when the Mac is back. The Mac has to be reachable for another device to hear about it.
-- Turning it off on the Mac stops every device from reading or saving. The file stays, so turning it on again brings everything back.
+- Turning it off on the computer stops every device from reading or saving. The file stays, so turning it on again brings everything back.
 
 Windows doesn’t have shared memory yet.
 
@@ -105,7 +105,7 @@ Windows doesn’t have shared memory yet.
 
 Kestrel learns individual moves in Clock and Settings, such as which control opens a page and what text verifies that you reached it. When you ask for something different, the planner can combine those moves from the current screen. Exact repeats can still use a guarded route without another planner call.
 
-With Shared memory on, iPhone and iPad exchange learned moves and exact routes through the Mac bridge. Mac navigation stays on the Mac. Only known app controls and page labels enter the navigation map. A move that fails twice is hidden on that device until it succeeds there again.
+With Shared memory on, iPhone and iPad exchange learned moves and exact routes through the bridge on your computer. Mac navigation stays on the Mac. Only known app controls and page labels enter the navigation map. A move that fails twice is hidden on that device until it succeeds there again.
 
 ## What is shared
 
