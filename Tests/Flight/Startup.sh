@@ -225,8 +225,7 @@ cat >> "$swiftfile" <<'SWIFT'
         for s in Scenario.allCases where wanted.contains("\(s)") {
             FlightDriver.attempt=0;FlightDriver.reopened=0
             trace=[];scenario=s
-            UserDefaults.standard.set(s == .automaticCellular,forKey:CellularHandoff.preference)
-            defer {UserDefaults.standard.removeObject(forKey:CellularHandoff.preference)}
+            UserDefaults.standard.register(defaults:[CellularHandoff.preference:s == .automaticCellular])
             let c=Startup()
             let setup:[Scenario]=[.lateService,.invisibleImage,.lostReply,.refusedWrite,.otherInstall,.approved,.unknownAfter,.preinstalled,.ticketDenied,.cancelledDownload,.authMissing,.installFailure,.noSecondWrite,.wrongAppAfter,.wifiRequired,.assetsFailed,.cancelAfterTicket]
             FlightAssets.downloaded=nil
@@ -286,7 +285,7 @@ cat >> "$swiftfile" <<'SWIFT'
                 default:fatalError()
                 }
             } else if s == .automaticCellular {
-                precondition(trace == ["opening","pairing","route","open","open","shortcut-open","open","connected","context","shortcut-restored","context","present"])
+                precondition(trace == ["opening","pairing","route","open","shortcut-open","open","open","connected","context","shortcut-restored","context","present"],trace.joined(separator:" > "))
                 precondition(c.link?.stages.contains("restored")==true && !c.restoreData)
             } else if s == .changing {
                 precondition(trace == ["opening","pairing","route","open","open","open","connected","context","context","present"])
