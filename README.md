@@ -121,7 +121,7 @@ The Mac route is the one we've used on real devices. Your Mac can also be reache
 - **It doesn't ask before it acts.** If you ask it to send, delete or buy something, it does so without a second confirmation. It can also pick the wrong target, so stay with it and say “stop” if it goes wrong.
 - **Some things are off limits.** On Mac and Windows it doesn't type into password fields. On Windows it can't control apps that run as administrator or the secure permission screen.
 - **On iPhone and iPad it uses a local VPN** to reach the phone's own developer services. The system runs one VPN at a time, so yours may be replaced during a call. [Keep your own](Docs/Troubleshooting.md#keep-your-own-vpn).
-- **On an iPhone with cellular alone**, iOS needs Airplane Mode for a moment when a call starts.
+- **On cellular alone**, iOS needs a brief Airplane Mode switch when a call starts. [Kestrel Cellular Start](Docs/ControlCenter.md#start-a-call-on-cellular) can handle it.
 
 Read [Privacy](PRIVACY.md) and [Security](SECURITY.md) for the details.
 

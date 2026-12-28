@@ -82,7 +82,7 @@ A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi.
 - Anyone can knock at that address, and its name appears in public certificate logs. Without the key they get nothing: at most eight unproven connections stay open, for up to 30 seconds each, and the oldest makes room.
 - Tailscale's relay passes on TLS it can't read. Inside it every line is sealed with your key as well.
 - The Mac has to be awake and online. The bridge keeps it awake while plugged in with the lid open.
-- On cellular alone, iOS still needs Airplane Mode for a moment when a session starts.
+- On cellular alone, iOS needs a brief Airplane Mode switch when a call starts. [Kestrel Cellular Start](ControlCenter.md#start-a-call-on-cellular) can handle it.
 
 ## Shared memory
 

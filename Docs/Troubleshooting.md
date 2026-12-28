@@ -190,7 +190,7 @@ Apple only lets paid developer accounts sign a VPN. [Free Apple account](Develop
 
 **Start once without cellular**
 
-iOS refuses new control connections while cellular is the only network.
+iOS refuses new control connections while cellular is the only network. For calls, you can set up [Kestrel Cellular Start](ControlCenter.md#start-a-call-on-cellular) to handle the Airplane Mode switch.
 
 1. Join Wi-Fi, or turn on Airplane Mode in Control Center.
 2. Tap Try again and wait for Kestrel to connect.

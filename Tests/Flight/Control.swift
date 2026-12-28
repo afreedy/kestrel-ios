@@ -31,10 +31,11 @@ import Foundation
         _ = try await DiveControlIntent(.refresh).perform()
         precondition(ControlHost.presses == [.start,.stop,.stop,.refresh] && requests.take() == nil)
         await checkControlSync()
+        await checkCellularHandoff()
         requests.ask(.start)
         precondition(requests.take() == .start && requests.take() == nil)
         _ = try await StartSkydive().perform()
-        precondition(requests.take() == .toggle && requests.take() == nil)
+        precondition(requests.take() == .start && requests.take() == nil)
         // Once setup is done, the call starts or ends without opening the app.
         ControlHost.ready=true
         _ = try await StartSkydive().perform()
@@ -60,6 +61,40 @@ import Foundation
         precondition(gate.sample(own,at:4.31) == nil)
         precondition(gate.sample(one,at:4.32) == nil)
         print("PASS background button, explicit stop, original shortcut and stable foreground")
+    }
+
+    @MainActor static func checkCellularHandoff() async {
+        let handoff = CellularHandoff()
+        let call = UUID(), newCall = UUID()
+        let token = call.uuidString
+        let url = URLComponents(url: CellularHandoff.url(for: call), resolvingAgainstBaseURL: false)
+        precondition(url?.scheme == "shortcuts" && url?.host == "run-shortcut")
+        precondition(url?.queryItems == [.init(name: "name", value: "Kestrel Cellular Start"),
+                                        .init(name: "input", value: "text"), .init(name: "text", value: token)])
+        precondition(!handoff.claim(token))
+        handoff.offer(call, for: .zero)
+        precondition(!handoff.claim(token))
+        handoff.offer(call)
+        precondition(!handoff.claim(newCall.uuidString))
+        precondition(handoff.claim(token) && !handoff.claim(token))
+        precondition(handoff.waitingForRestore(call))
+        // A network path arriving early cannot replace the Shortcut's restore signal.
+        handoff.controlsReady(call)
+        await handoff.waitForControls(token, for: .milliseconds(100))
+        handoff.restored(newCall.uuidString)
+        precondition(handoff.waitingForRestore(call))
+        handoff.restored(token)
+        precondition(!handoff.waitingForRestore(call))
+
+        handoff.offer(newCall)
+        handoff.end(call)
+        precondition(!handoff.claim(token) && handoff.claim(newCall.uuidString))
+        await handoff.waitForControls(newCall.uuidString, for: .zero)
+        precondition(handoff.waitingForRestore(newCall))
+        handoff.end(newCall)
+        await handoff.waitForControls(newCall.uuidString, for: .milliseconds(100))
+        precondition(!handoff.waitingForRestore(newCall) && !handoff.claim(newCall.uuidString))
+        print("PASS cellular shortcut ticket, readiness, restoration and cancellation")
     }
 
     @MainActor static func checkControlSync() async {

@@ -12,6 +12,7 @@ import OSLog
     private var online=(any:false,wifi:false,cell:false)
     private(set) var kind:Kind = .unknown
     private let start:Double
+    private let recordChanges: Bool
     private var rows=[Step]()
     private var done=false
     private var setupAttempt=false
@@ -22,8 +23,9 @@ import OSLog
         let ms:Int, mask:Int
         var note:String?
     }
-    init(start:Double=ProcessInfo.processInfo.systemUptime){
+    init(start:Double=ProcessInfo.processInfo.systemUptime, recordChanges: Bool = true){
         self.start=start
+        self.recordChanges = recordChanges
         watch(monitor){$0.any=$1};watch(wifi){$0.wifi=$1};watch(cell){$0.cell=$1}
     }
     private func watch(_ source:NWPathMonitor,_ apply:@escaping @MainActor (inout (any:Bool,wifi:Bool,cell:Bool),Bool)->Void){
@@ -37,10 +39,18 @@ import OSLog
                 let next:Kind=self.online.wifi ? .wifi : self.online.cell ? .cellular : self.online.any ? .other : .offline
                 guard !self.done,self.kind != next else {return}
                 self.kind=next
-                self.mark("path")
+                if self.recordChanges { self.mark("path") }
             }
         }
         source.start(queue:.main)
+    }
+    static func onCellular() async throws -> Bool {
+        let path = FlightPath(recordChanges: false)
+        defer { path.close() }
+        for _ in 0..<10 where path.kind == .unknown {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        return path.kind == .cellular
     }
     func mark(_ stage:String,_ mask:Int = -3,note:String?=nil){
         guard !done, rows.count < 96 else {return}

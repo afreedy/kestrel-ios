@@ -9,18 +9,34 @@ swiftfile="$work/Start.swift"
 cat >"$swiftfile" <<'SWIFT'
 import Foundation
 import CoreGraphics
-enum Scenario:CaseIterable { case staleFront, signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage, developerOff, silentPort, movedPort, stalledOnce, cellularCheck, readerStalled, readerRestarts }
+enum Scenario:CaseIterable { case automaticCellular, staleFront, signedOut, unpaired, micDenied, locked, routeFails, departed, refused, unknownContext, wrongApp, good, changing, stillBlocked, delayed, stale, rejectedPair, failureAfterVerify, goodCheck, routeLost, cancelBeforeRetry, lostAfterRestore, missing, staleImage, ambiguousImage, approved, preinstalled, unknownAfter, changedLater, ticketDenied, cancelledDownload, authMissing, installFailure, noSecondWrite, wrongAppAfter, wifiRequired, assetsFailed, cancelAfterTicket, otherInstall, inventoryFail, devOff, lostReply, refusedWrite, lateService, invisibleImage, developerOff, silentPort, movedPort, stalledOnce, cellularCheck, readerStalled, readerRestarts }
 @MainActor var scenario=Scenario.good
 @MainActor var trace:[String]=[]
 enum State { case active, inactive, foregroundActive, idle, waking, denied, ok }
 struct GlideError:Error { var message:String;var account=false; init(_ s:String){message=s} }
 struct UIWindowScene {var activationState:State = .foregroundActive; var screen=Screen()}
 struct Screen {var bounds:CGRect = .zero}
+enum UIBackgroundTaskIdentifier { case invalid, active }
 @MainActor struct MockApp {
     var isIdleTimerDisabled=false
     var applicationState:State {scenario == .departed && trace.contains("open") ? .inactive : .active }
     var isProtectedDataAvailable:Bool {scenario != .locked}
     var connectedScenes:[Any]=[UIWindowScene()]
+    func beginBackgroundTask(withName:String,expirationHandler:()->Void)->UIBackgroundTaskIdentifier { .active }
+    func endBackgroundTask(_ task:UIBackgroundTaskIdentifier) {}
+    func open(_ url:URL)async->Bool {
+        guard scenario == .automaticCellular,
+              let token=URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="text"})?.value
+        else {return false}
+        trace.append("shortcut-open")
+        precondition(CellularHandoff.shared.claim(token))
+        Task {
+            await CellularHandoff.shared.waitForControls(token)
+            trace.append("shortcut-restored")
+            CellularHandoff.shared.restored(token)
+        }
+        return true
+    }
 }
 @MainActor struct AVAudioApplication {
     static let shared=AVAudioApplication()
@@ -42,13 +58,14 @@ enum FlightPort {
 }
 @MainActor class FlightPath {
     enum Kind {case wifi,cellular,offline,other,unknown}
-    var kind:Kind = [.changing,.stillBlocked,.lostAfterRestore,.cellularCheck].contains(scenario) ? .cellular : .wifi
+    var kind:Kind = [.automaticCellular,.changing,.stillBlocked,.lostAfterRestore,.cellularCheck].contains(scenario) ? .cellular : .wifi
     var stages:[String]=[]
     func fact(_ name:String,_ value:String){}
     func mark(_ stage:String,_ mask:Int = -3,note:String?=nil){
         stages.append(stage)
-        if stage=="waiting-off" { kind = .offline }
-        if stage=="waiting-on" { kind = .cellular }
+        if stage=="waiting-off", scenario != .automaticCellular { kind = .offline }
+        if stage=="shortcut-opened" { kind = .offline }
+        if stage=="waiting-on" { kind = scenario == .automaticCellular ? .wifi : .cellular }
     }
 }
 @MainActor enum FlightAssets {
@@ -123,7 +140,7 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
         let attempt=Self.attempt
         func result()->(FlightStage,FlightCause) {
             switch scenario {
-            case .changing,.lostAfterRestore:return attempt<=2 ? (.dial,.refused):(.done,.none)
+            case .automaticCellular,.changing,.lostAfterRestore:return attempt<=2 ? (.dial,.refused):(.done,.none)
             case .stillBlocked,.refused,.cancelBeforeRetry,.cellularCheck:return (.dial,.refused)
             case .delayed:return attempt==1 ? (.dial,.timeout):(.done,.none)
             case .rejectedPair:return (.verify,.rejected)
@@ -208,6 +225,7 @@ cat >> "$swiftfile" <<'SWIFT'
         for s in Scenario.allCases where wanted.contains("\(s)") {
             FlightDriver.attempt=0;FlightDriver.reopened=0
             trace=[];scenario=s
+            UserDefaults.standard.register(defaults:[CellularHandoff.preference:s == .automaticCellular])
             let c=Startup()
             let setup:[Scenario]=[.lateService,.invisibleImage,.lostReply,.refusedWrite,.otherInstall,.approved,.unknownAfter,.preinstalled,.ticketDenied,.cancelledDownload,.authMissing,.installFailure,.noSecondWrite,.wrongAppAfter,.wifiRequired,.assetsFailed,.cancelAfterTicket]
             FlightAssets.downloaded=nil
@@ -266,6 +284,9 @@ cat >> "$swiftfile" <<'SWIFT'
                 case .installFailure:precondition(!trace.contains("driver-off") && trace.contains("install") && !c.checked)
                 default:fatalError()
                 }
+            } else if s == .automaticCellular {
+                precondition(trace == ["opening","pairing","route","open","shortcut-open","open","open","connected","context","shortcut-restored","context","present"],trace.joined(separator:" > "))
+                precondition(c.link?.stages.contains("restored")==true && !c.restoreData)
             } else if s == .changing {
                 precondition(trace == ["opening","pairing","route","open","open","open","connected","context","context","present"])
                 precondition(c.link?.stages.contains("restored")==true && !c.restoreData)
@@ -322,7 +343,7 @@ cat >> "$swiftfile" <<'SWIFT'
     }
 }
 SWIFT
-swiftc -swift-version 5 -parse-as-library iOS/App/{Brain,Planner/Provider,DiveLog,FlightOpening,FlightFault,FlightSupport,FlightConnector,ScreenPose}.swift "$swiftfile" -o "$work/start-check"
+swiftc -swift-version 5 -parse-as-library iOS/App/{Brain,Planner/Provider,DiveLog,FlightOpening,FlightFault,FlightSupport,FlightConnector,ScreenPose,CellularHandoff}.swift "$swiftfile" -o "$work/start-check"
 # Most of the time is spent in real waits, so run the scenarios side by side.
 "$work/start-check" --list > "$work/list"
 xargs -P 12 -I{} sh -c '"$1" "$2" 2>&1 || echo "FAIL $2"' _ "$work/start-check" {} < "$work/list" > "$work/results"
