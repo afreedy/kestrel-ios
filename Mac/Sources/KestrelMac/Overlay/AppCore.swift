@@ -272,7 +272,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         startObservingState()
         if !demoMode { PreciseText.shared.warm(); MacApps.shared.warm() }
         if !demoMode, askPrompt == nil {
-            if let memoryHost { Task { await memoryHost.startMemoryHost() } }
+            if let memoryHost { Task { await memoryHost.startHost() } }
             VoiceStore.shared.inCall = { [weak self] in self?.state.live ?? false }
             if defaults.object(forKey: MacVoice.enabledKey) as? Bool ?? true { VoiceStore.shared.get() }
         }
@@ -575,7 +575,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     }
 
     func openFirstRun() {
-        firstRunWindow.show(shortcutLabel: hotKeyManager.current.displayString) { [weak self] in
+        firstRunWindow.show(shortcutLabel: hotKeyManager.current.displayString, accounts: accounts.fetch) { [weak self] in
             self?.defaults.set(true, forKey: "completedFirstRun")
         }
     }

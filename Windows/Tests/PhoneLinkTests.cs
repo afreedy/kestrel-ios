@@ -17,9 +17,9 @@ public class PhoneLinkTests
         var folder = Directory.CreateTempSubdirectory("kestrel-").FullName; int port = Spare();
         try
         {
-            using var phone = new PhoneLink(Script(), Node) { Environment = new Dictionary<string, string> { ["KESTREL_BRIDGE_FOLDER"] = folder, ["PORT"] = $"{port}", ["HOST_NAME"] = "127.0.0.1" } };
-            phone.Set(true); await Until(() => phone.Now.State == PhoneLink.State.On);
-            Assert.StartsWith($"mobiledive://mac?h=127.0.0.1&p={port}&k=", phone.Now.Link); Assert.Equal(16, phone.Now.Tag!.Length); Assert.True(Answers(port));
+            using var phone = new PhoneLink(Script(), Node) { Environment = new Dictionary<string, string> { ["KESTREL_BRIDGE_FOLDER"] = folder, ["PORT"] = $"{port}", ["HOST_NAME"] = "10.0.0.9" } };
+            phone.Set(true); await Until(() => phone.Now is { State: PhoneLink.State.On, Devices.Count: 0 }); Assert.Null(phone.Now.Link);
+            phone.Code(); await Until(() => phone.Now.Link is not null); Assert.StartsWith($"mobiledive://mac?h=10.0.0.9&p={port}&k=", phone.Now.Link); Assert.Equal(16, phone.Now.Tag!.Length); Assert.True(Answers(port));
             phone.Set(false); Assert.Equal(new(PhoneLink.State.Off), phone.Now); await Until(() => !Answers(port));
         }
         finally { Directory.Delete(folder, true); }

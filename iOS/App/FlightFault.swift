@@ -82,9 +82,11 @@ extension FlightFault {
                 "Come back and try again."])
 
     /// Only in builds signed with a free Apple account, which have no VPN of their own.
-    static let borrowedVPN = Self(code: 24, title: "Turn on your loopback VPN",
-        message: "This build was signed with a free Apple account, so it borrows a VPN app to reach this iPhone.",
-        steps: ["Open Clash Mi and connect the loopback profile.",
+    static let borrowedVPN = Self(code: 24, title: "Turn on Clash Mi",
+        message: "A free Apple account can’t sign Kestrel’s own VPN, so this copy reaches this iPhone through a free app, Clash Mi.",
+        steps: ["Get Clash Mi from the App Store.",
+                "Add Kestrel’s profile and choose Built-in - no Overwrite.",
+                "Connect in Clash Mi and allow the VPN.",
                 "Come back. Kestrel carries on by itself."])
 
     // MARK: 30–39 Opening controls

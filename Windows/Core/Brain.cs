@@ -53,6 +53,8 @@ public interface IBrain
     IAsyncEnumerable<string> AskAsync(ModelTurn turn, CancellationToken stop);
     string Explain(Exception error);
     void Close();
+    /// <summary>One exchange with the owner's shared memory, or null when there is none.</summary>
+    Task<string?> MemoryAsync(string ask) => Task.FromResult<string?>(null);
 }
 
 /// <summary>Plans with the Codex, Claude Code or Antigravity its owner is signed in to, through
@@ -178,6 +180,12 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
         await foreach (var said in Request(body, stop))
             if (said.TryGetProperty("text", out var text) && text.GetString() is { Length: > 0 } words) { any = true; yield return words; }
         if (!any) throw new BrainFault("service");
+    }
+    public async Task<string?> MemoryAsync(string ask)
+    {
+        await foreach (var said in Request(new JsonObject { ["kind"] = "memory", ["text"] = ask }, default))
+            if (said.TryGetProperty("text", out var text)) return text.GetString();
+        return null;
     }
     public async Task<List<ModelChoice>> ModelsAsync()
     {

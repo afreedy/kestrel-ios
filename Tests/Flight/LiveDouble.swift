@@ -105,6 +105,8 @@ enum RouterProbe {
     @Published var needsPairing=false
     private var didRepair=false
     private var didFail=false
+    /// Setup checks by itself as it opens, which would clear the failure to look at.
+    private var frozen=false
     @Published var installedHere=false
     @Published var checked=false
     var checking=false
@@ -129,6 +131,7 @@ enum RouterProbe {
             fault = FlightFault.all.first { state == "fault-\($0.code)" }
             precondition(fault != nil, "Unknown fault")
             if fault?.fix == .prepare { supportStep = .offer }
+            frozen = true
             return
         }
         UserDefaults.standard.set(completed, forKey:"flight.completedSetup")
@@ -184,6 +187,7 @@ enum RouterProbe {
 
     func pairingChanged(){if needsPairing {didRepair=true}; fault=nil; needsPairing=false;readyForLogin=false;checked=false;supportStep = .idle}
     func checkConnection(){
+        if frozen {frozen=false;return}
         fault=nil
         if !didRepair && ProcessInfo.processInfo.arguments.contains("--test-repair") {
             needsPairing=true;fault = .pairingRejected

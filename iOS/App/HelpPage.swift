@@ -24,13 +24,13 @@ struct HelpPage: View {
                 HelpTopic(title: "Pairing",
                     words: "On trusted Wi-Fi, tap Pair this \(DeviceForm.name) and allow Local Network. In Settings → Privacy & Security → Developer Mode, select Kestrel. If Developer Mode isn’t listed, wait 10 seconds while Kestrel is pairing and reopen Settings. If you need to turn it on, restart, confirm after unlocking and pair again.")
                 HelpTopic(title: "The one-time download",
-                    words: "If iOS needs Apple’s control files, Kestrel downloads 20.5 MB and installs them. Keep the app open until it finishes. Speak replies also gets its voice once, 28 MB.")
+                    words: "If \(DeviceForm.os) needs Apple’s control files, Kestrel downloads 20.5 MB and installs them. Keep the app open until it finishes. Speak replies also gets its voice once, 28 MB.")
                 HelpTopic(title: "Your AI",
-                    words: "Use the ChatGPT plan you have, Claude Code on your own Mac, or an API key from OpenAI, Claude, Gemini or OpenRouter. Change it any time in Settings.")
+                    words: "Use Claude Code, Codex or Antigravity on your own Mac or PC, the ChatGPT plan you have, or an API key from OpenAI, Claude, Gemini or OpenRouter. Change it any time in Settings.")
                 HelpTopic(title: "Your own VPN",
-                    words: "iOS runs one VPN at a time, so Kestrel Local replaces yours during a call. Reconnect yours afterward if needed. If your VPN app can return 10.7.0.1 to this \(DeviceForm.name), Kestrel uses it instead and leaves it connected. Clash, sing-box and Surge support this. Fix a problem has the setting.")
+                    words: "\(DeviceForm.os) runs one VPN at a time, so Kestrel Local replaces yours during a call. Reconnect yours afterward if needed. If your VPN app can return 10.7.0.1 to this \(DeviceForm.name), Kestrel uses it instead and leaves it connected. Clash, sing-box and Surge support this. Fix a problem has the setting.")
                 HelpTopic(title: "Cellular data",
-                    words: "iOS opens controls on Wi-Fi or in Airplane Mode, not on cellular alone. When asked, turn on Airplane Mode for a moment, then turn it off again. The call keeps working on cellular.")
+                    words: "\(DeviceForm.os) opens controls on Wi-Fi or in Airplane Mode, not on cellular alone. When asked, turn on Airplane Mode for a moment, then turn it off again. The call keeps working on cellular.")
             }
             FlightSection(footer: "Every problem shows a code such as MD-31. Tap Details for steps and a report you can share.") {
                 Link(destination: FlightFault.guide) {

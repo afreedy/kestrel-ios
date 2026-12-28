@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
+import { sharedMemory } from './memory.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 
 const makers = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
@@ -29,7 +30,7 @@ export function programs() {
 }
 
 /** Answers one line at a time through `say`. */
-export function desk(engines, say) {
+export function desk(engines, say, memory) {
   const running = new Map();
   const pick = ask => {
     const [name, ...rest] = String(ask.model ?? '').split(':'), model = rest.join(':');
@@ -54,6 +55,10 @@ export function desk(engines, say) {
         return list.map(choice => ({ maker: makers[name] ?? name, ...choice, id: `${name}:${choice.id}` }));
       }));
       tell({ choices: all.flat() });
+    },
+    async memory(ask, tell) {
+      if (!memory) throw new Error('service');
+      tell({ text: memory(ask.text) });
     },
     async warm(ask) {
       const { engine, model, account } = pick(ask);
@@ -87,7 +92,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     antigravity: new Accounts(antigravityAccounts, options => new Antigravity(options)),
   };
   const end = () => { for (const engine of Object.values(engines)) engine.close(); process.exit(0); };
-  const answer = desk(engines, body => process.stdout.write(JSON.stringify(body) + '\n'));
+  const answer = desk(engines, body => process.stdout.write(JSON.stringify(body) + '\n'), sharedMemory(process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'AppData/Local/Kestrel/Phone')));
   createInterface({ input: process.stdin }).on('line', answer).on('close', end);
   process.stdout.on('error', end);
   for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);

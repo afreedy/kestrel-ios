@@ -2,9 +2,28 @@
 
 Press a shortcut, say what you want, and Kestrel clicks, types and switches apps on your Mac. It is the same bird and the same planner as on the iPhone. It lives in the menu bar and shows a small floating overlay during a call.
 
-**Early developer alpha.** You build it yourself.
+**Early developer alpha.**
 
 This is not the [Kestrel MCP tool](https://github.com/afreedy/kestrel), which lets an agent on your Mac use an iPhone.
+
+## Install it
+
+You need an Apple Silicon Mac on macOS 26 or later, and Claude Code, Codex or Antigravity signed in on it.
+
+1. Download **Kestrel-Mac.dmg** from the [latest release](https://github.com/afreedy/kestrel-ios/releases/latest), open it and drag Kestrel to Applications.
+2. Open Kestrel. Apple hasn't checked this app, because that takes a paid developer account, so macOS stops it the first time. Open System Settings → Privacy & Security, scroll down and choose **Open Anyway**.
+3. Go through setup. It shows whether it found your AI.
+
+To update, drag the new version over the old one. Your permissions and settings stay.
+
+## Connect an iPhone or iPad
+
+Open **Settings** in Kestrel and turn on **iPhone & iPad**.
+
+1. **Copy prompt** gives you words for Claude Code or Codex, which then [installs Kestrel on the device](InstallWithAgent.md).
+2. **Show code** shows a code to scan with the device's camera. It works once, for ten minutes, so show a new one for each device.
+
+**Remove** next to a device cuts it off and leaves the others alone. The Mac has to be awake with Kestrel open, on the same Wi-Fi, or [reachable from anywhere](Planner.md#from-anywhere).
 
 ## Build it
 
@@ -20,6 +39,8 @@ open Mac/build/Kestrel.app
 The script signs with your Apple Development certificate if there is one. Without it macOS may ask for the permissions again after every build.
 
 After a new build macOS needs up to half a minute to prepare its precise text reading. Kestrel does that in the background and works meanwhile, but may miss small text or text in Chinese, Japanese or Korean until it's done.
+
+`bash Mac/Tools/dmg.sh` makes the public download. It signs with a certificate of its own that names nobody, which it creates in `~/Library/Application Support/Kestrel Release`. Keep a backup of that folder: with another certificate, everyone has to give the permissions again.
 
 On first run Kestrel asks for four permissions:
 
@@ -59,6 +80,6 @@ Choose the AI model, how hard it thinks, and spoken replies in Settings. With se
 | `Hands` | Takes the picture, reads the accessibility tree and on-screen text, clicks and types |
 | `Overlay` | The bird, the floating overlay, the pointer, the shortcut, the menu bar item and Settings |
 
-`Shared` holds links to the iPhone app's own files, so a fix there reaches both. If a bridge is already running, Kestrel uses it. If not, it starts one and keeps it for ten minutes after a call, so the next call finds it signed in. Quitting Kestrel stops it.
+`Shared` holds links to the iPhone app's own files, so a fix there reaches both. If a bridge is already running, Kestrel uses it. If not, it starts one and keeps it for ten minutes after a call, so the next call finds it signed in. With **iPhone & iPad** or **Shared memory** on, it runs as long as Kestrel does. Quitting Kestrel stops it.
 
 Run the tests with `cd Mac && swift test`. `Kestrel --demo` shows every state of the overlay without a microphone or an AI. `Kestrel --ask "open Notes"` runs one real typed request with the microphone muted and prints each step with its time. `KestrelHandsCheck` runs single steps on the real screen, and `KestrelCallCheck` checks the planner, accounts, speech, microphone and voices.

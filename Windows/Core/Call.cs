@@ -19,6 +19,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
     string? pendingTyped; double heldUntil; TaskCompletionSource released = new();
     Job? work; EarlyPlan? early; CancellationTokenSource live = new();
     List<ModelTurn.Message> history = []; List<string> job = [];
+    readonly Notes notes = new(brain.MemoryAsync);
     readonly List<Echo> spoken = []; (Steer Steer, double At)? steered; EndGuard ends = new();
     (double At, Look Look)? prewarmed; int lookEpoch;
 
@@ -246,9 +247,9 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         {
             try
             {
-                var look = await body.LookAsync(stop.Token); var image = await Task.Run(() => photo(look.Image), stop.Token);
+                var news = notes.RefreshAsync(); var look = await body.LookAsync(stop.Token); var image = await Task.Run(() => photo(look.Image), stop.Token); await news;
                 if (image is null) return null;
-                var text = Prompt.Asked(words, during) + "\n" + Prompt.Context(look);
+                var text = Prompt.Asked(words, during) + notes.News(before) + "\n" + Prompt.Context(look);
                 return Ask([.. before, new(true, text, image)], look, text, stop);
             }
             catch (Exception e) when (e is OperationCanceledException or Trouble) { return null; }
@@ -316,6 +317,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
             int strikes = 0, blanks = 0; var headway = new Headway(Now); var trail = new Trail(); List<string> lastSteps = [];
             var ready = await TakeEarly(words);
             early?.Cancel(); early = null;
+            if (ready is null) { await notes.RefreshAsync(); text += notes.News(history); }
 
             while (active)
             {
@@ -356,7 +358,12 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                         if (await Waited(stop)) headway.Rested(Now);
                         if (!active) return;
                         state.Phase = Phase.Acting; state.Step = step.Told ?? "";
-                        double began = Now; var outcome = await body.RunAsync(step, stop);
+                        double began = Now; var outcome = step.Act switch
+                        {
+                            Act.Remember a => await notes.RememberAsync(a.Text) is { } trouble ? Outcome.Held(trouble) : Outcome.Did(""),
+                            Act.Forget a => await notes.ForgetAsync(a.Id) is { } trouble ? Outcome.Held(trouble) : Outcome.Did(""),
+                            _ => await body.RunAsync(step, stop),
+                        };
                         OnNote?.Invoke($"{outcome.Kind} in {(Now - began) * 1000:0} ms: {raw}{(outcome.Note.Length > 0 ? "  · " + outcome.Note : "")}");
                         if (step.Acts || step.Told is not null) state.Steps++;
                         trace.Add((step, outcome));

@@ -17,6 +17,8 @@ import {
   encodeFrame, packRequestPayload, FRAME_MAGIC, FRAME_HEADER_LEN, FRAME_REQUEST, FRAME_DATA, FRAME_CANCEL,
 } from './seal.mjs';
 import { address, serve, tag } from './mac.mjs';
+import { codeLife, pairedDevices } from './devices.mjs';
+import { createInterface } from 'node:readline';
 
 const key = Buffer.alloc(32, 5);
 const question = (more = {}, id = randomUUID()) => ({ kind: 'plan', id, at: Math.floor(Date.now() / 1000), model: 'fake:one', rules: 'r', messages: [{ owner: true, text: 'hi' }], ...more });
@@ -24,12 +26,12 @@ const engines = {
   fake: { async *plan({ model }) { if (model === 'broke') throw new Error('allowance'); if (model === 'odd') throw new Error('a private sentence'); yield 'a'; yield 'b'; }, choices: async () => [{ id: 'one', name: 'One', efforts: ['low'] }] },
   slow: { async *plan(_, signal) { yield 'x'; await new Promise(go => signal.addEventListener('abort', go)); engines.stopped = true; } },
 };
-async function ask(port, line, id) {
+async function ask(port, line, id, own = key) {
   return new Promise(done => {
     let all = '';
     const link = connect(port, '127.0.0.1', () => link.write(line + '\n'));
     link.on('data', data => { all += data; }); link.on('error', () => {});
-    link.on('close', () => done(all.split('\n').filter(Boolean).filter((l, i) => i || String(open(l, key, 'here')) !== '{}').map((l, i) => JSON.parse(open(l, key, `${id}:${i}`)))));
+    link.on('close', () => done(all.split('\n').filter(Boolean).slice(1).map((l, i) => JSON.parse(open(l, own, `${id}:${i}`)))));
   });
 }
 
@@ -708,13 +710,62 @@ test('the link names a network the phone can reach', () => {
   assert.equal(address({ utun4: on('100.64.0.2'), en1: on('192.168.1.6'), en0: on('192.168.1.5') }), '192.168.1.5');
   assert.equal(address({ 'vEthernet (Default Switch)': on('172.20.0.1') }), undefined);
 });
-test('an app gets the link as a line and takes the bridge with it when it ends', { timeout: 10_000 }, async t => {
+test('an app asks for a code as a line and takes the bridge with it when it ends', { timeout: 10_000 }, async t => {
   const folder = mkdtempSync(join(tmpdir(), 'kestrel-')); t.after(() => rmSync(folder, { recursive: true, force: true }));
   const spare = createServer().listen(0); await once(spare, 'listening'); const { port } = spare.address(); spare.close(); await once(spare, 'close');
-  const child = spawn(process.execPath, [fileURLToPath(new URL('mac.mjs', import.meta.url)), '--app'], { env: { ...process.env, KESTREL_BRIDGE_FOLDER: folder, PORT: port, HOST_NAME: '127.0.0.1' }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL('mac.mjs', import.meta.url)), '--app'], { env: { ...process.env, KESTREL_BRIDGE_FOLDER: folder, PORT: port, HOST_NAME: '10.0.0.9' }, stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => child.kill());
-  const said = JSON.parse(String((await once(child.stdout, 'data'))[0]).split('\n')[0]), saved = Buffer.from(JSON.parse(readFileSync(join(folder, 'bridge.json'))).key, 'base64url');
-  assert.deepEqual(said, { link: `mobiledive://mac?h=127.0.0.1&p=${port}&k=${saved.toString('base64url')}`, tag: tag(saved), port });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), next = async () => { for (;;) { const line = JSON.parse((await lines.next()).value); if (!('log' in line)) return line; } };
+  assert.deepEqual(await next(), { ready: true, tag: tag(Buffer.from(JSON.parse(readFileSync(join(folder, 'bridge.json'))).key, 'base64url')), port });
+  assert.deepEqual(await next(), { devices: [] });
+  child.stdin.write('{"do":"code"}\n');
+  const saved = JSON.parse(readFileSync(join(folder, 'bridge.json'))).key, { link } = await next();
+  assert.equal(link, `mobiledive://mac?h=10.0.0.9&p=${port}&k=${JSON.parse(readFileSync(join(folder, 'devices.json'))).code.key}&i=${saved}`);
+  const code = Buffer.from(new URL(link).searchParams.get('k'), 'base64url'), body = question({ kind: 'pair', messages: [{ owner: true, text: '{"id":"a1","name":"iPad"}' }] });
+  const [{ text }] = await ask(port, close(Buffer.from(JSON.stringify(body)), code, 'ask'), body.id, code);
+  assert.equal(Buffer.from(text, 'base64url').length, 32);
+  const { devices } = await next();
+  assert.deepEqual(devices.map(({ id, name }) => ({ id, name })), [{ id: 'a1', name: 'iPad' }]);
+  child.stdin.write('{"do":"remove","id":"a1"}\n');
+  assert.deepEqual(await next(), { devices: [] });
   child.stdin.end();
   assert.deepEqual(await once(child, 'exit'), [0, null]);
+});
+test('each device has its own key and can be removed alone', { timeout: 10_000 }, async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'kestrel-')); t.after(() => rmSync(folder, { recursive: true, force: true }));
+  let clock = Date.now();
+  const devices = pairedDevices(folder, { now: () => clock }), raw = text => Buffer.from(text, 'base64url');
+  const listen = async options => { const server = serve(key, engines, { devices, link: () => 'L', ...options }).listen(0, '127.0.0.1'); t.after(() => server.close()); await once(server, 'listening'); return server.address().port; };
+  const inner = await listen({}), outer = await listen({ outside: true });
+  const send = (k, body = question(), port = outer) => ask(port, close(Buffer.from(JSON.stringify(body)), k, 'ask'), body.id, k);
+  const pair = (k, id, name) => send(k, question({ kind: 'pair', messages: [{ owner: true, text: JSON.stringify({ id, name }) }] }));
+  const refused = [{ error: 'key' }], planned = [{ text: 'a' }, { text: 'b' }, { done: true }];
+
+  // The key that names this computer is in every code, so it opens nothing from outside.
+  assert.deepEqual(await send(key), []);
+  assert.deepEqual(await send(key, question(), inner), planned, 'the app on this computer');
+  assert.deepEqual(await send(key, question({ kind: 'code' }), inner), [{ text: '{"link":"L"}' }, { done: true }]);
+
+  const code = raw(devices.code().key);
+  assert.equal(devices.code().key, code.toString('base64url'), 'looking twice shows the same code');
+  assert.deepEqual(await send(code), refused, 'a code only pairs');
+  const phone = raw((await pair(code, 'p', 'iPhone'))[0].text);
+  assert.deepEqual(await pair(code, 'x', 'Thief'), refused, 'a code works once');
+  const pad = raw((await pair(raw(devices.code().key), 'q', 'iPhone'))[0].text);
+  assert.deepEqual(devices.list().map(one => one.name), ['iPhone', 'iPhone 2']);
+  assert.deepEqual(await send(phone), planned);
+  for (const kind of ['code', 'devices', 'remove', 'pair']) assert.ok((await send(phone, question({ kind })))[0].error, `a phone can't ask for ${kind}`);
+
+  devices.remove('p');
+  assert.deepEqual(await send(phone), refused, 'removed');
+  assert.deepEqual(await send(pad), planned, 'the other one stays');
+
+  // Pairing again replaces the old key and keeps one entry.
+  const again = raw((await pair(raw(devices.code().key), 'q', 'iPad'))[0].text);
+  assert.deepEqual([await send(pad), await send(again)], [refused, planned]);
+  assert.deepEqual(devices.list().map(one => one.name), ['iPad']);
+
+  const late = raw(devices.code().key);
+  clock += codeLife + 1;
+  assert.deepEqual(await pair(late, 'z', 'Late'), refused, 'a code runs out');
 });

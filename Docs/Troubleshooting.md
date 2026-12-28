@@ -175,12 +175,16 @@ Kestrel couldn’t confirm that Kestrel Local is off.
 
 ### MD-24
 
-**Turn on your loopback VPN**
+**Turn on Clash Mi**
 
-This build was signed with a free Apple account, so it borrows a VPN app to reach this iPhone.
+A free Apple account can’t sign Kestrel’s own VPN, so this copy reaches this iPhone through a free app, Clash Mi.
 
-1. Open Clash Mi and connect the loopback profile.
-2. Come back. Kestrel carries on by itself.
+1. Get Clash Mi from the App Store.
+2. Add Kestrel’s profile and choose Built-in - no Overwrite.
+3. Connect in Clash Mi and allow the VPN.
+4. Come back. Kestrel carries on by itself.
+
+Kestrel shows a button for the first two steps. Clash Mi needs to stay connected while you use Kestrel.
 
 Apple only lets paid developer accounts sign a VPN. [Free Apple account](Development.md#free-apple-account) explains the profile.
 

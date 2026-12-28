@@ -4,19 +4,21 @@ Talk or type to your PC, and Kestrel does it: it sees the screen, clicks, types,
 
 ## Use it
 
-1. Unzip `Kestrel-Windows.zip`, right-click `Install.ps1` and choose **Run with PowerShell**.
+1. Download `Kestrel-Windows.zip` from the [latest release](https://github.com/afreedy/kestrel-ios/releases/latest) and unzip it. Then right-click `Install.ps1` and choose **Run with PowerShell**.
 2. Open Kestrel from the Start menu. Setup downloads the speech and voice files (about 170 MB) and checks the rest.
 3. Press **Ctrl+Alt+K** to start or end a call. Say what you want, or press the keyboard button and type it.
 
-You need [Node.js](https://nodejs.org) 20 or newer and one of these, signed in on the PC: Codex, Claude Code, or Antigravity's command line (`agy`).
+If SmartScreen stops Kestrel, choose **More info → Run anyway**. You need one of these, signed in on the PC: Codex, Claude Code, or Antigravity's command line (`agy`).
 
 Say "wait", "continue" or "stop" at any time. Moving the mouse or clicking while Kestrel works pauses it. Press Esc twice to end the call.
 
 ## Use its AI on an iPhone or iPad
 
-Turn on **iPhone & iPad** in Settings, choose **Show code** and scan it with the iPhone's camera. Kestrel on the iPhone then plans with the account you're signed in to on this PC. The PC has to be awake with Kestrel running, on the same Wi-Fi. See [the full guide](../Docs/Windows.md).
+Turn on **iPhone & iPad** in Settings, choose **Show code** and scan it with the iPhone or iPad's camera. **Copy prompt** gives your agent what it needs to install Kestrel on the device first. Kestrel on the device then plans with the account you're signed in to on this PC. The PC has to be awake with Kestrel running, on the same Wi-Fi. See [the full guide](../Docs/Windows.md).
 
-The code holds a key, so treat it like a password. To make a new one, turn the switch off, delete `%LOCALAPPDATA%\Kestrel\Phone\bridge.json` and turn it on again.
+Each code works once, for ten minutes. Treat it like a password until then. **Remove** next to a device cuts it off and leaves the others alone.
+
+**Shared memory**, off until you turn it on, lets Kestrel remember what you tell it on this PC and on the devices connected to it. See [Shared memory](../Docs/Planner.md#shared-memory).
 
 ## What stays on the PC
 

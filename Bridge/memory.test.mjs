@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { serve } from './mac.mjs';
+import { pairedDevices } from './devices.mjs';
 import { sharedMemory } from './memory.mjs';
 
 const swift = process.env.KESTREL_SWIFT_TEST_CLIENT;
@@ -71,24 +72,34 @@ test('navigation sync stores only mobile app indices and does not retain payload
 
 test('two devices share over the sealed bridge, through a restart', { skip: !swift, timeout: 60_000 }, async t => {
   const { folder } = home(t), key = Buffer.alloc(32, 42);
+  const devices = pairedDevices(folder), keys = {};
   const start = async () => {
-    const server = serve(key, {}, { memory: sharedMemory(folder) }).listen(0, '127.0.0.1');
+    const server = serve(key, {}, { memory: sharedMemory(folder), devices }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => server.close());
     return server;
   };
   let server = await start();
-  const device = async (name, act, words = '', using = key) => (await promisify(execFile)(swift, ['--memory', act, words], {
+  const run = async (name, act, words, own) => (await promisify(execFile)(swift, ['--memory', act, words], {
     env: { ...process.env, KESTREL_TEST_FILE: join(folder, `${name}.json`),
-      KESTREL_TEST_PAIR: `mobiledive://mac?h=127.0.0.1&p=${server.address().port}&k=${using.toString('base64url')}` }, timeout: 15_000,
+      KESTREL_TEST_PAIR: `mobiledive://mac?h=127.0.0.1&p=${server.address().port}&k=${own}&i=${key.toString('base64url')}` }, timeout: 15_000,
   })).stdout;
+  // Each hands in a code for a key of its own first.
+  const device = async (name, act, words = '') => run(name, act, words, keys[name] ??= (await run(name, 'pair', name, devices.code().key)).trim());
+  const used = devices.code().key;
   assert.match(await device('iphone', 'remember', 'The test word is Thor.'), /^saved/);
   assert.match(await device('iphone', 'teach', 'Clock'), /Stopwatch/);
   server.close();
   server = await start();
   assert.match(await device('ipad', 'navigate', 'Bring up the lap timer'), /Stopwatch/);
   assert.match(await device('ipad', 'list'), /The test word is Thor\./);
-  assert.doesNotMatch(await device('stranger', 'list', '', Buffer.alloc(32, 34)), /Thor/);
+  assert.deepEqual(devices.list().map(one => one.name), ['iphone', 'ipad']);
+  assert.notEqual(keys.iphone, keys.ipad);
+  for (const [name, own] of [['stranger', Buffer.alloc(32, 34).toString('base64url')], ['neighbour', key.toString('base64url').replace(/^./, 'x')], ['late', used]]) assert.doesNotMatch(await run(name, 'list', '', own), /Thor/);
   await device('ipad', 'forget', 'all');
   assert.doesNotMatch(await device('iphone', 'list'), /Thor/);
+  devices.remove(devices.list().find(one => one.name === 'ipad').id);
+  await device('iphone', 'remember', 'The new word is Loki.');
+  assert.doesNotMatch(await device('ipad', 'list'), /Loki/, 'one taken off gets nothing more');
+  assert.match(await device('iphone', 'list'), /Loki/);
 });

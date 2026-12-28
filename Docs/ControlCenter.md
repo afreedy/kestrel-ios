@@ -19,18 +19,7 @@ If setup isn’t finished, a notification says so. If Kestrel is already on scre
 
 ## Start a call on cellular
 
-Set up **Kestrel Cellular Start** once on each device. The existing **Start a Call** shortcut can stay assigned to your Action button. On cellular, it opens Kestrel. If Kestrel tries to connect and hits the cellular restriction, it runs the helper automatically. The Kestrel app's **Talk** button also runs the helper when needed.
-
-In Apple's Shortcuts app, create a shortcut named **Kestrel Cellular Start** with these actions:
-
-1. Add **Confirm Kestrel Cellular Start**. Choose **Shortcut Input** for **Call Ticket**. This gives the shortcut permission to change Airplane Mode for the current call.
-2. Add **If** and use the result of **Confirm Kestrel Cellular Start** as its condition. Put the remaining actions inside the true branch.
-   1. **Set Airplane Mode** to **On**.
-   2. Add **Wait for Kestrel Controls**. Choose **Shortcut Input** for **Call Ticket**.
-   3. **Set Airplane Mode** to **Off**. Keep this action directly after the wait so it runs when controls connect, when Kestrel stops, or when the wait times out.
-   4. Add **Finish Kestrel Cellular Start**. Choose **Shortcut Input** for **Call Ticket**.
-3. In **Kestrel → Settings → Starting and stopping**, turn on **Start on cellular with Shortcuts**.
-4. Start the first call with the device unlocked and approve any Shortcuts prompts. If you stop the Shortcut itself before it reaches the **Off** action, turn Airplane Mode off in Control Center.
+iOS needs a brief Airplane Mode switch to start a call on cellular alone. The **Kestrel Cellular Start** shortcut does it for you. [Start Kestrel on cellular](CellularShortcut.md) has every step, how to test it and what to do if it stops halfway.
 
 The Shortcut is separate from Kestrel’s Control Center control. On cellular, start from the app or use the **Start a Call** shortcut.
 

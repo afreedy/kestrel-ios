@@ -45,6 +45,14 @@ sealed class Settings : IChoices
     /// <summary>Whether an iPhone or iPad may use the AI on this PC.</summary>
     public bool Phone { get => kept.Phone; set { kept.Phone = value; Save(); } }
 
+    /// <summary>Bridge/memory.mjs reads this file, for the calls here and for the phones.</summary>
+    static readonly string memory = Path.Combine(Root, "Phone", "shared-memory");
+    public static bool SharedMemory
+    {
+        get { try { return File.ReadAllText(memory) == "on"; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; } }
+        set { try { Directory.CreateDirectory(Path.GetDirectoryName(memory)!); File.WriteAllText(memory, value ? "on" : "off"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+    }
+
     const string runs = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public static bool AtLogin
     {

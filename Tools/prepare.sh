@@ -8,6 +8,8 @@ vendor="$repo/iOS/Vendor"
 bash Tools/prepare-media.sh
 mkdir -p "$src" "$d/engine"
 rsync -a --delete iOS/App/ "$src/App/"
+# The credits travel with the app.
+cp NOTICE "$src/App/NOTICE.txt"; cp Docs/Licenses/Kestrel-fonts-OFL.txt "$src/App/"
 rsync -a --delete iOS/Route/ "$src/Route/"
 rsync -a --delete iOS/Controls/ "$src/Controls/"
 rsync -a --delete --exclude .build --exclude .swiftpm iOS/Voice/ "$src/Voice/"
@@ -36,6 +38,10 @@ cp "$repo/iOS/Native/Reach.h" "$src/App/"
 if [[ "${FLIGHT_FETCH_LOCKED:-0}" == 1 ]]; then
     cargo fetch --locked --target aarch64-apple-ios
 fi
+# Panics name their source file. Without this that includes the home folder of whoever built it.
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+export RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$repo=kestrel --remap-path-prefix=$HOME=home${RUSTFLAGS:+ $RUSTFLAGS}"
+export CFLAGS="-ffile-prefix-map=$HOME=home${CFLAGS:+ $CFLAGS}"
 IPHONEOS_DEPLOYMENT_TARGET=27.0 CARGO_TARGET_DIR="$d/runtime" cargo build --locked --offline --release --target aarch64-apple-ios >"$d/flight-core.log" 2>&1 || { tail -22 "$d/flight-core.log";exit 1; }
 cp "$d/runtime/aarch64-apple-ios/release/libroamrun_device.a" "$src/"
 cd "$src"; xcodegen generate >/dev/null

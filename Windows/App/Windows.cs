@@ -43,7 +43,7 @@ abstract class PaperWindow : Window
 sealed class SettingsWindow : PaperWindow
 {
     readonly Settings settings; readonly Brain brain; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly PhoneLink phone; readonly Func<bool> inCall; readonly Action setup;
-    readonly StackPanel ai, speech, devices; bool code; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
+    readonly StackPanel ai, speech, devices, memory; bool code; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
     protected override bool Busy => recording;
 
     public SettingsWindow(Settings settings, Brain brain, HotKey hotKey, ModelStore models, Voice voice, PhoneLink phone, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
@@ -52,7 +52,7 @@ sealed class SettingsWindow : PaperWindow
         Head("Settings");
         var keys = Card("Shortcut"); var row = Row("Start or end a call", "Press once to start, again to end."); row.Side.Content = shortcut; keys.Children.Add(row.Row);
         shortcutNote = Kit.Text("", 12, Kit.Danger); shortcutNote.Margin = new(0, 6, 0, 0); shortcutNote.Visibility = Visibility.Collapsed; keys.Children.Add(shortcutNote); Shortcut();
-        ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); Ai(); Speech(); Devices();
+        ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); memory = Card("Shared memory"); Ai(); Speech(); Devices(); Memory();
         var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; var check = Kit.Quiet("Check setup…", setup); foot.Children.Add(check);
         var credit = Kit.Text("Photo: American Kestrel, CC BY 2.0", 11, Kit.Detail); credit.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(credit, Dock.Right); foot.Children.Add(credit); Page.Children.Add(foot);
         void changed() => Speech(); void linked() => Dispatcher.BeginInvoke(Devices); models.Voices.Changed += changed; phone.Changed += linked; Closed += (_, _) => { models.Voices.Changed -= changed; phone.Changed -= linked; if (recording) hotKey.Register(); };
@@ -134,15 +134,30 @@ sealed class SettingsWindow : PaperWindow
         var use = Row("Use this PC’s AI on your iPhone and iPad", now.State switch { PhoneLink.State.Starting => "Starting… If Windows asks, choose Allow.", PhoneLink.State.On => "Ready while this PC is awake and on the same Wi-Fi.", PhoneLink.State.Failed => now.Trouble!, _ => "Kestrel on your iPhone or iPad plans with the account you’re signed in to here." });
         if (now.State == PhoneLink.State.Failed) use.Note.Foreground = Kit.Brush(Kit.Danger);
         use.Side.Content = Kit.Toggle("Use this PC’s AI on your iPhone and iPad", settings.Phone, on => { settings.Phone = on; code = false; phone.Set(on); Dispatcher.BeginInvoke(Devices); }); devices.Children.Add(use.Row);
-        if (now is not { State: PhoneLink.State.On, Link: { } link }) return;
-        devices.Children.Add(Line()); var pair = Row("Connect a device", code ? "Point the iPhone’s camera at this, then open it in Kestrel." : "Treat the code and link like a password."); devices.Children.Add(pair.Row);
-        var both = new StackPanel { Orientation = Orientation.Horizontal }; both.Children.Add(Kit.Quiet(code ? "Hide code" : "Show code", () => { code = !code; Devices(); }));
-        Button copy = null!; copy = Kit.Quiet("Copy link", () => { try { Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, link), true); copy.Content = "Copied"; } catch (System.Runtime.InteropServices.ExternalException) { copy.Content = "Try again"; } }); copy.Margin = new(8, 0, 0, 0); both.Children.Add(copy); pair.Side.Content = both;
-        if (!code) return;
+        if (now.State != PhoneLink.State.On) return; var link = now.Link;
+        devices.Children.Add(Line()); var app = Row("1. Get Kestrel on it", "Paste this into Claude Code or Codex on this PC. It installs the app and tells you what to tap."); devices.Children.Add(app.Row); app.Side.Content = Copy("Copy prompt", AgentPrompt);
+        devices.Children.Add(Line()); var pair = Row("2. Connect it", link is null ? now.Trouble ?? "Shows a code to scan with the iPhone or iPad. It works once." : "Point the camera at this, then open it in Kestrel. It works once, for a few minutes."); devices.Children.Add(pair.Row);
+        var both = new StackPanel { Orientation = Orientation.Horizontal }; both.Children.Add(Kit.Quiet(code && link is not null ? "Hide code" : "Show code", () => { code = !(code && link is not null); if (code) phone.Code(); Devices(); }));
+        if (code && link is not null) { var copy = Copy("Copy link", link); copy.Margin = new(8, 0, 0, 0); both.Children.Add(copy); }
+        pair.Side.Content = both;
+        foreach (var one in now.Devices ?? []) { devices.Children.Add(Line()); var r = Row(one.Name, "Can use the AI on this PC."); r.Side.Content = Kit.Quiet("Remove", () => phone.Remove(one.Id)); AutomationProperties.SetName((UIElement)r.Side.Content, $"Remove {one.Name}"); devices.Children.Add(r.Row); }
+        if (!code || link is null) return;
         using var data = QRCoder.QRCodeGenerator.GenerateQrCode(link, QRCoder.QRCodeGenerator.ECCLevel.M); using var png = new System.IO.MemoryStream(new QRCoder.PngByteQRCode(data).GetGraphic(8));
-        var picture = new Image { Source = System.Windows.Media.Imaging.BitmapFrame.Create(png, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad), Width = 230, Height = 230, Margin = new(0, 12, 0, 2) }; AutomationProperties.SetName(picture, "Pairing code"); devices.Children.Add(picture);
+        var picture = new Image { Source = System.Windows.Media.Imaging.BitmapFrame.Create(png, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad), Width = 250, Height = 250, Margin = new(0, 12, 0, 2) }; AutomationProperties.SetName(picture, "Pairing code"); devices.Children.Insert(devices.Children.IndexOf(pair.Row) + 1, picture);
         // It opens at the bottom of the page.
         Dispatcher.InvokeAsync(picture.BringIntoView, DispatcherPriority.Background);
+    }
+
+    /// <summary>What an agent on this PC is told. The steps are in the guide, so they can change without a new Kestrel.</summary>
+    const string AgentPrompt = "Install Kestrel on my iPhone or iPad from this Windows PC. Follow https://github.com/afreedy/kestrel-ios/blob/main/Docs/InstallWithAgent.md exactly. Do every step you can yourself, and stop and tell me when something needs my hands or my Apple account. Never ask me for my Apple password.";
+    static Button Copy(string name, string text)
+    {
+        Button copy = null!; copy = Kit.Quiet(name, () => { try { Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, text), true); copy.Content = "Copied"; } catch (System.Runtime.InteropServices.ExternalException) { copy.Content = "Try again"; } }); return copy;
+    }
+    void Memory()
+    {
+        memory.Children.Clear(); var r = Row("Remember across your devices", "Facts you tell Kestrel go to the AI you chose with each request. Your iPhone and iPad also share what they learn here.");
+        r.Side.Content = Kit.Toggle("Shared memory", Settings.SharedMemory, on => { Settings.SharedMemory = on; Dispatcher.BeginInvoke(Memory); }); memory.Children.Add(r.Row);
     }
 
     // MARK: Voice
@@ -169,7 +184,7 @@ sealed class SetupWindow : PaperWindow
     public SetupWindow(Brain brain, ModelStore models, string shortcut, Action finished) : base("Kestrel Setup", 486)
     {
         (this.brain, this.models) = (brain, models); Head("Set up Kestrel");
-        var intro = Kit.Text($"Kestrel listens, sees the screen and acts for you. Press {shortcut} any time to start or end a call.", 13, Kit.Detail); intro.Margin = new(0, 6, 0, 0); Page.Children.Add(intro);
+        var intro = Kit.Text($"Kestrel listens, sees the screen and acts for you. Press {shortcut} any time to start or end a call. Your AI sees the whole screen while it lasts, notifications too, and Kestrel can send, buy and delete without asking you again.", 13, Kit.Detail); intro.Margin = new(0, 6, 0, 0); Page.Children.Add(intro);
         card = Card(null); var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; done = Kit.Primary("Continue", () => { finished(); Close(); }); done.IsDefault = true; DockPanel.SetDock(done, Dock.Right); foot.Children.Add(done);
         sum = Kit.Text("", 12, Kit.Detail); sum.VerticalAlignment = VerticalAlignment.Center; foot.Children.Add(sum); Page.Children.Add(foot);
         models.Hearing.Get(); models.Voices.Get(); Accounts(); Draw();

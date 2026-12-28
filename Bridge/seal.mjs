@@ -99,11 +99,20 @@ export class Door {
     this.seen.set(ask.id, now);
     return ask;
   }
-  read(line) {
-    return this.check(JSON.parse(open(line, this.key, 'ask')));
+  read(line, key = this.key) {
+    return this.check(JSON.parse(open(line, key, 'ask')));
   }
-  readBinary(payload, streamId) {
-    const plain = openRaw(payload, this.key, `v2:ask:${streamId}`);
+  readBinary(payload, streamId, key = this.key) {
+    const plain = openRaw(payload, key, `v2:ask:${streamId}`);
     return this.check(unpackRequestPayload(plain));
   }
+}
+
+/** Finds who sealed something: the first whose key opens it, trying `last` before the rest. */
+export function opened(people, last, read) {
+  const order = last ? [...people.filter(one => one.key.equals(last.key)), ...people.filter(one => !one.key.equals(last.key))] : people;
+  for (const who of order) {
+    try { return { who, what: read(who.key) }; } catch (error) { if (error.message === 'stale' || error.message === 'bounds') throw error; }
+  }
+  throw new Error('stranger');
 }

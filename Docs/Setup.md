@@ -1,6 +1,6 @@
-# Set up Kestrel for iPhone & iPad
+# Build Kestrel for iPhone & iPad with Xcode
 
-On a Windows PC, follow [iPhone and iPad with a Windows PC](Windows.md) instead.
+To install the finished app instead, from a Mac or a Windows PC, follow [Install Kestrel on an iPhone or iPad](InstallWithAgent.md).
 
 Four parts: prepare the Mac, install the app, pair the device, connect your AI. The first build compiles everything and took about five minutes on an M-series Mac with 10 cores.
 
@@ -55,13 +55,13 @@ This builds, signs and installs Kestrel. `FLIGHT_FETCH_LOCKED=1` downloads the R
 
 Free accounts can't sign VPN extensions, so this build leaves out Kestrel's own and borrows one from another app:
 
-1. Install **Clash Mi** from the App Store on the iPhone.
-2. Send [`Docs/loopback.yaml`](loopback.yaml) to the iPhone and import it in Clash Mi. Choose **Built-in - no Overwrite**.
+1. Kestrel stops at **Turn on Clash Mi** the first time. Tap **Get Clash Mi** and install it from the App Store.
+2. Tap **Add Kestrel's profile** and choose **Built-in - no Overwrite**. The profile is [`loopback.yaml`](loopback.yaml).
 3. Connect it, and leave it connected while you use Kestrel.
 
 That profile routes one address, the iPhone itself. Name lookups also go through it, to Cloudflare or Google. [Other VPN apps](Troubleshooting.md#keep-your-own-vpn) can do the same.
 
-The app stops opening after seven days. Run the command again to renew it. Your pairing and settings stay.
+The app stops opening after seven days. Kestrel reminds you the day before if notifications are on. Run the command again to renew it. Your pairing and settings stay.
 
 ### Paid developer account
 
@@ -98,13 +98,15 @@ Open Settings in Kestrel (top right), then **Your AI**.
 
 ### Your computer
 
-Uses Claude Code, Codex or Antigravity as they are signed in on your Mac. If you use the Mac app and want [Shared memory](Planner.md#shared-memory), you can copy the pairing link in Kestrel Settings on the Mac. To use the bridge on its own, run this in the repository:
+Uses Claude Code, Codex or Antigravity as they are signed in on your Mac or PC. In Kestrel on the computer, open **Settings**, turn on **iPhone & iPad**, choose **Show code** and scan it with the iPhone's camera.
+
+Without the Mac app, run the bridge on its own in the repository:
 
 ```bash
 node Bridge/mac.mjs --copy
 ```
 
-The link is now on the Mac's clipboard. On the iPhone, open **Your computer** and paste it. Universal Clipboard works if both use the same Apple account. **Treat the link like a password**, because it holds the key to your bridge.
+The link is now on the Mac's clipboard. On the iPhone, open **Your computer** and paste it. Universal Clipboard works if both use the same Apple account. **Treat the link like a password** until it is used. It works once, for ten minutes, so run the command again for each device.
 
 Keep that window open while you use Kestrel, with both devices on the same Wi-Fi. If macOS asks about incoming connections, allow them.
 
@@ -122,7 +124,7 @@ Kestrel doesn't ask again before it sends, deletes or buys something you asked f
 2. Go to the Home Screen and say “Open Calculator and multiply 47 by 29.” The answer is 1,363.
 3. Say “stop” to drop a task. End the call from iOS's sharing indicator, or in Kestrel with **Stop**.
 
-To start without opening the app, add Kestrel to [Control Center or the Action button](ControlCenter.md).
+To start without opening the app, add Kestrel to [Control Center or the Action button](ControlCenter.md). To start calls away from Wi-Fi, set up [the cellular shortcut](CellularShortcut.md).
 
 ## Update
 

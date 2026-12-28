@@ -6,7 +6,10 @@ public static class Prompt
     public const int PhotoMaxSide = 1400;
     public const int PhotoQuality = 60;
 
-    public const string Rules = """
+    /// <summary>What a model gets before every request.</summary>
+    public const string Rules = Steps + "\n\n" + Notes.Rules;
+
+    const string Steps = """
         You run this Windows PC for its owner by voice. Given their words, the frontmost app context, and a screen picture, reply with a plan: one JSON object per line, nothing else (no fences or prose). Each line runs as soon as you finish it, so emit the first line immediately.
 
         Words come from on-device speech recognition and may be misheard. Infer what makes sense on this PC; ask only if genuinely ambiguous.

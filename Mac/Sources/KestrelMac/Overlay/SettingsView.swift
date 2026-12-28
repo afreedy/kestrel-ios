@@ -53,6 +53,8 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        // More than fits on a small screen once a code is shown.
+        ScrollView {
         VStack(alignment: .leading, spacing: 18) {
                 Text("Settings")
                     .font(MacFlightFont.serif(28))
@@ -165,42 +167,26 @@ struct SettingsView: View {
                 }
 
                 if let memoryHost {
+                    settingsCard(title: "iPhone & iPad") { DevicesCard(brain: memoryHost) }
                     settingsCard(title: "Shared memory") {
                         HStack(spacing: 12) {
-                            Text(memoryEnabled ? "Keep Kestrel open on this Mac." : "Remember facts across your devices.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(MacFlightPalette.detail)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Remember across your devices")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(MacFlightPalette.ink)
+                                Text("Facts you tell Kestrel go to the AI you chose with each request. Your iPhone and iPad also share what they learn here.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(MacFlightPalette.detail)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             Spacer()
                             Toggle("Shared memory", isOn: Binding(get: { memoryEnabled }, set: { enable in
-                                changeMemory(memoryHost) {
-                                    try await memoryHost.setSharedMemory(enable)
-                                    return ""
-                                }
+                                changeMemory(memoryHost) { try await memoryHost.setSharedMemory(enable) }
                             }))
                             .labelsHidden()
                             .toggleStyle(.switch)
                             .tint(MacFlightPalette.good)
                             .accessibilityIdentifier("memory.enabled")
-                        }
-                        if memoryEnabled {
-                            HStack {
-                                Text("Already paired devices can use it now.")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(MacFlightPalette.detail)
-                                Spacer()
-                                Button("Copy pairing link") {
-                                    changeMemory(memoryHost) {
-                                        let link = try await memoryHost.memoryPairingLink()
-                                        NSPasteboard.general.clearContents()
-                                        return NSPasteboard.general.setString(link, forType: .string)
-                                            ? "Link copied. Open Shared memory on your other device and choose Paste link."
-                                            : "Kestrel couldn’t copy the link."
-                                    }
-                                }
-                                .buttonStyle(MacQuietButtonStyle())
-                                .accessibilityIdentifier("memory.copy")
-                            }
-                            .padding(.top, 8)
                         }
                         if !memoryNotice.isEmpty {
                             Text(memoryNotice)
@@ -300,8 +286,9 @@ struct SettingsView: View {
                 }
             }
             .padding(24)
+        }
         .frame(width: 500)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 420, idealHeight: 760, maxHeight: .infinity)
         .background(MacFlightPalette.paper)
         .task {
             syncLoginStatus()
@@ -320,12 +307,11 @@ struct SettingsView: View {
         }
     }
 
-    private func changeMemory(_ brain: MacBrain, work: @escaping @MainActor () async throws -> String) {
+    private func changeMemory(_ brain: MacBrain, work: @escaping @MainActor () async throws -> Void) {
         updatingMemory = true
         memoryNotice = ""
         Task {
-            do { memoryNotice = try await work() }
-            catch MacMemoryFault.network { memoryNotice = "Connect the Mac to Wi-Fi or Ethernet, then try copying again." }
+            do { try await work() }
             catch {
                 memoryNotice = error is MacBrainFault ? brain.explain(error)
                     : "Couldn’t set up shared memory. If an older bridge is running, update it or quit it and try again."
@@ -529,7 +515,7 @@ final class SettingsWindowController {
         let host = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: host)
         win.title = "Kestrel Settings"
-        win.styleMask = [.titled, .closable]
+        win.styleMask = [.titled, .closable, .resizable]
         win.isReleasedWhenClosed = false
         win.titlebarAppearsTransparent = true
         win.backgroundColor = NSColor(srgbRed: 0.969, green: 0.957, blue: 0.918, alpha: 1)
