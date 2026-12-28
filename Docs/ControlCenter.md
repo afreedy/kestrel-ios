@@ -11,11 +11,28 @@ Finish setup in Kestrel first. Then open Control Center, tap **+**, **Add a Cont
 3. Talk once the timer runs in the Live Activity.
 4. End the call with the button, the Live Activity or iOS’s own sharing indicator.
 
-The same button works on the Lock Screen and on the Action button, under Settings → Action Button → Controls. The shortcut **Start a Call** and “Hey Siri, start Kestrel” start a call the same way, and open the app only if setup isn’t finished.
+The same button works on the Lock Screen and on the Action button, under Settings → Action Button → Controls. The shortcut **Start a Call** and “Hey Siri, start Kestrel” can open the app for unfinished setup or the cellular shortcut.
 
 If setup isn’t finished, a notification says so. If Kestrel is already on screen, it starts the call as usual.
 
 **Replace another VPN** in Settings is on by default. A VPN that can’t carry the local connection is replaced once you have approved sharing, as in the app, and you reconnect it afterward. Turned off, the call ends with MD-32 instead.
+
+## Start a call on cellular
+
+Set up **Kestrel Cellular Start** once on each device. The existing **Start a Call** shortcut can stay assigned to your Action button. On cellular, it opens Kestrel. If Kestrel tries to connect and hits the cellular restriction, it runs the helper automatically. The Kestrel app's **Talk** button also runs the helper when needed.
+
+In Apple's Shortcuts app, create a shortcut named **Kestrel Cellular Start** with these actions:
+
+1. Add **Confirm Kestrel Cellular Start**. Choose **Shortcut Input** for **Call Ticket**. This gives the shortcut permission to change Airplane Mode for the current call.
+2. Add **If** and use the result of **Confirm Kestrel Cellular Start** as its condition. Put the remaining actions inside the true branch.
+   1. **Set Airplane Mode** to **On**.
+   2. Add **Wait for Kestrel Controls**. Choose **Shortcut Input** for **Call Ticket**.
+   3. **Set Airplane Mode** to **Off**. Keep this action directly after the wait so it runs when controls connect, when Kestrel stops, or when the wait times out.
+   4. Add **Finish Kestrel Cellular Start**. Choose **Shortcut Input** for **Call Ticket**.
+3. In **Kestrel → Settings → Starting and stopping**, turn on **Start on cellular with Shortcuts**.
+4. Start the first call with the device unlocked and approve any Shortcuts prompts. If you stop the Shortcut itself before it reaches the **Off** action, turn Airplane Mode off in Control Center.
+
+The Shortcut is separate from Kestrel’s Control Center control. On cellular, start from the app or use the **Start a Call** shortcut.
 
 ## How it works
 

@@ -38,6 +38,7 @@ struct SettingsPage: View {
     @State private var mix = RouterSetup.saved
     @AppStorage(SharePanel.key) private var presses = true
     @AppStorage(ControlVPN.key) private var switchVPN = ControlVPN.defaultValue
+    @AppStorage(CellularHandoff.preference) private var cellularShortcut = false
     /// iOS hasn't asked yet, or hasn't said.
     private var unknown: Bool { alerts == nil || alerts == .notDetermined }
 
@@ -72,6 +73,14 @@ struct SettingsPage: View {
                 Switch(title: "Share the screen for me", note: "Kestrel presses Share Entire Screen when a call starts", on: $presses)
                     .accessibilityIdentifier("flight.press")
                 StayChoice(brain: brain)
+                Switch(title: "Start on cellular with Shortcuts", note: "Runs Kestrel Cellular Start when controls need Airplane Mode", on: $cellularShortcut)
+                    .accessibilityIdentifier("flight.cellularShortcut")
+                DisclosureGroup {
+                    Text("Create Kestrel Cellular Start in Shortcuts. Confirm Kestrel Cellular Start with Shortcut Input. If true, set Airplane Mode on, run Wait for Kestrel Controls with Shortcut Input, set Airplane Mode off, then run Finish Kestrel Cellular Start with Shortcut Input.")
+                } label: {
+                    FlightRow(title: "Set up the cellular shortcut")
+                }
+                .disclosureGroupStyle(FlightDisclosure())
                 if !DeviceForm.pad {
                     DisclosureGroup { Text(ActionButton.steps) } label: {
                         FlightRow(title: "Action button", note: "Start a call with one press")

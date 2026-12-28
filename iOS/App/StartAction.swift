@@ -6,7 +6,7 @@ import Observation
 struct StartSkydive: AppIntent {
     static let title: LocalizedStringResource = "Start a Call"
     static let description = IntentDescription("Starts a call from the app you’re in. During a call, it ends the call.")
-    /// Only unfinished setup brings the app to the front.
+    /// Setup and cellular recovery can bring the app to the front.
     static var supportedModes: IntentModes { [.background, .foreground(.dynamic)] }
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
@@ -14,7 +14,7 @@ struct StartSkydive: AppIntent {
     @MainActor func perform() async throws -> some IntentResult {
         guard try await !ControlHost.toggle() else { return .result() }
         if systemContext.currentMode.canContinueInForeground { try await continueInForeground(alwaysConfirm: false) }
-        CallRequest.shared.ask()
+        CallRequest.shared.ask(.start)
         return .result()
     }
 }

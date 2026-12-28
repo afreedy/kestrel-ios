@@ -384,9 +384,13 @@ import AVFAudio
         try await verifyFront(id,control:connector.driver,path:path)
         if restoreData {
             path.mark("waiting-on")
-            status="Controls connected. Now turn Airplane Mode off, or Cellular Data back on, and return here."
+            let automatic = CellularHandoff.shared.claimed(id)
+            CellularHandoff.shared.controlsReady(id)
+            status = automatic ? "Controls connected. Waiting for Shortcuts to turn Airplane Mode off…" :
+                "Controls connected. Now turn Airplane Mode off, or Cellular Data back on, and return here."
             try await waitPath(id,path:path,online:true)
             restoreData=false
+            CellularHandoff.shared.end(id)
             status="Verifying the connection…"
             try await waitActive(id,limit:6)
             guard connector.route.connected else {path.mark("route-down");throw FlightFault.vpnLost}
@@ -396,13 +400,34 @@ import AVFAudio
     }
     /// iOS closes its pairing service while cellular is the only network. It
     /// opens again on Wi-Fi or offline, and a link made then keeps working after
-    /// cellular returns. The owner changes the setting, never Kestrel.
+    /// cellular returns. Shortcuts can make the change for a call.
     private func leaveCellular(_ id:UUID,path:FlightPath) async throws {
         path.mark("waiting-off")
         restoreData=true
         status="iOS can’t open controls on cellular alone. Turn on Airplane Mode in Control Center, then close Control Center. You’ll turn it off again in a moment."
+        var handoffTime = UIBackgroundTaskIdentifier.invalid
+        func endHandoffTime() {
+            guard handoffTime != .invalid else { return }
+            app.endBackgroundTask(handoffTime)
+            handoffTime = .invalid
+        }
+        defer { endHandoffTime() }
+        let handoff = CellularHandoff.shared
+        if !checking, CellularHandoff.enabled, path.kind == .cellular, app.applicationState == .active {
+            handoffTime = app.beginBackgroundTask(withName: "Open cellular shortcut", expirationHandler: endHandoffTime)
+            handoff.offer(id)
+            if await app.open(CellularHandoff.url(for: id)) {
+                try check(id)
+                path.mark("shortcut-opened")
+                status = "Waiting for Kestrel Cellular Start. If Shortcuts can’t run it, return here and turn on Airplane Mode."
+            } else {
+                handoff.end(id)
+            }
+        }
         try await waitPath(id,path:path,online:false)
-        restoreData=path.kind != .wifi
+        let automatic = handoff.claimed(id)
+        if !automatic { handoff.end(id) }
+        restoreData=path.kind != .wifi || automatic
         status="Checking \(DeviceForm.name) controls…"
         path.mark("retry-after-change")
     }
@@ -571,7 +596,8 @@ import AVFAudio
             // is that cellular isn't the network.
             let changed=online ? path.kind == .wifi || path.kind == .cellular :
                                   path.kind != .cellular && path.kind != .unknown
-            if gate.sample(active:changed && app.applicationState == .active,at:now){return}
+            let shortcutDone = !online || path.kind == .cellular || !CellularHandoff.shared.waitingForRestore(id)
+            if gate.sample(active:changed && shortcutDone && app.applicationState == .active,at:now){return}
             try await Task.sleep(for:.milliseconds(120))
         }
         path.mark("change-timeout")
@@ -1138,6 +1164,7 @@ import AVFAudio
             notices.finish(message)
         }
         voice.finish()
+        CellularHandoff.shared.end(ticket)
         ticket=UUID()
         app.isIdleTimerDisabled=false
         phase = .stopping
@@ -1256,6 +1283,9 @@ import AVFAudio
             guard live.phase == .idle,!live.signingIn,!setup.busy,!setup.pairing,missing == nil,
                   UIApplication.shared.applicationState == .background else {return false}
         }
+        // A saved Start a Call action can bring Kestrel forward to run the
+        // cellular recovery. The background path cannot open Shortcuts.
+        if next == .start, CellularHandoff.enabled, try await FlightPath.onCellular() { return false }
         try await press(next)
         return true
     }
