@@ -48,7 +48,7 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 | Service | Pays | Needs |
 | --- | --- | --- |
 | ChatGPT plan | Your subscription | [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), OpenAI's way for open source apps |
-| Your Mac | Whatever Claude Code, Codex or Antigravity is signed in to | The bridge below, on the same Wi-Fi or [from anywhere](#from-anywhere) |
+| Your computer | Whatever Claude Code, Codex or Antigravity is signed in to | The bridge below, or [Kestrel for Windows](Windows.md), on the same Wi-Fi or [from anywhere](#from-anywhere) |
 | OpenAI, Claude, Gemini, OpenRouter | Your API account | A key |
 | Other server | Nobody, or its owner | An address that speaks OpenAI's chat completions |
 
@@ -62,7 +62,7 @@ A backup takes over when the first service is out of allowance or can't be reach
 node Bridge/mac.mjs --copy
 ```
 
-Then open Your AI → Your Mac on the iPhone and paste. The link holds a key: treat it like a password. To pair again with a new one, delete `~/Library/Application Support/Mobile Dive/bridge.json` and restart the bridge.
+Then open Your AI → Your computer on the iPhone and paste. The link holds a key: treat it like a password. To pair again with a new one, delete `~/Library/Application Support/Mobile Dive/bridge.json` and restart the bridge.
 
 Each question and answer is sealed with that key (ChaCha20-Poly1305) and good once. Claude Code runs without tools, settings or saved sessions. The bridge uses the newest Codex on the Mac, including the one inside the ChatGPT app, because an old one isn't told about new models. Codex runs with its shell, web search, code runner, other agents and MCP servers off, read-only, and every permission request refused. Codex still reads your global `AGENTS.md`, because it has no switch for that, and is told to ignore it.
 

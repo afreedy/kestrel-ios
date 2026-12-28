@@ -56,6 +56,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         UIUserInterfaceStyle: Light
+        # A code shown by Kestrel on a computer opens the page that asks before it connects.
+        CFBundleURLTypes: [{CFBundleURLName: "$(PRODUCT_BUNDLE_IDENTIFIER).link", CFBundleURLSchemes: [mobiledive]}]
         UILaunchScreen:
           UIColorName: LaunchInk
           UIImageName: LaunchMark

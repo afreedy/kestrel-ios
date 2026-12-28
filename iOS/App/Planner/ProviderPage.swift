@@ -48,15 +48,15 @@ private struct MacAccountRows: View {
     /// Such as "codex:gpt-6.3-astra".
     let model: String
     var body: some View {
-        FlightSection(title: "Accounts on your Mac", footer: "To add one, run “node Bridge/accounts.mjs add codex work” on your Mac. It also takes claude and antigravity, and any name.") {
-            if accounts.known.isEmpty { Text("Looking on your Mac…").font(.subheadline).foregroundStyle(FlightPalette.detail).padding(.vertical, 14) }
+        FlightSection(title: "Accounts on your computer", footer: "To add one, run “node Bridge/accounts.mjs add codex work” on that Mac. It also takes claude and antigravity, and any name.") {
+            if accounts.known.isEmpty { Text("Looking on your computer…").font(.subheadline).foregroundStyle(FlightPalette.detail).padding(.vertical, 14) }
             ForEach(accounts.makers, id: \.self) { maker in row(maker) }
         }
         .task { accounts = await ProviderDesk.accounts() }
     }
     private func row(_ maker: String) -> some View {
         let all = accounts.of(maker), use = accounts.use(maker)
-        return FlightRow(title: LocalizedStringKey(all[0].service), note: "\(use.map { [$0.one.note, model.hasPrefix(maker + ":") ? "In use" : ""].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "Signed out on your Mac. Pick another.")") {
+        return FlightRow(title: LocalizedStringKey(all[0].service), note: "\(use.map { [$0.one.note, model.hasPrefix(maker + ":") ? "In use" : ""].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "Signed out on your computer. Pick another.")") {
             if all.count < 2, let use { Text(use.one.name).font(.subheadline).foregroundStyle(FlightPalette.detail) } else { Menu {
                 Picker(all[0].service, selection: Binding(get: { use?.one.account ?? "" }, set: { accounts.chosen[maker] = $0; MacAccounts.saved = accounts })) {
                     ForEach(all) { one in Text([one.name, one.note].filter { !$0.isEmpty }.joined(separator: " · ")).tag(one.account) }
@@ -158,12 +158,12 @@ private struct ProviderDetail: View {
                         TextField("http://my-mac.local:11434/v1", text: $book[kind].base).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                             .accessibilityIdentifier("provider.address")
                     }
-                    SecureField(kind == .mac ? "Link from your Mac" : kind.needsAddress ? "Key, if it needs one" : "API key", text: $secret).accessibilityIdentifier("provider.key")
+                    SecureField(kind == .mac ? "Link from your computer" : kind.needsAddress ? "Key, if it needs one" : "API key", text: $secret).accessibilityIdentifier("provider.key")
                     Button("Paste") { secret = UIPasteboard.general.string ?? "" }
                     Button("Save") { run { let trouble = await ProviderDesk.save(secret, for: kind); if trouble == nil { secret = "" }; return trouble ?? "Saved." } }
                         .disabled(secret.isEmpty || working).accessibilityIdentifier("provider.save")
                 } footer: {
-                    if kind == .mac { Text("Use the link from Kestrel Settings on your Mac. On a Mac running just the bridge, use the link it printed.") }
+                    if kind == .mac { Text("On a PC, open Kestrel Settings, turn on iPhone & iPad, and scan the code with this \(DeviceForm.name)’s camera. On a Mac, use the link from Kestrel Settings, or the one the bridge printed.") }
                 }
             }
             Section("Model") {
@@ -176,7 +176,7 @@ private struct ProviderDetail: View {
                     .confirmationDialog("Disconnect \(kind.name)?", isPresented: $leaving, titleVisibility: .visible) {
                         Button("Disconnect", role: .destructive) { note = ProviderDesk.remove(kind); refresh() }.accessibilityIdentifier("provider.remove.sure")
                     } message: {
-                        Text(kind == .mac ? "You’ll need a new link from your Mac to connect again." : "You’ll need to connect it again to use it.")
+                        Text(kind == .mac ? "You’ll need a new link from your computer to connect again." : "You’ll need to connect it again to use it.")
                     }
             }
         }
@@ -250,6 +250,50 @@ struct MacMemoryPage: View {
         let found = await ProviderDesk.memory()
         facts = found.facts
         note = found.note ?? ""
+    }
+}
+
+/// Opened by a link or a scanned code. Anyone can make one, and whoever answers it
+/// gets pictures of the screen, so nothing is saved before the owner agrees.
+struct ComputerLinkPage: View {
+    let link: String
+    let changed: () -> Void
+    let close: () -> Void
+    @State private var working = false
+    @State private var connected = false
+    @State private var trouble: String?
+
+    var body: some View {
+        FlightPage(title: connected ? "Connected" : "Connect to this computer?", id: "link.close", close: close) {
+            if let address = ProviderDesk.address(of: link) {
+                FlightSection(footer: connected ? nil : "Only connect if you just opened this from Kestrel on your own computer. During a call it gets pictures of your screen and your words.") {
+                    LabeledContent("Address", value: address).padding(.vertical, 14)
+                }
+                if let trouble { Text(trouble).foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.trouble") }
+                if connected {
+                    Text("Kestrel now plans with the AI on that computer. Change it any time under Your AI.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.connected")
+                } else {
+                    Button(working ? "Connecting…" : "Connect") {
+                        working = true
+                        trouble = nil
+                        Task {
+                            trouble = await ProviderDesk.save(link, for: .mac)
+                            working = false
+                            guard trouble == nil else { return }
+                            var book = ProviderBook.saved
+                            book.chosen = .mac
+                            if book.backup == .mac { book.backup = nil }
+                            ProviderBook.saved = book
+                            connected = true
+                            changed()
+                        }
+                    }
+                    .buttonStyle(FlightButton()).disabled(working).accessibilityIdentifier("link.connect")
+                }
+            } else {
+                Text("That link is incomplete. Show the code on your computer again.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.trouble")
+            }
+        }
     }
 }
 

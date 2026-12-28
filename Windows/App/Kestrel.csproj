@@ -23,7 +23,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/**" />
-    <Content Include="../../Bridge/*.mjs" Exclude="../../Bridge/*.test.mjs;../../Bridge/mac.mjs" LinkBase="Bridge" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../Bridge/*.mjs" Exclude="../../Bridge/*.test.mjs" LinkBase="Bridge" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../NOTICE;../../LICENSE" LinkBase="" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
@@ -34,5 +34,6 @@
     <ProjectReference Include="../Core/Kestrel.Core.csproj" />
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
   </ItemGroup>
 </Project>

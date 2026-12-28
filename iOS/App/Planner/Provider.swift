@@ -13,7 +13,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
     var name: String {
         switch self {
         case .chatGPT: "ChatGPT plan"
-        case .mac: "Your Mac"
+        case .mac: "Your computer"
         case .openAI: "OpenAI API"
         case .claude: "Claude API"
         case .gemini: "Gemini API"
@@ -24,7 +24,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
     var note: String {
         switch self {
         case .chatGPT: "Uses your ChatGPT subscription"
-        case .mac: "Claude, Codex or Antigravity, signed in on your Mac"
+        case .mac: "Claude, Codex or Antigravity, signed in on your Mac or PC"
         case .openAI, .claude, .gemini, .openRouter: "Your own API key"
         case .compatible: "Ollama, LM Studio or anything similar"
         }
@@ -33,7 +33,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
     var maker: String {
         switch self {
         case .chatGPT, .openAI: "OpenAI"
-        case .mac: "Your Mac, and the service it is signed in to,"
+        case .mac: "Your computer, and the service it is signed in to,"
         case .claude: "Anthropic"
         case .gemini: "Google"
         case .openRouter: "OpenRouter"

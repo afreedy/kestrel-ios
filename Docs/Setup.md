@@ -1,5 +1,7 @@
 # Set up Kestrel for iPhone & iPad
 
+On a Windows PC, follow [iPhone and iPad with a Windows PC](Windows.md) instead.
+
 Four parts: prepare the Mac, install the app, pair the device, connect your AI. The first build compiles everything and took about five minutes on an M-series Mac with 10 cores.
 
 ## What you need
@@ -94,7 +96,7 @@ Stay on Wi-Fi you trust and keep the iPhone unlocked.
 
 Open Settings in Kestrel (top right), then **Your AI**.
 
-### Your Mac
+### Your computer
 
 Uses Claude Code, Codex or Antigravity as they are signed in on your Mac. If you use the Mac app and want [Shared memory](Planner.md#shared-memory), you can copy the pairing link in Kestrel Settings on the Mac. To use the bridge on its own, run this in the repository:
 
@@ -102,7 +104,7 @@ Uses Claude Code, Codex or Antigravity as they are signed in on your Mac. If you
 node Bridge/mac.mjs --copy
 ```
 
-The link is now on the Mac's clipboard. On the iPhone, open **Your Mac** and paste it. Universal Clipboard works if both use the same Apple account. **Treat the link like a password**, because it holds the key to your bridge.
+The link is now on the Mac's clipboard. On the iPhone, open **Your computer** and paste it. Universal Clipboard works if both use the same Apple account. **Treat the link like a password**, because it holds the key to your bridge.
 
 Keep that window open while you use Kestrel, with both devices on the same Wi-Fi. If macOS asks about incoming connections, allow them.
 

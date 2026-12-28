@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Lets Kestrel on your iPhone plan with the Claude Code, Codex or
-// Antigravity you are signed in to on this Mac. Run `node Bridge/mac.mjs`, copy the link it prints
-// and paste it on the iPhone. Nothing here can act on the Mac: the phone sends a
-// picture and words, and gets a plan back.
+// Antigravity you are signed in to on this Mac or PC. Run `node Bridge/mac.mjs`, copy the link it prints
+// and paste it on the iPhone. Nothing here can act on the computer: the phone sends a
+// picture and words, and gets a plan back. Kestrel for Windows runs it with --app.
 import { createServer } from 'node:net';
 import { createHmac, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
@@ -19,6 +19,7 @@ import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
+import { programs } from './pc.mjs';
 
 const makers = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' };
 const biggest = 12_000_000, most = 4;
@@ -230,20 +231,30 @@ function pairing(folder) {
 // The name this Mac announces itself by, so the phone finds it on any Wi-Fi.
 export const tag = key => createHmac('sha256', key).update('find').digest('hex').slice(0, 16);
 function announce(key, port) {
+  // Kestrel for Windows announces it, because Windows has no command for that.
+  if (process.platform === 'win32') return;
   const child = spawn('/usr/bin/dns-sd', ['-R', tag(key), '_mobiledive._tcp', 'local', String(port)], { stdio: 'ignore' });
   child.on('error', () => {});
   process.on('exit', () => child.kill());
 }
-function address() {
-  const all = Object.entries(networkInterfaces()).flatMap(([name, list]) => list.filter(a => a.family === 'IPv4' && !a.internal).map(a => ({ name, address: a.address })));
+// Networks a PC makes for virtual machines and VPNs. A phone can't reach those.
+const inside = /vEthernet|WSL|Hyper-V|VirtualBox|VMware|Docker|Tailscale|ZeroTier|WireGuard|Bluetooth/i;
+export function address(interfaces = networkInterfaces()) {
+  const all = Object.entries(interfaces).flatMap(([name, list]) => list.filter(a => a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')).map(a => ({ name, address: a.address })))
+    .filter(a => !inside.test(a.name));
   return (all.find(a => a.name === 'en0') ?? all.find(a => a.name.startsWith('en')) ?? all[0])?.address;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const folder = process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'Library/Application Support/Mobile Dive');
+  const windows = process.platform === 'win32', app = process.argv.includes('--app');
+  const folder = process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), windows ? 'AppData/Local/Kestrel/Phone' : 'Library/Application Support/Mobile Dive');
+  if (windows) programs();
+  // One JSON object to a line, for the app that started this.
+  const tell = body => process.stdout.write(JSON.stringify(body) + '\n');
+  const fail = (code, words) => { if (app) tell({ error: code }); else console.error(words); process.exit(1); };
   const port = Number(process.env.PORT || 8765), key = pairing(folder);
   const host = process.env.HOST_NAME || address();
-  if (!host) { console.error('Connect this Mac to Wi-Fi first.'); process.exit(1); }
+  if (!host) fail('network', 'Connect this computer to Wi-Fi first.');
   const engines = {
     claude: new Accounts(claudeAccounts, options => new Claude(options)),
     codex: new Accounts(codexAccounts, options => new Codex(options)),
@@ -251,7 +262,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   };
   // Set by Tools/anywhere.sh: the address Tailscale Funnel answers at, and the port here it hands on to.
   const away = process.env.AWAY || '', awayPort = Number(process.env.AWAY_PORT || port + 1), door = new Door(key);
-  const log = line => console.log(new Date().toLocaleTimeString(), line);
+  const log = app ? line => tell({ log: line }) : line => console.log(new Date().toLocaleTimeString(), line);
   const memory = sharedMemory(folder, () => ({ host: address(), away }));
   const server = serve(key, engines, { log, away, door, memory });
   if (away) {
@@ -260,15 +271,26 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     outer.on('error', error => { console.error(`Away port ${awayPort}: ${error.message}`); process.exit(1); });
     outer.listen(awayPort, '127.0.0.1');
   }
-  server.on('error', error => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is in use. Is the bridge already running?` : error.message); process.exit(1); });
+  server.on('error', error => fail(error.code === 'EADDRINUSE' ? 'port' : 'service', error.code === 'EADDRINUSE' ? `Port ${port} is in use. Is the bridge already running?` : error.message));
   server.listen(port, () => {
     announce(key, port);
-    const link = `mobiledive://mac?h=${encodeURIComponent(host)}&p=${port}&k=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
+    const link = (host = process.env.HOST_NAME || address()) => `mobiledive://mac?h=${encodeURIComponent(host)}&p=${port}&k=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
+    if (app) {
+      // The PC can move to another Wi-Fi while this runs.
+      let last;
+      const show = () => { const at = process.env.HOST_NAME || address(); if (at && at !== last) tell({ link: link(last = at), tag: tag(key), port }); };
+      show();
+      setInterval(show, 10_000);
+      return;
+    }
     console.log('Ready. Keep this window open.\n');
     // For a phone that already has the link, so it isn't shown or copied again.
     if (process.argv.includes('--quiet')) return;
-    if (process.argv.includes('--copy')) { execFileSync('pbcopy', { input: link }); console.log('The link is on your clipboard. On the iPhone, open Your AI, Your Mac, and paste it.'); } else console.log('Paste this on the iPhone, under Your AI, Your Mac. Treat it like a password:\n\n' + link);
+    if (process.argv.includes('--copy')) { execFileSync(windows ? 'clip' : 'pbcopy', { input: link() }); console.log('The link is on your clipboard. On the iPhone, open Your AI, Your Mac, and paste it.'); } else console.log('Paste this on the iPhone, under Your AI, Your Mac. Treat it like a password:\n\n' + link());
     console.log('');
   });
-  for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, () => { Object.values(engines).forEach(e => e.close()); process.exit(0); });
+  const end = () => { Object.values(engines).forEach(e => e.close()); process.exit(0); };
+  for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);
+  // It never outlives the app that started it.
+  if (app) { process.stdin.on('end', end).on('error', end).resume(); process.stdout.on('error', end); }
 }

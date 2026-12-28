@@ -73,6 +73,7 @@ sealed class App : Application
 
     readonly Flags flags; readonly Settings settings = new(); readonly CallState state = new(); ModelStore models = null!;
     Brain brain = null!; Ears ears = null!; Voice voice = null!; Overlay overlay = null!; Pointer pointer = null!; Hooks hooks = null!; HotKey hotKey = null!; Body body = null!; Call? call; Task start = Task.CompletedTask; Demo? demo;
+    PhoneLink phone = null!; readonly Announce announce = new();
     Forms.NotifyIcon? tray; Forms.ToolStripMenuItem? toggleItem; SettingsWindow? settingsWindow; SetupWindow? setupWindow;
     App(Flags flags) => this.flags = flags;
 
@@ -98,7 +99,7 @@ sealed class App : Application
     {
         base.OnStartup(e); SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher)); Native.timeBeginPeriod(1);
         // Made here, because it reports back to this thread.
-        models = new(Path.Combine(Kestrel.Settings.Root, "Models")); brain = new(settings, Path.Combine(AppContext.BaseDirectory, "Bridge", "pc.mjs"), Node); ears = new(models); voice = new(settings, models, ears); body = new();
+        models = new(Path.Combine(Kestrel.Settings.Root, "Models")); brain = new(settings, Path.Combine(AppContext.BaseDirectory, "Bridge", "pc.mjs"), Node); phone = new(Path.Combine(AppContext.BaseDirectory, "Bridge", "mac.mjs"), Node); ears = new(models); voice = new(settings, models, ears); body = new();
         overlay = new(state, settings, flags.InCaptures, ToggleMute, TogglePause, EndCall, SendTyped); pointer = new(flags.InCaptures);
         body.BeforeClick = overlay.StepAside;
         hooks = new(() => state.Phase, overlay.Covers, a => { if (a == TakeOver.Action.End) EndCall(); else if (state.Phase == Phase.Acting && call is not null) { overlay.TookOver = true; Note("take-over"); call.Pause(); } });
@@ -110,6 +111,7 @@ sealed class App : Application
         if (!hotKey.Register()) tray!.ShowBalloonTip(5000, "Kestrel", $"Another app uses {hotKey.Label}. Pick another shortcut in Settings.", Forms.ToolTipIcon.Info);
         Apps.Warm(); models.Hearing.Changed += Prewarm; Prewarm(); if (settings.Speak && settings.SetUp) models.Voices.Get(); if (settings.SetUp) models.Hearing.Get();
         if (flags.FirstRun) OpenSetup(); else if (flags.Settings) OpenSettings(); else if (!flags.Idle && !settings.SetUp) OpenSetup();
+        phone.Changed += () => Dispatcher.BeginInvoke(() => { Note($"phone: {phone.Now.State}"); announce.Say(phone.Now.Tag, phone.Now.Port); }); phone.Set(settings.Phone);
         PickModel();
     }
     void Prewarm() { if (models.Hearing.Ready) _ = ears.PrewarmAsync(); }
@@ -120,7 +122,7 @@ sealed class App : Application
     }
     protected override void OnExit(ExitEventArgs e)
     {
-        hooks?.Stop(); hotKey?.Dispose(); call?.HangUp(); if (tray is not null) { tray.Visible = false; tray.Dispose(); } brain?.Dispose(); base.OnExit(e);
+        hooks?.Stop(); hotKey?.Dispose(); call?.HangUp(); if (tray is not null) { tray.Visible = false; tray.Dispose(); } brain?.Dispose(); announce.Dispose(); phone?.Dispose(); base.OnExit(e);
     }
 
     // MARK: Tray
@@ -186,7 +188,7 @@ sealed class App : Application
         // A typed request doesn't wait for the microphone.
         await Dispatcher.Yield(); call?.Say(text);
     }
-    void OpenSettings() { if (settingsWindow is null) { settingsWindow = new(settings, brain, hotKey, models, voice, () => state.Live, OpenSetup); settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Show(); } settingsWindow.WindowState = WindowState.Normal; Front(settingsWindow); }
+    void OpenSettings() { if (settingsWindow is null) { settingsWindow = new(settings, brain, hotKey, models, voice, phone, () => state.Live, OpenSetup); settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Show(); } settingsWindow.WindowState = WindowState.Normal; Front(settingsWindow); }
     void OpenSetup() { if (setupWindow is null) { setupWindow = new(brain, models, hotKey.Label, () => settings.SetUp = true); setupWindow.Closed += (_, _) => setupWindow = null; setupWindow.Show(); } setupWindow.WindowState = WindowState.Normal; Front(setupWindow); }
     static void Front(Window w) { w.Activate(); Apps.Activate(new WindowInteropHelper(w).Handle); }
 

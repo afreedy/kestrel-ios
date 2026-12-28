@@ -11,7 +11,7 @@ import { continuationScreen, ending, flat, imageBase64, isContinuation, reason, 
 
 const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 // An agent of its own takes the place of the coding one, with its tools, skills, rules and servers.
-const [device, computer] = process.platform === 'win32' ? ['a Windows PC', 'its files'] : ['an iPhone', 'this Mac'];
+const [device, computer] = process.platform !== 'win32' ? ['an iPhone', 'this Mac'] : process.env.KESTREL_FOR === 'phone' ? ['an iPhone', 'this PC'] : ['a Windows PC', 'its files'];
 const agent = `---
 name: kestrel
 description: Plans steps on ${device}

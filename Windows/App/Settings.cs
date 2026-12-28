@@ -17,6 +17,7 @@ sealed class Settings : IChoices
         public uint HotKey { get; set; } = 0x4B;
         public Dictionary<string, double[]> Places { get; set; } = [];
         public bool SetUp { get; set; }
+        public bool Phone { get; set; }
     }
     public static string Root { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kestrel");
     static readonly string file = Path.Combine(Root, "settings.json");
@@ -40,6 +41,9 @@ sealed class Settings : IChoices
     public double[]? PlaceOn(string display) => kept.Places.GetValueOrDefault(display);
     public void Place(string display, double x, double y) { kept.Places[display] = [x, y]; Save(); }
     public bool SetUp { get => kept.SetUp; set { kept.SetUp = value; Save(); } }
+
+    /// <summary>Whether an iPhone or iPad may use the AI on this PC.</summary>
+    public bool Phone { get => kept.Phone; set { kept.Phone = value; Save(); } }
 
     const string runs = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public static bool AtLogin

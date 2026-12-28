@@ -4,7 +4,10 @@ import { Claude, content, continuationScreen, ending, isContinuation, named, rea
 import { brief, Codex, lean, lump, newest, servers } from './codex.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { connect } from 'node:net';
+import { connect, createServer } from 'node:net';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +16,7 @@ import {
   close, open, closeRaw, openRaw, Door,
   encodeFrame, packRequestPayload, FRAME_MAGIC, FRAME_HEADER_LEN, FRAME_REQUEST, FRAME_DATA, FRAME_CANCEL,
 } from './seal.mjs';
-import { serve, tag } from './mac.mjs';
+import { address, serve, tag } from './mac.mjs';
 
 const key = Buffer.alloc(32, 5);
 const question = (more = {}, id = randomUUID()) => ({ kind: 'plan', id, at: Math.floor(Date.now() / 1000), model: 'fake:one', rules: 'r', messages: [{ owner: true, text: 'hi' }], ...more });
@@ -696,4 +699,22 @@ test('isContinuation preserves live bridge KV cache across ModelTurn.shortened c
   // Tampering with the previous reply still rejects reuse.
   const broken = [...compacted.slice(0, -2), { owner: false, text: '{"do":"say","text":"stopped"}' }, { owner: true, text: 'report 30' }];
   assert.ok(!isContinuation(prev, prevReply, broken), 'mismatched reply still rejects reuse');
+});
+
+test('the link names a network the phone can reach', () => {
+  const on = address => [{ family: 'IPv4', internal: false, address }];
+  assert.equal(address({ 'vEthernet (WSL (Hyper-V firewall))': on('172.28.0.1'), Tailscale: on('100.64.0.2'), 'Wi-Fi': on('192.168.1.20') }), '192.168.1.20');
+  assert.equal(address({ Ethernet: on('169.254.3.4'), WLAN: on('10.0.0.8') }), '10.0.0.8');
+  assert.equal(address({ utun4: on('100.64.0.2'), en1: on('192.168.1.6'), en0: on('192.168.1.5') }), '192.168.1.5');
+  assert.equal(address({ 'vEthernet (Default Switch)': on('172.20.0.1') }), undefined);
+});
+test('an app gets the link as a line and takes the bridge with it when it ends', { timeout: 10_000 }, async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'kestrel-')); t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const spare = createServer().listen(0); await once(spare, 'listening'); const { port } = spare.address(); spare.close(); await once(spare, 'close');
+  const child = spawn(process.execPath, [fileURLToPath(new URL('mac.mjs', import.meta.url)), '--app'], { env: { ...process.env, KESTREL_BRIDGE_FOLDER: folder, PORT: port, HOST_NAME: '127.0.0.1' }, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => child.kill());
+  const said = JSON.parse(String((await once(child.stdout, 'data'))[0]).split('\n')[0]), saved = Buffer.from(JSON.parse(readFileSync(join(folder, 'bridge.json'))).key, 'base64url');
+  assert.deepEqual(said, { link: `mobiledive://mac?h=127.0.0.1&p=${port}&k=${saved.toString('base64url')}`, tag: tag(saved), port });
+  child.stdin.end();
+  assert.deepEqual(await once(child, 'exit'), [0, null]);
 });

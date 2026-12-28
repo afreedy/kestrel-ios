@@ -887,7 +887,7 @@ import Foundation
                 strikes += 1
                 let fault = error as? ProviderFault ?? ProviderFault(kind: .service, code: "unknown")
                 onTrouble?("plan \(fault.code)")
-                if fault.code == "mac-slow" { answered = true; tell("Your Mac didn’t answer, so I stopped."); return }
+                if fault.code == "mac-slow" { answered = true; tell("Your computer didn’t answer, so I stopped."); return }
                 if trace.isEmpty {
                     if strikes > 3 || [.key, .allowance, .model, .request].contains(fault.kind) {
                         answered = true
@@ -980,12 +980,12 @@ import Foundation
 
     static func explain(_ fault: ProviderFault, _ kind: ProviderKind) -> FlightFault {
         switch fault.kind {
-        case .key where fault.code == "mac-account": .account("That account is signed out on your Mac. Pick another under Your AI.", at: kind.name)
-        case .key: kind == .mac ? .account("Your Mac didn’t accept this \(DeviceForm.name). Pair it again.", at: kind.name) : .account("\(kind.name) needs you to connect again.", at: kind.name)
+        case .key where fault.code == "mac-account": .account("That account is signed out on your computer. Pick another under Your AI.", at: kind.name)
+        case .key: kind == .mac ? .account("Your computer didn’t accept this \(DeviceForm.name). Pair it again.", at: kind.name) : .account("\(kind.name) needs you to connect again.", at: kind.name)
         case .allowance: .service("Your \(kind.name) allowance has run out for now.", by: kind.name)
         case .model: .service("\(kind.name) can’t use that model. Choose another one.", by: kind.name)
-        case .unreachable where fault.code == "mac-denied": .service("Kestrel isn’t allowed to reach your Mac. Turn on Local Network for it in Settings, Privacy & Security.", by: kind.name)
-        case .unreachable: .service(kind == .mac ? MacPair.saved?.away == nil ? "Couldn’t reach your Mac. Both need the same Wi-Fi." : "Couldn’t reach your Mac. Check that it’s awake, online and running the bridge." : "Couldn’t reach \(kind.name).", by: kind.name)
+        case .unreachable where fault.code == "mac-denied": .service("Kestrel isn’t allowed to reach your computer. Turn on Local Network for it in Settings, Privacy & Security.", by: kind.name)
+        case .unreachable: .service(kind == .mac ? MacPair.saved?.away == nil ? "Couldn’t reach your computer. Both need the same Wi-Fi." : "Couldn’t reach your computer. Check that it’s awake, online and running the bridge." : "Couldn’t reach \(kind.name).", by: kind.name)
         default: FlightFault.service("\(kind.name) couldn’t plan that.", by: kind.name).traced(fault.code)
         }
     }
