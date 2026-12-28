@@ -3,8 +3,11 @@
 #   TEAM=ABCDE12345 DEVICE=<udid> bash Tools/personal.sh
 # Free accounts can't sign Network Extensions, so this leaves the VPN out and
 # borrows one from another app. See "Free Apple account" in Docs/Development.md.
+# IPA=1 needs neither: it makes build/Kestrel.ipa, which each person signs for
+# themselves with iloader, on Windows too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${IPA:-0}" == 1 ]]; then TEAM=KESTRELIPA BUNDLE=io.github.afreedy.kestrel DEVICE=""; fi
 : "${TEAM:?Your Apple team id}"
 repo="$PWD"
 bash Tools/prepare.sh
@@ -32,10 +35,27 @@ xcodegen generate --spec personal.yml >/dev/null
 log="$repo/build/personal.log"
 dest="generic/platform=iOS"
 [[ -z "${DEVICE:-}" ]] || dest="id=$DEVICE"
+data="$repo/build/personal"; signing=(-allowProvisioningUpdates)
+# Each target's own groups, for the signing tool to carry over with the right team.
+[[ "${IPA:-0}" != 1 ]] || { data="$repo/build/ipa"; signing=(CODE_SIGNING_ALLOWED=NO "AppIdentifierPrefix=$TEAM."); }
 xcodebuild -project Personal.xcodeproj -scheme MobileDive -configuration "${CONFIG:-Release}" \
-    -destination "$dest" -derivedDataPath "$repo/build/personal" \
-    -allowProvisioningUpdates build >"$log" 2>&1 || { grep -E "error:|requires|No profiles" "$log" | sort -u | tail -20; exit 1; }
-app="$repo/build/personal/Build/Products/${CONFIG:-Release}-iphoneos/MobileDive.app"
+    -destination "$dest" -derivedDataPath "$data" "${signing[@]}" build >"$log" 2>&1 || { grep -E "error:|requires|No profiles" "$log" | sort -u | tail -20; exit 1; }
+app="$data/Build/Products/${CONFIG:-Release}-iphoneos/MobileDive.app"
+if [[ "${IPA:-0}" == 1 ]]; then
+    groups() { printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>keychain-access-groups</key><array>'; printf '<string>%s</string>' "$@"; printf '</array></dict></plist>'; }
+    out="$repo/build/ipa/out"; rm -rf "$out"; mkdir -p "$out/Payload"
+    ditto "$app" "$out/Payload/Kestrel.app"; app="$out/Payload/Kestrel.app"
+    groups "$TEAM.$BUNDLE" "$TEAM.$BUNDLE.Controls" >"$out/app.plist"; groups "$TEAM.$BUNDLE.Controls" >"$out/controls.plist"
+    # No identity. It only holds the groups until someone signs it.
+    for item in "$app"/Frameworks/*; do codesign -f -s - "$item"; done
+    codesign -f -s - --entitlements "$out/controls.plist" "$app/PlugIns/DiveControls.appex"
+    codesign -f -s - --entitlements "$out/app.plist" "$app"
+fi
 codesign --verify --deep --strict "$app"
+if [[ "${IPA:-0}" == 1 ]]; then
+    rm -f "$repo/build/Kestrel.ipa"
+    (cd "$out" && COPYFILE_DISABLE=1 zip -qryX "$repo/build/Kestrel.ipa" Payload)
+    echo "Built $repo/build/Kestrel.ipa"; exit
+fi
 echo "Built $app"
 [[ -z "${DEVICE:-}" ]] || xcrun devicectl device install app --device "$DEVICE" "$app" | grep -E "installed|bundleID|ERROR"

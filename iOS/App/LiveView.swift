@@ -14,6 +14,8 @@ struct LiveView: View {
     @State private var page: AuthorizationPage?
     @State private var afterSheet: SettingsStep?
     @State private var showTest = false
+    /// A link from Kestrel on the owner's computer. It holds a key, so it is only kept until the page closes.
+    @State private var link = ""
     @AppStorage("flight.completedSetup") private var completedSetup = false
     @State private var pendingCheck = false
     @State private var draft = ""
@@ -27,6 +29,7 @@ struct LiveView: View {
         case settings = "Settings"
         case providers = "Your AI"
         case router = "OpenRouter"
+        case computer = "Your computer"
         var id: String { rawValue }
     }
 
@@ -120,6 +123,8 @@ struct LiveView: View {
                         afterSheet = .plan
                         sheet = nil
                     }, changed: model.refresh, close: { sheet = nil })
+                case .computer:
+                    ComputerLinkPage(link: link, changed: model.refresh, close: { sheet = nil }).id(link)
                 case .router:
                     RouterPage(connect: {
                         afterSheet = .router
@@ -132,6 +137,11 @@ struct LiveView: View {
                 }
             }
             .preferredColorScheme(.light)
+        }
+        .onOpenURL { url in
+            guard url.scheme == "mobiledive", url.host() == "mac" else { return }
+            link = url.absoluteString
+            sheet = .computer
         }
         .onChange(of: setup.paired) { _, paired in
             model.pairingChanged()

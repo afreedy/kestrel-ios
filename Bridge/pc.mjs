@@ -21,6 +21,13 @@ export function locate(name, extra, path = process.env.PATH ?? '') {
   return [...path.split(delimiter).filter(Boolean), ...extra].map(folder => join(folder, name)).find(existsSync);
 }
 
+/** Finds Claude Code and Antigravity where they are usually installed. Codex looks for itself. */
+export function programs() {
+  const home = homedir(), local = join(home, '.local/bin'), exe = process.platform === 'win32' ? '.exe' : '';
+  process.env.CLAUDE_BIN ||= locate('claude' + exe, [local]) ?? 'claude';
+  process.env.AGY_BIN ||= locate('agy' + exe, [local, join(home, 'AppData/Local/agy/bin'), join(home, 'AppData/Local/Programs/Antigravity/bin')]) ?? 'agy';
+}
+
 /** Answers one line at a time through `say`. */
 export function desk(engines, say) {
   const running = new Map();
@@ -73,9 +80,7 @@ export function desk(engines, say) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const home = homedir(), local = join(home, '.local/bin'), exe = process.platform === 'win32' ? '.exe' : '';
-  process.env.CLAUDE_BIN ||= locate('claude' + exe, [local]) ?? 'claude';
-  process.env.AGY_BIN ||= locate('agy' + exe, [local, join(home, 'AppData/Local/agy/bin'), join(home, 'AppData/Local/Programs/Antigravity/bin')]) ?? 'agy';
+  programs();
   const engines = {
     codex: new Accounts(codexAccounts, options => new Codex(options)),
     claude: new Accounts(claudeAccounts, options => new Claude(options)),

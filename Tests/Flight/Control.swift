@@ -12,6 +12,10 @@ import Foundation
 /// querying any real account, device, or shared Keychain state.
 @main struct CallControlChecks {
     @MainActor static func main() async throws {
+        // An IPA names a stand-in team. Whoever signs it gives the real one.
+        precondition(CallControl.group("KESTRELIPA.io.x.Controls", signedAs: "ABCDE12345.io.x.ABCDE12345") == "ABCDE12345.io.x.Controls")
+        precondition(CallControl.group("ABCDE12345.dev.Controls", signedAs: nil) == "ABCDE12345.dev.Controls")
+        precondition(CallControl.group("KESTRELIPA.io.x.Controls", signedAs: nil) == nil && CallControl.group("", signedAs: "A.b") == nil)
         let requests = CallRequest.shared
         let suite = "control-test-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

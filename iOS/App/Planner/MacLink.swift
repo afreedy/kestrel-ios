@@ -14,7 +14,7 @@ struct MacPair: Codable, Equatable, Sendable {
     var away: String?
     /// `mobiledive://mac?h=192.168.1.5&p=8765&k=…&a=…`, as the bridge prints it.
     init(_ link: String) throws {
-        guard let url = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme == "mobiledive", url.host == "mac" else { throw GlideError.account("That isn’t a link from your Mac.") }
+        guard let url = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme == "mobiledive", url.host == "mac" else { throw GlideError.account("That isn’t a link from Kestrel on your computer.") }
         func field(_ name: String) -> String? { url.queryItems?.first { $0.name == name }?.value }
         guard let host = field("h"), !host.isEmpty, let port = field("p").flatMap(UInt16.init), port > 0, let key = field("k").flatMap(Data.init(base64URL:)), key.count == 32 else { throw GlideError.account("That link is incomplete. Copy it again.") }
         (self.host, self.port, self.key) = (host, port, key)

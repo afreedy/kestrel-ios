@@ -42,20 +42,20 @@ abstract class PaperWindow : Window
 
 sealed class SettingsWindow : PaperWindow
 {
-    readonly Settings settings; readonly Brain brain; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly Func<bool> inCall; readonly Action setup;
-    readonly StackPanel ai, speech; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
+    readonly Settings settings; readonly Brain brain; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly PhoneLink phone; readonly Func<bool> inCall; readonly Action setup;
+    readonly StackPanel ai, speech, devices; bool code; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
     protected override bool Busy => recording;
 
-    public SettingsWindow(Settings settings, Brain brain, HotKey hotKey, ModelStore models, Voice voice, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
+    public SettingsWindow(Settings settings, Brain brain, HotKey hotKey, ModelStore models, Voice voice, PhoneLink phone, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
     {
-        (this.settings, this.brain, this.hotKey, this.models, this.voice, this.inCall, this.setup) = (settings, brain, hotKey, models, voice, inCall, setup);
+        (this.settings, this.brain, this.hotKey, this.models, this.voice, this.phone, this.inCall, this.setup) = (settings, brain, hotKey, models, voice, phone, inCall, setup);
         Head("Settings");
         var keys = Card("Shortcut"); var row = Row("Start or end a call", "Press once to start, again to end."); row.Side.Content = shortcut; keys.Children.Add(row.Row);
         shortcutNote = Kit.Text("", 12, Kit.Danger); shortcutNote.Margin = new(0, 6, 0, 0); shortcutNote.Visibility = Visibility.Collapsed; keys.Children.Add(shortcutNote); Shortcut();
-        ai = Card("AI model"); speech = Card("Voice & startup"); Ai(); Speech();
+        ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); Ai(); Speech(); Devices();
         var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; var check = Kit.Quiet("Check setup…", setup); foot.Children.Add(check);
         var credit = Kit.Text("Photo: American Kestrel, CC BY 2.0", 11, Kit.Detail); credit.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(credit, Dock.Right); foot.Children.Add(credit); Page.Children.Add(foot);
-        void changed() => Speech(); models.Voices.Changed += changed; Closed += (_, _) => { models.Voices.Changed -= changed; if (recording) hotKey.Register(); };
+        void changed() => Speech(); void linked() => Dispatcher.BeginInvoke(Devices); models.Voices.Changed += changed; phone.Changed += linked; Closed += (_, _) => { models.Voices.Changed -= changed; phone.Changed -= linked; if (recording) hotKey.Register(); };
         PreviewKeyDown += Record; Load();
     }
 
@@ -124,6 +124,25 @@ sealed class SettingsWindow : PaperWindow
         try { var list = await brain.ModelsAsync(); if (mine != asked) return; choices = list; } catch (Exception e) when (e is BrainFault or OperationCanceledException) { return; }
         if (settings.Model.StartsWith(maker + ":") && choices.All(c => c.Id != settings.Model) && choices.FirstOrDefault(c => c.Id.StartsWith(maker + ":")) is { } first) settings.Model = first.Id;
         Ai();
+    }
+
+    // MARK: iPhone and iPad
+
+    void Devices()
+    {
+        devices.Children.Clear(); var now = phone.Now;
+        var use = Row("Use this PC’s AI on your iPhone and iPad", now.State switch { PhoneLink.State.Starting => "Starting… If Windows asks, choose Allow.", PhoneLink.State.On => "Ready while this PC is awake and on the same Wi-Fi.", PhoneLink.State.Failed => now.Trouble!, _ => "Kestrel on your iPhone or iPad plans with the account you’re signed in to here." });
+        if (now.State == PhoneLink.State.Failed) use.Note.Foreground = Kit.Brush(Kit.Danger);
+        use.Side.Content = Kit.Toggle("Use this PC’s AI on your iPhone and iPad", settings.Phone, on => { settings.Phone = on; code = false; phone.Set(on); Dispatcher.BeginInvoke(Devices); }); devices.Children.Add(use.Row);
+        if (now is not { State: PhoneLink.State.On, Link: { } link }) return;
+        devices.Children.Add(Line()); var pair = Row("Connect a device", code ? "Point the iPhone’s camera at this, then open it in Kestrel." : "Treat the code and link like a password."); devices.Children.Add(pair.Row);
+        var both = new StackPanel { Orientation = Orientation.Horizontal }; both.Children.Add(Kit.Quiet(code ? "Hide code" : "Show code", () => { code = !code; Devices(); }));
+        Button copy = null!; copy = Kit.Quiet("Copy link", () => { try { Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, link), true); copy.Content = "Copied"; } catch (System.Runtime.InteropServices.ExternalException) { copy.Content = "Try again"; } }); copy.Margin = new(8, 0, 0, 0); both.Children.Add(copy); pair.Side.Content = both;
+        if (!code) return;
+        using var data = QRCoder.QRCodeGenerator.GenerateQrCode(link, QRCoder.QRCodeGenerator.ECCLevel.M); using var png = new System.IO.MemoryStream(new QRCoder.PngByteQRCode(data).GetGraphic(8));
+        var picture = new Image { Source = System.Windows.Media.Imaging.BitmapFrame.Create(png, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad), Width = 230, Height = 230, Margin = new(0, 12, 0, 2) }; AutomationProperties.SetName(picture, "Pairing code"); devices.Children.Add(picture);
+        // It opens at the bottom of the page.
+        Dispatcher.InvokeAsync(picture.BringIntoView, DispatcherPriority.Background);
     }
 
     // MARK: Voice

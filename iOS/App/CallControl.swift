@@ -1,5 +1,6 @@
 import AppIntents
 import Foundation
+import os
 import Security
 import WidgetKit
 #if os(iOS)
@@ -190,9 +191,41 @@ enum CallControl: String, Codable, Sendable {
         }
     }
 
+    /// The IPA is built before anyone knows whose team will sign it, so it names this one instead.
+    /// Signing tools put the real team in the signature, but not in the Info.plist.
+    static let unsignedTeam = "KESTRELIPA."
+    static func group(_ named: String, signedAs own: String?) -> String? {
+        guard named.hasPrefix(unsignedTeam) else { return named.isEmpty ? nil : named }
+        guard let own, let dot = own.firstIndex(of: ".") else { return nil }
+        return String(own[...dot]) + String(named.dropFirst(unsignedTeam.count))
+    }
+    /// A group of our own, which starts with the team that signed this copy.
+    private static func ownGroup() -> String? {
+        let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: kind + ".team", kSecAttrAccount as String: "team",
+            kSecAttrSynchronizable as String: false]
+        let wanted = item.merging([kSecReturnAttributes as String: true]) { _, new in new }
+        var value: CFTypeRef?
+        if SecItemCopyMatching(wanted as CFDictionary, &value) != errSecSuccess {
+            let made = wanted.merging([kSecValueData as String: Data([1]),
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { _, new in new }
+            guard SecItemAdd(made as CFDictionary, &value) == errSecSuccess else { return nil }
+        }
+        return (value as? [String: Any])?[kSecAttrAccessGroup as String] as? String
+    }
+    private static let found = OSAllocatedUnfairLock(initialState: String?.none)
+    private static func sharedGroup() -> String? {
+        guard let named = Bundle.main.object(forInfoDictionaryKey: "DiveControlGroup") as? String else { return nil }
+        guard named.hasPrefix(unsignedTeam) else { return group(named, signedAs: nil) }
+        // Not kept when it fails: the Keychain is closed until the first unlock.
+        return found.withLock { kept in
+            if kept == nil { kept = group(named, signedAs: ownGroup()) }
+            return kept
+        }
+    }
+
     private static func key(_ account: String = "phase") -> [String: Any]? {
-        guard let group = Bundle.main.object(forInfoDictionaryKey: "DiveControlGroup") as? String,
-              !group.isEmpty else { return nil }
+        guard let group = sharedGroup() else { return nil }
         return [kSecClass as String: kSecClassGenericPassword,
                 kSecAttrAccessGroup as String: group,
                 kSecAttrService as String: kind, kSecAttrAccount as String: account,

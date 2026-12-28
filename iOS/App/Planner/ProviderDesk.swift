@@ -18,13 +18,15 @@ import Foundation
                         for try await _ in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) {}
                     }
                 } catch {
-                    return (error as? ProviderFault)?.kind == .key ? "Your Mac uses another link now. Copy it again." : pair.away == nil ? "Couldn’t reach your Mac. Is the bridge running, on the same Wi-Fi?" : "Couldn’t reach your Mac. Is it awake, online and running the bridge?"
+                    return (error as? ProviderFault)?.kind == .key ? "Your computer uses another link now. Copy it again." : pair.away == nil ? "Couldn’t reach your computer. Is Kestrel running there, on the same Wi-Fi?" : "Couldn’t reach your computer. Is it awake, online and running Kestrel?"
                 }
                 try ProviderVault.write(try JSONEncoder().encode(pair), kind.rawValue)
             } else { try ProviderVault.save(text, for: kind) }
             return nil
         } catch { return (error as? GlideError)?.message ?? "Couldn’t save it." }
     }
+    /// Where a link leads, or nothing when it isn’t one of ours.
+    static func address(of link: String) -> String? { (try? MacPair(link))?.host }
     static func remove(_ kind: ProviderKind) -> String? {
         do { try ProviderVault.remove(kind); return nil } catch { return (error as? GlideError)?.message ?? "Couldn’t remove it." }
     }

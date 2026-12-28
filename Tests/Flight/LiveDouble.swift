@@ -50,6 +50,7 @@ enum SelfCheck {
         saved.insert(kind)
         return nil
     }
+    static func address(of link: String) -> String? { link.hasPrefix("test-") ? "192.168.1.20" : nil }
     static func remove(_ kind: ProviderKind) -> String? { saved.remove(kind); return nil }
     static func memory() async -> (facts: [MemoryFact], note: String?) { ([MemoryFact(id: "1", text: "The owner's name is Jun.")], nil) }
     static func forget(_ id: String) async {}

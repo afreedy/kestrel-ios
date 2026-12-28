@@ -27,7 +27,7 @@
 ## What it does
 
 - **Works on the device in front of you.** Kestrel sees the screen and uses it the way you would. On iPhone and iPad it needs no cable after setup.
-- **Uses the AI you have.** Claude Code, Codex or Antigravity on every platform, with the iPhone and iPad reaching them through your Mac. They can also use a ChatGPT plan, an API key or your own server.
+- **Uses the AI you have.** Claude Code, Codex or Antigravity on every platform, with the iPhone and iPad reaching them through your Mac or Windows PC. They can also use a ChatGPT plan, an API key or your own server.
 - **Keeps your voice on the device.** Speech becomes text there. The AI gets your words and pictures of the screen.
 - **Plans several steps at once.** The app does each step and checks it, and asks the AI again only when the screen isn't what the plan expected.
 - **Does simple things by itself.** On iPhone, iPad and Mac, common commands such as opening an app or scrolling can run without asking the AI.
@@ -65,7 +65,9 @@ FLIGHT_FETCH_LOCKED=1 TEAM=<team id> DEVICE=<device id> bash Tools/personal.sh
 node Bridge/mac.mjs --copy
 ```
 
-Then open Kestrel, tap **Pair this iPhone**, and paste the link under **Settings → Your AI → Your Mac**.
+Then open Kestrel, tap **Pair this iPhone**, and paste the link under **Settings → Your AI → Your computer**.
+
+With a Windows PC, see [iPhone and iPad with a Windows PC](Docs/Windows.md). The PC can install the app and plan for it. For now the app file itself is still made on a Mac.
 
 ### Mac
 
@@ -108,12 +110,12 @@ On a Mac or PC, Kestrel uses Claude Code, Codex or Antigravity as signed in on t
 
 | Service | What it uses | What you need |
 | --- | --- | --- |
-| Your Mac | Claude Code, Codex or Antigravity, as signed in there | The [bridge](Docs/Planner.md#the-bridge) running on your Mac |
+| Your computer | Claude Code, Codex or Antigravity, as signed in there | The [bridge](Docs/Planner.md#the-bridge) running on your Mac, or [Kestrel for Windows](Docs/Windows.md) on your PC |
 | ChatGPT plan | Your subscription | Sign in from the app |
 | OpenAI, Claude, Gemini, OpenRouter | Your API account | An API key |
 | Other server | Your own hardware | An address that speaks OpenAI's chat completions, such as Ollama or LM Studio |
 
-The Mac route is the one we've used on real devices. Your Mac can also be reached [from any network](Docs/Planner.md#from-anywhere).
+The computer route is the one we've used on real devices, through a Mac and a Windows PC. Your Mac can also be reached [from any network](Docs/Planner.md#from-anywhere).
 
 ## Before you use it
 
@@ -136,6 +138,7 @@ Read [Privacy](PRIVACY.md) and [Security](SECURITY.md) for the details.
 | [Architecture](Docs/Architecture.md) | Pairing, the local route, capture and input |
 | [Kestrel on a Mac](Docs/Mac.md) | Building and using the Mac app |
 | [Kestrel on Windows](Windows/README.md) | Installing, using and building the Windows app |
+| [iPhone and iPad with a Windows PC](Docs/Windows.md) | Installing the app from a PC and planning through it |
 | [Development](Docs/Development.md) | Tests, releases and working on the code |
 
 ## What's in the repo

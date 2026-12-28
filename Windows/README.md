@@ -12,6 +12,12 @@ You need [Node.js](https://nodejs.org) 20 or newer and one of these, signed in o
 
 Say "wait", "continue" or "stop" at any time. Moving the mouse or clicking while Kestrel works pauses it. Press Esc twice to end the call.
 
+## Use its AI on an iPhone or iPad
+
+Turn on **iPhone & iPad** in Settings, choose **Show code** and scan it with the iPhone's camera. Kestrel on the iPhone then plans with the account you're signed in to on this PC. The PC has to be awake with Kestrel running, on the same Wi-Fi. See [the full guide](../Docs/Windows.md).
+
+The code holds a key, so treat it like a password. To make a new one, turn the switch off, delete `%LOCALAPPDATA%\Kestrel\Phone\bridge.json` and turn it on again.
+
 ## What stays on the PC
 
 Listening and the voices run on the PC. Each request sends a picture of the screen and the words on it to the AI account you picked. Kestrel's own windows are left out of that picture.
