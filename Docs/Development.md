@@ -44,7 +44,7 @@ Upload only with authorization. Check processing and the account holder’s expo
 bash Mac/Tools/dmg.sh        # build/Kestrel-Mac.dmg
 bash Windows/build.sh        # build/Kestrel-Windows.zip, needs the .NET 10 SDK
 IPA=1 bash Tools/personal.sh # build/Kestrel.ipa
-bash Tools/release.sh v1.0-alpha.4 # SHA256SUMS.txt and update.json, from the three above
+bash Tools/release.sh v1.0-alpha.5 # SHA256SUMS.txt and update.json, from the three above
 ```
 
 The version comes from `VERSION`. Node.js is pinned in `Tools/node.sh` with its hash and travels with the Mac and Windows apps. `Tools/away.sh` builds `Away`, which gives a computer its internet address, with a Go pinned the same way. The Mac and Windows scripts stop if the result contains your home folder. Attach all five files to one release, as a draft first, and publish only with authorization. Not as a pre-release: the apps ask for the latest release.

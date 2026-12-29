@@ -6,6 +6,13 @@ public class HearingTests
     [Theory] [InlineData("Open Lozada.", "Open Lazada.")] [InlineData("open X code", "open Xcode")] [InlineData("Turn on dark mode.", "Turn on dark mode.")] [InlineData("I took a note about the shop.", "I took a note about the shop.")] [InlineData("", "")]
     public void PutsNamesBack(string said, string right) => Assert.Equal(right, new NameRepair(["Lazada", "Xcode", "Shopee", "WhatsApp", "Notes"]).Fix(said));
 
+    [Fact] public void TakesNamesInAnyScript()
+    {
+        var mixed = new NameRepair(["微信", "Pokémon GO", "Яндекс", "카카오톡", "Ghgh", "😀😀😀", "Lazada", "ß", "\ud800abc"]); Assert.Equal("Open Lazada.", mixed.Fix("Open Lozada.")); Assert.Equal("打开微信", mixed.Fix("打开微信"));
+        var luck = new Random(1); string anything(int most) => string.Concat(Enumerable.Range(0, luck.Next(most)).Select(_ => luck.Next(5) == 0 ? ' ' : (char)luck.Next(1, new[] { 0x7F, 0x250, 0x3000, 0xFFFF }[luck.Next(4)])));
+        for (int i = 0; i < 400; i++) { var odd = new NameRepair(Enumerable.Range(0, 20).Select(_ => anything(12))); for (int k = 0; k < 5; k++) odd.Fix("open " + anything(30)); }
+    }
+
     sealed class Quick(string words) : IRecognizer { bool fed; public void Feed(float[] s) => fed = true; public string Text => fed ? words : ""; public string Finish() => Text; public void Reset() => fed = false; }
     sealed class Careful(Func<float[], string> write) : IRewriter { public int Times; public string Write(float[] s) { Times++; return write(s); } }
 
