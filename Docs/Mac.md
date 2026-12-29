@@ -16,7 +16,11 @@ You need an Apple Silicon Mac on macOS 26 or later, and a Claude, ChatGPT or Goo
 
 Kestrel only uses accounts you sign in to inside it. **Settings → AI accounts** adds more and signs out.
 
-To update, drag the new version over the old one. Your permissions and settings stay. Coming from 1.0-alpha.1, sign in once in Kestrel.
+## Updates
+
+From 1.0-alpha.4 on, Kestrel updates itself. It looks on GitHub a few times a day, checks that the new version was signed by the same project, and starts again with it once you haven't used Kestrel or the Mac for a while. **Settings → Updates** shows how that is going, looks right away and turns it off.
+
+Earlier versions can't do this, so drag alpha 4 over the old one once. Your permissions and settings stay. Coming from 1.0-alpha.1, sign in once in Kestrel.
 
 ## Connect an iPhone or iPad
 
@@ -42,6 +46,8 @@ The script signs with your Apple Development certificate if there is one. Withou
 
 After a new build macOS needs up to half a minute to prepare its precise text reading. Kestrel does that in the background and works meanwhile, but may miss small text or text in Chinese, Japanese or Korean until it's done.
 
+A copy you build yourself doesn't update itself.
+
 `bash Mac/Tools/dmg.sh` makes the public download. It signs with a certificate of its own that names nobody, which it creates in `~/Library/Application Support/Kestrel Release`. Keep a backup of that folder: with another certificate, everyone has to give the permissions again.
 
 On first run Kestrel asks for four permissions:
@@ -52,6 +58,8 @@ On first run Kestrel asks for four permissions:
 | Speech Recognition | To turn your voice into text on this Mac |
 | Accessibility | To read controls, click and type |
 | Screen Recording | To see the screen during a call |
+
+**Use names from Contacts** in Settings is off until you turn it on. Kestrel then also asks for Contacts, so that it writes people's names right.
 
 ## Use it
 

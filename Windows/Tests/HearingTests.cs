@@ -1,0 +1,50 @@
+using Kestrel;
+namespace Kestrel.Tests;
+
+public class HearingTests
+{
+    [Theory] [InlineData("Open Lozada.", "Open Lazada.")] [InlineData("open X code", "open Xcode")] [InlineData("Turn on dark mode.", "Turn on dark mode.")] [InlineData("I took a note about the shop.", "I took a note about the shop.")] [InlineData("", "")]
+    public void PutsNamesBack(string said, string right) => Assert.Equal(right, new NameRepair(["Lazada", "Xcode", "Shopee", "WhatsApp", "Notes"]).Fix(said));
+
+    sealed class Quick(string words) : IRecognizer { bool fed; public void Feed(float[] s) => fed = true; public string Text => fed ? words : ""; public string Finish() => Text; public void Reset() => fed = false; }
+    sealed class Careful(Func<float[], string> write) : IRewriter { public int Times; public string Write(float[] s) { Times++; return write(s); } }
+
+    /// <summary>A second of a voice, then quiet until the sentence is over.</summary>
+    static Heard? Say(Hearing h, ref double now, double wait = 0)
+    {
+        for (int i = 0; i < 150; i++, now += 0.02)
+        {
+            var pcm = new short[320]; if (i < 50) for (int n = 0; n < 320; n++) pcm[n] = (short)(9000 * Math.Sin(2 * Math.PI * 180 * n / 16000) + 5000 * Math.Sin(2 * Math.PI * 900 * n / 16000));
+            h.Step(pcm); if (wait > 0 && i > 50) Thread.Sleep(TimeSpan.FromSeconds(wait));
+            while (h.Said.TryRead(out var heard)) if (heard.Final) return heard;
+        }
+        return null;
+    }
+    [Fact] public void TakesTheCarefulVersion()
+    {
+        double now = 0; var better = new Careful(_ => "Open Lazada and find a lamp."); var h = new Hearing(new Quick("open lozada and find a lump"), () => now, () => better) { Names = new(["Lazada"]) };
+        Assert.Equal("Open Lazada and find a lamp.", Say(h, ref now, 0.002)?.Text); Assert.Equal(1, better.Times);
+    }
+    [Fact] public void KeepsTheQuickVersionWhenTheOtherIsNoBetter()
+    {
+        foreach (var write in new Func<float[], string>[] { _ => "", _ => "lamp", _ => throw new InvalidOperationException() })
+        {
+            double now = 0; Assert.Equal("open the shop and find a lamp", Say(new(new Quick("open the shop and find a lamp"), () => now, () => new Careful(write)), ref now, 0.002)?.Text);
+        }
+        double later = 0; Assert.Equal("open the shop and find a lamp", Say(new(new Quick("open the shop and find a lamp"), () => later, () => null), ref later)?.Text);
+    }
+    [Fact] public void DoesNotWaitForASlowOne()
+    {
+        double now = 0; var h = new Hearing(new Quick("open the shop and find a lamp"), () => now, () => new Careful(_ => { Thread.Sleep(2000); return "too late for this sentence now"; })) { Patience = TimeSpan.FromMilliseconds(50) };
+        Assert.Equal("open the shop and find a lamp", Say(h, ref now)?.Text);
+    }
+    [Fact] public void StopIsNotHeardTwice()
+    {
+        double now = 0; var better = new Careful(_ => "Shop."); Assert.Equal("stop", Say(new(new Quick("stop"), () => now, () => better), ref now)?.Text); Assert.Equal(0, better.Times);
+    }
+    [Fact] public void NeedsLessQuietWhenSure()
+    {
+        var sure = new EarsEnd(); sure.Begin(0); sure.Sure = true; var unsure = new EarsEnd(); unsure.Begin(0);
+        Assert.True(sure.Ends(5, 5, 5.45, "Open the shop.")); Assert.False(unsure.Ends(5, 5, 5.45, "Open the shop."));
+    }
+}

@@ -20,6 +20,8 @@ public sealed class PhoneLink(string script, Func<string?> node) : IDisposable
     /// <summary>Comes from any thread.</summary>
     public event Action? Changed;
     public IReadOnlyDictionary<string, string> Environment { get; init; } = new Dictionary<string, string>();
+    /// <summary>When something was last planned for a phone.</summary>
+    public DateTime Used { get; private set; }
     public TimeSpan Again { get; init; } = TimeSpan.FromSeconds(5);
 
     public void Set(bool on)
@@ -75,6 +77,7 @@ public sealed class PhoneLink(string script, Func<string?> node) : IDisposable
                 using var said = JsonDocument.Parse(line); var all = said.RootElement;
                 if (all.TryGetProperty("error", out var error)) code = error.GetString() ?? code;
                 else if (all.TryGetProperty("ready", out _)) Say(new(State.On, null, all.GetProperty("tag").GetString(), all.GetProperty("port").GetInt32()), mine);
+                else if (all.TryGetProperty("used", out _)) Used = DateTime.UtcNow;
                 else if (all.TryGetProperty("link", out var link)) Say(Now with { Link = link.GetString(), Trouble = null }, mine);
                 // Whoever just came in used the code up.
                 else if (all.TryGetProperty("devices", out var list)) Say(Now with { Link = null, Devices = [.. list.EnumerateArray().Select(d => new Device(d.GetProperty("id").GetString()!, d.GetProperty("name").GetString()!))] }, mine);

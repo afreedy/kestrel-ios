@@ -44,10 +44,12 @@ Upload only with authorization. Check processing and the account holder’s expo
 bash Mac/Tools/dmg.sh        # build/Kestrel-Mac.dmg
 bash Windows/build.sh        # build/Kestrel-Windows.zip, needs the .NET 10 SDK
 IPA=1 bash Tools/personal.sh # build/Kestrel.ipa
-(cd build && shasum -a 256 Kestrel-Mac.dmg Kestrel-Windows.zip Kestrel.ipa > SHA256SUMS.txt)
+bash Tools/release.sh v1.0-alpha.4 # SHA256SUMS.txt and update.json, from the three above
 ```
 
-The version comes from `VERSION`. Node.js is pinned in `Tools/node.sh` with its hash and travels with the Mac and Windows apps. `Tools/away.sh` builds `Away`, which gives a computer its internet address, with a Go pinned the same way. The Mac and Windows scripts stop if the result contains your home folder. Attach all four files to one release, as a draft first, and publish only with authorization.
+The version comes from `VERSION`. Node.js is pinned in `Tools/node.sh` with its hash and travels with the Mac and Windows apps. `Tools/away.sh` builds `Away`, which gives a computer its internet address, with a Go pinned the same way. The Mac and Windows scripts stop if the result contains your home folder. Attach all five files to one release, as a draft first, and publish only with authorization. Not as a pre-release: the apps ask for the latest release.
+
+`update.json` tells the apps about the new version. They only take one that is signed with `update-key.pem` in `~/Library/Application Support/Kestrel Release` and has a higher build number, so raise `CURRENT_PROJECT_VERSION` every time. **Keep a backup of that folder.** Without the key, no installed copy can update itself again. To try an update before it is out, sign one with `RELEASE_URL=http://127.0.0.1:8000`, serve `build` there and start Kestrel with `KESTREL_UPDATES` set to the address of `update.json`. On a Mac, use `file://` addresses.
 
 ## Free Apple account
 

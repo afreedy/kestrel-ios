@@ -32,6 +32,7 @@
 - **Plans several steps at once.** The app does each step and checks it, and asks the AI again only when the screen isn't what the plan expected.
 - **Does simple things by itself.** On iPhone, iPad and Mac, common commands such as opening an app or scrolling can run without asking the AI.
 - **Remembers workflows on iPhone, iPad and Mac.** Kestrel can replay an exact request and reuse verified steps in Clock and Settings when you ask for something new. With Shared memory on, your iPhone and iPad learn from each other.
+- **Keeps itself up to date on Mac and Windows.** On iPhone and iPad it tells you when there is a new version.
 - **Listens while it works.** Say “wait”, “continue” or “stop” at any time.
 - **Remembers what you tell it, on all your devices.** Mention something on your iPhone and ask about it on your computer or iPad, in any words. It's off until you turn on **Shared memory** in Kestrel Settings on the computer. See [Shared memory](Docs/Planner.md#shared-memory).
 

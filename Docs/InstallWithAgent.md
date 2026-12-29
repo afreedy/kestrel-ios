@@ -94,6 +94,10 @@ Ask the owner whether they want to use Kestrel on other networks. If so, in Kest
 
 Tell them first: the computer gets a public internet address, and only devices they connected get an answer.
 
+## Update
+
+Kestrel shows a banner when a new version is out. iOS doesn't let an app installed this way update itself, so do steps 2 and 3 again with the new `Kestrel.ipa`. Leave the old copy on the device: the new one replaces it, and the pairing and settings stay.
+
 ## Every 7 days
 
 With a free account the app stops opening after 7 days. Kestrel reminds the owner the day before, if notifications are on. Do steps 2 and 3 again with the newest `Kestrel.ipa`. The pairing and settings stay.

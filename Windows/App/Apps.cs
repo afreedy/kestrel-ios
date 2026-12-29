@@ -93,6 +93,8 @@ static class Apps
             return installed = found;
         }
     }
+    /// <summary>What they are called, for hearing those names right.</summary>
+    public static List<string> Names() => [.. Installed().Select(a => a.Name).Where(n => !n.Contains("uninstall", StringComparison.OrdinalIgnoreCase)).Distinct()];
     public static void Warm() => Task.Run(Installed);
 
     /// <summary>Lower is better. Null when it isn't the one.</summary>

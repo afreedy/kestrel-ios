@@ -111,21 +111,21 @@ sealed class SignInRows : StackPanel
 
 sealed class SettingsWindow : PaperWindow
 {
-    readonly Settings settings; readonly Brain brain; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly PhoneLink phone; readonly Func<bool> inCall; readonly Action setup;
-    readonly StackPanel ai, speech, devices, memory; bool code; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
+    readonly Settings settings; readonly Brain brain; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly PhoneLink phone; readonly Updates updates; readonly Action<string?> renew; readonly Func<bool> inCall; readonly Action setup;
+    readonly StackPanel ai, speech, devices, memory, fresh; bool code; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
     protected override bool Busy => recording;
 
-    public SettingsWindow(Settings settings, Brain brain, HotKey hotKey, ModelStore models, Voice voice, PhoneLink phone, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
+    public SettingsWindow(Settings settings, Brain brain, HotKey hotKey, ModelStore models, Voice voice, PhoneLink phone, Updates updates, Action<string?> renew, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
     {
-        (this.settings, this.brain, this.hotKey, this.models, this.voice, this.phone, this.inCall, this.setup) = (settings, brain, hotKey, models, voice, phone, inCall, setup);
+        (this.settings, this.brain, this.hotKey, this.models, this.voice, this.phone, this.updates, this.renew, this.inCall, this.setup) = (settings, brain, hotKey, models, voice, phone, updates, renew, inCall, setup);
         Head("Settings");
         var keys = Card("Shortcut"); var row = Row("Start or end a call", "Press once to start, again to end."); row.Side.Content = shortcut; keys.Children.Add(row.Row);
         shortcutNote = Kit.Text("", 12, Kit.Danger); shortcutNote.Margin = new(0, 6, 0, 0); shortcutNote.Visibility = Visibility.Collapsed; keys.Children.Add(shortcutNote); Shortcut();
         Card("AI accounts").Children.Add(new SignInRows(brain, true, all => { settings.Signed(all); accounts = all; Load(); }));
-        ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); memory = Card("Shared memory"); Ai(); Speech(); Devices(); Memory();
+        ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); memory = Card("Shared memory"); fresh = Card("Updates"); Ai(); Speech(); Devices(); Memory(); Fresh();
         var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; var check = Kit.Quiet("Check setup…", setup); foot.Children.Add(check);
         var credit = Kit.Text("Photo: American Kestrel, CC BY 2.0", 11, Kit.Detail); credit.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(credit, Dock.Right); foot.Children.Add(credit); Page.Children.Add(foot);
-        void changed() => Speech(); void linked() => Dispatcher.BeginInvoke(Devices); models.Voices.Changed += changed; phone.Changed += linked; Closed += (_, _) => { models.Voices.Changed -= changed; phone.Changed -= linked; if (recording) hotKey.Register(); };
+        void changed() => Speech(); void linked() => Dispatcher.BeginInvoke(Devices); void renewed() => Dispatcher.BeginInvoke(Fresh); models.Voices.Changed += changed; models.Careful.Changed += changed; phone.Changed += linked; updates.Changed += renewed; Closed += (_, _) => { models.Voices.Changed -= changed; models.Careful.Changed -= changed; phone.Changed -= linked; updates.Changed -= renewed; if (recording) hotKey.Register(); };
         PreviewKeyDown += Record; Load();
     }
 
@@ -260,7 +260,30 @@ sealed class SettingsWindow : PaperWindow
             if (pack.Ready) who.Side.Content = Pick("Who speaks", Phonon.Speakers.Select(s => (s.Id, $"{s.Name} · {s.About}")), settings.Speaker, 230, id => { settings.Speaker = id; if (!inCall()) voice.Preview(); });
             else if (pack.Now != Pack.State.Loading) who.Side.Content = Kit.Quiet(pack.Now == Pack.State.Failed ? "Try again" : "Download", pack.Get);
         }
+        var twice = models.Careful; speech.Children.Add(Line());
+        var ear = Row("Listen twice", !settings.Careful ? "Hears each sentence again to get more words right." : twice.Now switch { Pack.State.Ready => "Hears each sentence again to get more words right.", Pack.State.Loading => $"Getting the speech files… {twice.Share:P0} of {twice.Bytes / 1e6:0} MB", Pack.State.Failed => "The speech files couldn’t be downloaded.", _ => $"Gets more words right. It is a {twice.Bytes / 1e6:0} MB download and uses about 1 GB of memory during calls." }); speech.Children.Add(ear.Row);
+        if (settings.Careful && twice.Now is Pack.State.None or Pack.State.Failed) ear.Side.Content = Kit.Quiet(twice.Now == Pack.State.Failed ? "Try again" : "Download", twice.Get);
+        else ear.Side.Content = Kit.Toggle("Listen twice", settings.Careful, on => { settings.Careful = on; Dispatcher.BeginInvoke(Speech); });
         speech.Children.Add(Line()); var login = Row("Open at login", "Keep Kestrel ready in the notification area."); login.Side.Content = Kit.Toggle("Open at login", Settings.AtLogin, on => Settings.AtLogin = on); speech.Children.Add(login.Row);
+    }
+
+    // MARK: Updates
+
+    void Fresh()
+    {
+        fresh.Children.Clear(); var now = updates.Now;
+        var row = Row($"Kestrel {typeof(SettingsWindow).Assembly.GetName().Version?.ToString(2)} ({updates.Build})", !updates.Possible ? "You built this copy yourself, so it stays as it is." : now.State switch
+        {
+            Updates.State.Checking => "Looking for a new version…", Updates.State.Newest => "This is the newest version.", Updates.State.Offered => $"Kestrel {now.Version} is out.", Updates.State.Getting => $"Getting Kestrel {now.Version}… {now.Share:P0}",
+            Updates.State.Ready => settings.Updates ? $"Kestrel {now.Version} starts once you’re not using it." : $"Kestrel {now.Version} is ready.", Updates.State.Stuck => now.Why!, _ => "Installed on this PC.",
+        });
+        fresh.Children.Add(row.Row); if (!updates.Possible) return;
+        row.Side.Content = now.State switch
+        {
+            Updates.State.Checking or Updates.State.Getting => null, Updates.State.Ready => Kit.Quiet("Restart to update", () => renew("settings")), Updates.State.Offered => Kit.Quiet("Update", async () => { await updates.Take(); if (updates.Now.State == Updates.State.Ready) renew("settings"); }),
+            _ => Kit.Quiet(now.State == Updates.State.Stuck ? "Try again" : "Check now", () => _ = updates.Check(settings.Updates)),
+        };
+        fresh.Children.Add(Line()); var self = Row("Update by itself", "Gets new versions from GitHub and starts again when you’re not using Kestrel."); self.Side.Content = Kit.Toggle("Update by itself", settings.Updates, on => { settings.Updates = on; if (on) _ = updates.Check(true); Dispatcher.BeginInvoke(Fresh); }); fresh.Children.Add(self.Row);
     }
 }
 
@@ -280,9 +303,9 @@ sealed class SetupWindow : PaperWindow
         }));
         var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; done = Kit.Primary("Continue", () => { finished(); Close(); }); done.IsDefault = true; DockPanel.SetDock(done, Dock.Right); foot.Children.Add(done);
         sum = Kit.Text("", 12, Kit.Detail); sum.VerticalAlignment = VerticalAlignment.Center; foot.Children.Add(sum); Page.Children.Add(foot);
-        models.Hearing.Get(); models.Voices.Get(); Draw();
-        void changed() => Draw(); models.Hearing.Changed += changed; models.Voices.Changed += changed; timer.Tick += (_, _) => Draw(); timer.Start();
-        Closed += (_, _) => { timer.Stop(); models.Hearing.Changed -= changed; models.Voices.Changed -= changed; };
+        models.Hearing.Get(); models.Voices.Get(); if (settings.Careful && ModelStore.Roomy) models.Careful.Get(); Draw();
+        void changed() => Draw(); models.Hearing.Changed += changed; models.Voices.Changed += changed; models.Careful.Changed += changed; timer.Tick += (_, _) => Draw(); timer.Start();
+        Closed += (_, _) => { timer.Stop(); models.Hearing.Changed -= changed; models.Voices.Changed -= changed; models.Careful.Changed -= changed; };
     }
     static bool? Microphone()
     {
@@ -292,7 +315,7 @@ sealed class SetupWindow : PaperWindow
     void Draw()
     {
         bool? mic = Microphone(); bool node = App.Node() is not null; bool signed = accounts is { Count: > 0 };
-        var now = $"{mic} {node} {accounts?.Count} {models.Hearing.Now} {models.Hearing.Share:P0} {models.Voices.Now} {models.Voices.Share:P0}"; if (now == shown) return; shown = now;
+        var now = $"{mic} {node} {accounts?.Count} {models.Hearing.Now} {models.Hearing.Share:P0} {models.Voices.Now} {models.Voices.Share:P0} {models.Careful.Now} {models.Careful.Share:P0}"; if (now == shown) return; shown = now;
         card.Children.Clear();
         void add(string title, string note, bool ok, string okText, string? button, Action? act)
         {
@@ -302,7 +325,8 @@ sealed class SetupWindow : PaperWindow
         }
         void pack(string title, string note, Pack p) => add(title, p.Now switch { Pack.State.Loading => $"Downloading… {p.Share:P0} of {p.Bytes / 1e6:0} MB", Pack.State.Failed => "The download didn’t finish.", _ => note }, p.Ready, "Ready", p.Now is Pack.State.Failed or Pack.State.None ? "Try again" : null, p.Get);
         add("Microphone", "Hear your voice during a call.", mic != false, "Allowed", "Open Settings", () => Open("ms-settings:privacy-microphone"));
-        pack("Listening", "Turns what you say into text on this PC.", models.Hearing); pack("Voices", "Reads answers aloud on this PC.", models.Voices);
+        pack("Listening", "Turns what you say into text on this PC.", models.Hearing); if (models.Careful.Now is Pack.State.Loading or Pack.State.Ready) pack("Listening twice", "Hears each sentence again to get more words right. You don’t have to wait for it.", models.Careful);
+        pack("Voices", "Reads answers aloud on this PC.", models.Voices);
         if (!node) add("Node.js", "Part of Kestrel is missing. Install it again.", false, "", null, null);
         bool all = mic != false && node && signed && models.Hearing.Ready && models.Voices.Ready;
         sum.Text = all ? "Everything is ready." : "You can finish these later from the tray icon."; sum.Foreground = Kit.Brush(all ? Kit.Good : Kit.Detail); done.Content = all ? "Done" : "Continue";

@@ -9,7 +9,7 @@ Interop.UIAutomationClient 10.19041.0. In UIAutomation-LICENSE.txt.
 Node.js. In Node-LICENSE.txt.
 
 Downloaded on first use, from Hugging Face:
-Streaming Zipformer English (Kroko) for speech recognition, and Phonon-31M by Gradium for the voice. Their terms are on their pages there.
+Streaming Zipformer English (Kroko) and Parakeet TDT 0.6B v3 by NVIDIA (CC BY 4.0) for speech recognition, and Phonon-31M by Gradium for the voice. Their terms are on their pages there.
 
 The MIT License
 

@@ -36,6 +36,8 @@ struct MacEarsEnd: Sendable {
     }
 
     private var since = 0.0, held = false, grace = 0.6
+    /// The second, better version of these words is there and sounds whole, so less silence will do.
+    var sure = false
     private var began: Double?
 
     mutating func begin(at now: Double) { since = now; began = nil; held = false; grace = 0.6 }
@@ -97,9 +99,9 @@ struct MacEarsEnd: Sendable {
         case .immediateCommand:
             return (quietGap: 0.16, settleGap: 0.07, writtenGap: 0.55, pauseQuiet: 0.08, pauseWritten: 0.16)
         case .shortCommand:
-            return (quietGap: 0.50, settleGap: 0.07, writtenGap: 0.75, pauseQuiet: 0.08, pauseWritten: 0.16)
+            return (quietGap: sure ? 0.40 : 0.50, settleGap: 0.07, writtenGap: 0.75, pauseQuiet: 0.08, pauseWritten: 0.16)
         case .complete:
-            return (quietGap: 0.55, settleGap: 0.10, writtenGap: 0.75, pauseQuiet: 0.10, pauseWritten: 0.20)
+            return (quietGap: sure ? 0.42 : 0.55, settleGap: 0.10, writtenGap: 0.75, pauseQuiet: 0.10, pauseWritten: 0.20)
         case .neutral:
             return (quietGap: 0.45, settleGap: 0.14, writtenGap: 1.05, pauseQuiet: 0.12, pauseWritten: 0.25)
         case .incomplete:
@@ -286,6 +288,9 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     private var pendingPCM = [Int16]()
     private var voiced = 0
     private var contextualNames = [String]()
+    private var repair = NameRepair([])
+    private let second: SecondHearing
+    private func named(_ text: String) -> String { lock.withLock { repair }.fix(text) }
     // Only touched by the endpoint task.
     private var held = false, hinted = ""
 
@@ -301,9 +306,11 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     }
     var gateStats: VoiceActivityGate.Stats { vad.currentStats }
 
-    init(locale: Locale = .current, preferLegacyFallback: Bool = false) {
+    init(locale: Locale = .current, preferLegacyFallback: Bool = false, second: SecondHearing? = nil) {
         self.locale = locale
         self.preferLegacyFallback = preferLegacyFallback
+        self.second = second ?? .apple(locale)
+        self.second.onReady = { [weak self] in self?.signalEndpoint() }
     }
 
     var muted: Bool {
@@ -331,7 +338,10 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     }
 
     func expect(_ names: [String]) {
-        lock.withLock { contextualNames = names }
+        let repair = NameRepair(["Kestrel", "Wi-Fi", "AirDrop", "Do Not Disturb"] + names)
+        // Apple takes a hundred at most.
+        let names = Array(names.prefix(100))
+        lock.withLock { contextualNames = names; self.repair = repair }
         let current = lock.withLock { backend }
         switch current {
         case .analyzer(let analyzer, _, _, _, _):
@@ -482,6 +492,7 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         }
         held = false
         hinted = ""
+        second.forget()
         vad.reset()
 
         let (words, feed) = AsyncThrowingStream<MacHeard, Error>.makeStream()
@@ -512,9 +523,13 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
                     return (self.written, self.speechLoud, combined, self.ended)
                 }
                 if isEnded { return }
+                end.sure = if case .ready(let text) = self.second.state { !MacEarsEnd.hanging(text) } else { false }
                 if end.ends(quiet: loud, written: written, now: now, text: currentText) {
-                    let text = await self.finalizeUtterance()
+                    async let better = self.second(for: currentText)
+                    let first = await self.finalizeUtterance()
+                    let text = await better.map { self.lock.withLock { self.repair }.merge($0, with: first) } ?? first
                     if text.isEmpty {
+                        self.second.handedOver()
                         end.nothing(at: now)
                     } else if MacEarsEnd.hanging(text), !isHeld {
                         self.held = true
@@ -525,10 +540,19 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
                     }
                     continue
                 }
-                if !isHeld, !currentText.isEmpty, end.pausing(quiet: loud, written: written, now: now, text: currentText) {
-                    if currentText != self.hinted, !MacEarsEnd.hanging(currentText) {
-                        self.hinted = currentText
-                        feed.yield(MacHeard(text: currentText, final: false, pause: true))
+                var waits = false
+                if !isHeld, !currentText.isEmpty, end.pausing(quiet: loud, written: written, now: now, text: currentText), !MacEarsEnd.hanging(currentText) {
+                    if Self.rehears(currentText) { self.second.begin() }
+                    let best: String?
+                    switch self.second.state {
+                    case .ready(let text) where SecondHearing.fits(text, currentText): best = self.lock.withLock { self.repair }.merge(text, with: currentText)
+                    // Planning starts from these words, so the better ones are worth a moment.
+                    case .running where Self.rehears(currentText): best = nil; waits = true
+                    default: best = currentText
+                    }
+                    if let best, best != self.hinted {
+                        self.hinted = best
+                        feed.yield(MacHeard(text: self.named(best), final: false, pause: true))
                     }
                 }
                 let delay = end.nextWakeDelay(
@@ -536,7 +560,7 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
                     written: written,
                     now: now,
                     text: currentText,
-                    hinted: !self.hinted.isEmpty && self.hinted == currentText
+                    hinted: waits || !self.hinted.isEmpty
                 )
                 await self.waitEndpointEvent(timeout: delay)
             }
@@ -609,7 +633,11 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
             backend = .analyzer(analyzer, input, format, converter, fastFloat32)
         }
         let names = lock.withLock { contextualNames }
-        if !names.isEmpty { expect(names) }
+        if !names.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = names
+            try? await analyzer.setContext(context)
+        }
 
         if let m = module as? SpeechTranscriber { follow(m.results) { ($0.text, $0.isFinal) } }
         if let m = module as? DictationTranscriber { follow(m.results) { ($0.text, $0.isFinal) } }
@@ -702,7 +730,7 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         }
         waiter?.resume()
         signalEndpoint()
-        if let whole, !whole.isEmpty { currentFeed?.yield(MacHeard(text: whole, final: false)) }
+        if let whole, !whole.isEmpty { currentFeed?.yield(MacHeard(text: named(whole), final: false)) }
     }
 
     private func takeSF(_ full: String, isFinal: Bool) {
@@ -724,7 +752,7 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
         }
         waiter?.resume()
         signalEndpoint()
-        if let whole, !whole.isEmpty { currentFeed?.yield(MacHeard(text: whole, final: false)) }
+        if let whole, !whole.isEmpty { currentFeed?.yield(MacHeard(text: named(whole), final: false)) }
     }
 
     private func finalizeUtterance() async -> String {
@@ -766,6 +794,7 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     }
 
     private func hand(over text: String) {
+        second.handedOver()
         held = false
         hinted = ""
         let (currentFeed, sfToRestart): (AsyncThrowingStream<MacHeard, Error>.Continuation?, SFSpeechRecognizer?) = lock.withLock {
@@ -788,10 +817,17 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
             }
             try? startSFTask(recognizer: rec)
         }
-        currentFeed?.yield(MacHeard(text: text, final: true))
+        currentFeed?.yield(MacHeard(text: named(text), final: true))
     }
 
     // MARK: Endpoint signaling
+
+    /// "Stop" has to work at once.
+    private static func rehears(_ text: String) -> Bool { Steer.read(text) == nil && MacEarsEnd.classify(text) != .immediateCommand }
+    private func second(for text: String) async -> String? {
+        guard Self.rehears(text) else { second.forget(); return nil }
+        return await second.finish().flatMap { SecondHearing.fits($0, text) ? $0 : nil }
+    }
 
     private func signalEndpoint() {
         let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
@@ -1250,6 +1286,7 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
 
         let hasPendingText = lock.withLock { !settled.isEmpty || !moving.isEmpty }
         let (decision, speechDetected) = vad.process(pcm16: effectivePCM, aec: aecResult, forceOpen: speechOverSteadyMedia)
+        second.hear(effectivePCM, decision, spoke: speechDetected || speechOverSteadyMedia)
         // Over continuous background media, only extend speechLoud on frames rising clearly above
         // the ambient floor so endpointing fires promptly once the owner stops speaking.
         let effectiveVoiced: Bool = currentAmbient >= 0.015

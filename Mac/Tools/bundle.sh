@@ -103,6 +103,10 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>KestrelUpdates</key>
+    <$([[ "${RELEASE:-0}" == 1 ]] && echo true || echo false)/>
+    <key>NSContactsUsageDescription</key>
+    <string>Kestrel uses the names to write them right when you say them. They stay on this Mac.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Kestrel listens for your voice requests while a call is active.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

@@ -190,6 +190,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private var toggleMenuItem: NSMenuItem?
+    private var updateMenuItem: NSMenuItem?
     private var observing = false
 
     private var demoMode = false
@@ -274,7 +275,18 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         if !demoMode, askPrompt == nil {
             if let memoryHost { Task { await memoryHost.startHost() } }
             VoiceStore.shared.inCall = { [weak self] in self?.state.live ?? false }
+            // Its files are there before the first call then.
+            Task.detached(priority: .utility) { _ = await SecondHearing.locale(for: .current) }
             if defaults.object(forKey: MacVoice.enabledKey) as? Bool ?? true { VoiceStore.shared.get() }
+        }
+
+        if askPrompt == nil, !demoMode || Updates.tried {
+            Updates.shared.inUse = { [weak self] in
+                guard let self else { return false }
+                if self.state.live || self.overlay.presentation.visible || NSApp.windows.contains(where: { $0.isVisible && $0.styleMask.contains(.titled) }) { return true }
+                return await self.memoryHost?.quiet() == false
+            }
+            Updates.shared.start()
         }
 
         if let prompt = askPrompt {
@@ -302,6 +314,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         hotKeyManager?.unregister()
         activeCall?.hangUp()
         memoryHost?.shutdown()
+        Updates.shared.leave()
     }
 
     private func setupComponents() {
@@ -368,6 +381,13 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         permsItem.target = self
         menu.addItem(permsItem)
 
+        if Updates.shared.possible {
+            let update = NSMenuItem(title: "Check for updates…", action: #selector(menuUpdate), keyEquivalent: "")
+            update.target = self
+            menu.addItem(update)
+            updateMenuItem = update
+        }
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "Quit Kestrel", action: #selector(menuQuit), keyEquivalent: "q")
@@ -381,6 +401,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
 
     private func refreshMenuTitles() {
         let shortcut = hotKeyManager.current.displayString
+        if case .ready = Updates.shared.state { updateMenuItem?.title = "Restart to update" } else { updateMenuItem?.title = "Check for updates…" }
         toggleMenuItem?.title = state.live ? "End call (\(shortcut))" : "Start call (\(shortcut))"
         statusItem?.button?.toolTip = state.live ? "Kestrel — Live (\(shortcut))" : "Kestrel (\(shortcut))"
     }
@@ -400,6 +421,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             _ = state.pointing
             _ = state.muted
             _ = state.live
+            _ = Updates.shared.state
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -594,6 +616,12 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     @objc private func menuOpenSettings() { openSettings() }
 
     @objc private func menuOpenFirstRun() { openFirstRun() }
+
+    @objc private func menuUpdate() {
+        if case .ready = Updates.shared.state { return Updates.shared.restart(asked: true) }
+        openSettings()
+        Task { await Updates.shared.check() }
+    }
 
     @objc private func menuQuit() {
         endCall()

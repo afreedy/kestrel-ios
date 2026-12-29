@@ -16,6 +16,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <WindowsPackageType>None</WindowsPackageType>
     <Version>0.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>Assets/kestrel.ico</ApplicationIcon>
     <Product>Kestrel</Product>
     <AssemblyTitle>Kestrel</AssemblyTitle>

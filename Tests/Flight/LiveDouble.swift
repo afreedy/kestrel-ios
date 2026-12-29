@@ -124,7 +124,7 @@ enum RouterProbe {
         if args.contains("--test-first-provider") { ProviderBook.saved = ProviderBook() }
         guard let idx = args.firstIndex(of: "--test-preview"), args.indices.contains(idx + 1) else { return }
         let state = args[idx + 1]
-        let completed = ["ready", "warming", "sharing", "listening", "question", "asking", "reply", "interrupted", "diving", "surfaced", "hearing", "held"].contains(state)
+        let completed = ["ready", "update", "warming", "sharing", "listening", "question", "asking", "reply", "interrupted", "diving", "surfaced", "hearing", "held"].contains(state)
         // Any entry of the catalogue, such as fault-31.
         if state.hasPrefix("fault-") {
             UserDefaults.standard.set(false, forKey:"flight.completedSetup")
@@ -137,6 +137,9 @@ enum RouterProbe {
         UserDefaults.standard.set(completed, forKey:"flight.completedSetup")
         switch state {
         case "guest", "paired", "ready": break
+        case "update":
+            let file = NewRelease.File(url: NewRelease.page, sha256: "", size: 1)
+            UpdateNews.shared.pretend(NewRelease(build: 1_000, version: "1.0 alpha 5", mac: nil, windows: nil, ios: file))
         case "warming":
             phase = .waking
             status = "Starting the local connection…"
@@ -226,4 +229,10 @@ enum RouterProbe {
     func signOut() { signedIn = false }
     func dismissError() { fault = nil }
     func clear() { lastAnswer = nil; checked = false; dismissError() }
+}
+
+/// The page about the computer only asks whether it can be reached from outside.
+struct MacPair {
+    static var saved: MacPair?
+    var away: String?
 }

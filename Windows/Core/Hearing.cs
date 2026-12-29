@@ -40,10 +40,47 @@ public sealed class SherpaRecognizer : IRecognizer, IDisposable
     public void Dispose() { stream.Dispose(); recognizer.Dispose(); }
 }
 
+/// <summary>Writes a whole sentence down again, more carefully than while it was spoken.</summary>
+public interface IRewriter { string Write(float[] samples); }
+
+/// <summary>NVIDIA's Parakeet. It hears the sentence as a whole and gets most words right that the quick one misses.</summary>
+public sealed class ParakeetRewriter : IRewriter, IDisposable
+{
+    readonly OfflineRecognizer recognizer;
+    public ParakeetRewriter(string folder)
+    {
+        var c = new OfflineRecognizerConfig(); string file(string part) => Path.Combine(folder, part + ".int8.onnx");
+        c.FeatConfig.SampleRate = 16_000; c.FeatConfig.FeatureDim = 80;
+        c.ModelConfig.Transducer.Encoder = file("encoder"); c.ModelConfig.Transducer.Decoder = file("decoder"); c.ModelConfig.Transducer.Joiner = file("joiner");
+        c.ModelConfig.Tokens = Path.Combine(folder, "tokens.txt"); c.ModelConfig.Provider = "cpu"; c.ModelConfig.ModelType = "nemo_transducer";
+        // It works for a moment after each sentence and rests in between.
+        c.ModelConfig.NumThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+        // Its own list of names made accented speech worse, so NameRepair does that instead.
+        c.DecodingMethod = "greedy_search";
+        recognizer = new(c);
+    }
+    public string Write(float[] samples)
+    {
+        using var stream = recognizer.CreateStream();
+        // A little quiet at both ends keeps the first and last word whole.
+        stream.AcceptWaveform(16_000, [.. new float[4_000], .. samples, .. new float[8_000]]); recognizer.Decode(stream);
+        return stream.Result.Text.Trim();
+    }
+    public void Dispose() => recognizer.Dispose();
+}
+
 /// <summary>Sound in, sentences out: the echo of Kestrel's own voice taken out, silence held
 /// back, and the end of a sentence judged by its words as well as the silence.</summary>
-public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null)
+public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null, Func<IRewriter?>? careful = null)
 {
+    /// <summary>What apps are called, to write those names right.</summary>
+    public NameRepair Names { get; set; } = NameRepair.None;
+    /// <summary>How long a finished sentence waits for the careful version of it.</summary>
+    public TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(1.5);
+    /// <summary>It may still be loading when a call begins. The sound is kept for it all the same.</summary>
+    readonly Func<IRewriter?>? rewriter = careful;
+    // The sentence so far, and where in it somebody last spoke.
+    readonly List<float> sentence = []; int spokenTo, slow; (int Covers, Task<string> Text)? second; const int Longest = 16_000 * 30;
     readonly Func<double> clock = clock ?? (() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
     readonly VoiceActivityGate gate = new(); readonly Channel<Heard> said = Channel.CreateUnbounded<Heard>();
     readonly Channel<short[]> sound = Channel.CreateUnbounded<short[]>(new() { SingleReader = true });
@@ -104,19 +141,53 @@ public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null)
         bool voice = ambient >= 0.015 ? (speech || over) && (rms > ambient * 1.15 || crest > 2.35) : speech;
         voiced = voice ? voiced + 1 : 0;
         if (voiced >= 3) loud = now;
-        foreach (var part in pass) recognizer.Feed(Array.ConvertAll(part, s => s / 32768f));
-        if (pass.Count > 0 && recognizer.Text != text) { text = recognizer.Text; written = now; if (text.Length > 0) said.Writer.TryWrite(new(text, false)); }
+        foreach (var part in pass) { var f = Array.ConvertAll(part, s => s / 32768f); recognizer.Feed(f); if (rewriter is not null && sentence.Count < Longest) sentence.AddRange(f); }
+        if (voice) spokenTo = sentence.Count;
+        if (pass.Count > 0 && recognizer.Text != text) { text = recognizer.Text; written = now; if (text.Length > 0) said.Writer.TryWrite(new(Names.Fix(text), false)); }
     }
     void Judge()
     {
-        double now = clock();
+        double now = clock(); var better = second is { Text.IsCompletedSuccessfully: true } done && done.Covers >= spokenTo && Fits(done.Text.Result, text) ? done.Text.Result : "";
+        end.Sure = better.Length > 0 && !EarsEnd.Hanging(better);
         if (end.Ends(loud, written, now, text))
         {
-            var whole = recognizer.Finish(); recognizer.Reset();
+            var whole = Names.Fix(Careful(recognizer.Finish())); recognizer.Reset(); sentence.Clear(); spokenTo = 0; second = null;
             now = clock();
             if (whole.Any(char.IsLetterOrDigit)) { said.Writer.TryWrite(new(whole, true)); end.Begin(now); } else end.Nothing(now);
             text = hinted = "";
         }
-        else if (text.Length > 0 && hinted != text && end.Pausing(loud, written, now, text)) { hinted = text; said.Writer.TryWrite(new(text, false, true)); }
+        else if (text.Length > 0 && end.Pausing(loud, written, now, text))
+        {
+            // Started at the first pause, the careful version is mostly there once the sentence turns out to be over.
+            if (Rewrites(text) && (second is not { } old || old.Covers < spokenTo)) Begin();
+            // Planning starts from these words, so the better ones are worth a moment.
+            var best = better.Length > 0 ? better : second is null or { Text.IsCompleted: true } || !Rewrites(text) ? text : null;
+            if (best is not null && hinted != best) { hinted = best; said.Writer.TryWrite(new(Names.Fix(best), false, true)); }
+        }
+    }
+    /// <summary>"Stop" has to work at once, and a PC that is too slow for this is left alone.</summary>
+    bool Rewrites(string text) => rewriter?.Invoke() is not null && slow < 3 && Steering.Read(text) is null && EarsEnd.Classify(text) != EarsEnd.Sounds.Command;
+    /// <summary>A version that lost a good part of the words is no better.</summary>
+    static bool Fits(string better, string quick) => better.Length > 0 && Steering.Words(better).Count >= Steering.Words(quick).Count * 0.6;
+    void Begin()
+    {
+        // One at a time. Another starts once this one is done, if somebody went on speaking.
+        if (second is { Text.IsCompleted: false }) return;
+        var samples = sentence.ToArray(); second = (samples.Length, Task.Run(() => rewriter!.Invoke()!.Write(samples)));
+    }
+    /// <summary>The careful version of the whole sentence, or the quick one if that takes too long.</summary>
+    string Careful(string quick)
+    {
+        if (!Rewrites(quick) || !quick.Any(char.IsLetterOrDigit) || sentence.Count >= Longest) return quick;
+        var time = Stopwatch.StartNew();
+        try
+        {
+            if (second is { } old && old.Covers < spokenTo && !old.Text.Wait(Patience)) { slow++; return quick; }
+            if (second is null || second.Value.Covers < spokenTo) Begin();
+            if (Patience - time.Elapsed is var left && (left <= TimeSpan.Zero || !second!.Value.Text.Wait(left))) { slow++; return quick; }
+            slow = 0; return second!.Value.Text.Result is var better && Fits(better, quick) ? better : quick;
+        }
+        // It is only ever an improvement, so without it the quick version stands.
+        catch (AggregateException) { slow = 3; return quick; }
     }
 }

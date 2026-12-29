@@ -55,6 +55,15 @@ sealed class Pack(string folder, IReadOnlyList<Pack.Part> parts)
 
 sealed class ModelStore(string root)
 {
+    /// <summary>It is a big download and needs memory while it works, so it isn't fetched over a connection that costs money or for a small PC.</summary>
+    public static bool Roomy
+    {
+        get
+        {
+            if (GC.GetGCMemoryInfo().TotalAvailableMemoryBytes < 7L << 30) return false;
+            try { return Windows.Networking.Connectivity.NetworkInformation.GetInternetConnectionProfile()?.GetConnectionCost().NetworkCostType == Windows.Networking.Connectivity.NetworkCostType.Unrestricted; } catch (System.Runtime.InteropServices.COMException) { return false; }
+        }
+    }
     /// <summary>Kroko's community model for English, CC BY-SA.</summary>
     public Pack Hearing { get; } = new(Path.Combine(root, "Hearing"),
     [
@@ -62,6 +71,14 @@ sealed class ModelStore(string root)
         new("decoder.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/resolve/572aaf4e2e0c603c3fc2a574d096e755a178faa1/decoder.onnx", "455ba38466fce8d5a57e7db68a323b684079ca4d9e1dd93a740d9b2429aae3b1", 617488),
         new("joiner.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/resolve/572aaf4e2e0c603c3fc2a574d096e755a178faa1/joiner.onnx", "d406f616736350e2a7df3e39398b78eb2fc1a2ca6973a19d3853fa3227e25b52", 336817),
         new("tokens.txt", "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06/resolve/572aaf4e2e0c603c3fc2a574d096e755a178faa1/tokens.txt", "396dbeb5f4858875690716084f54e90d339679d0ba3e6b5b584f3d7589254d2d", 6310),
+    ]);
+    /// <summary>NVIDIA's Parakeet, CC BY 4.0. It hears each sentence a second time and gets more words right.</summary>
+    public Pack Careful { get; } = new(Path.Combine(root, "Careful"),
+    [
+        new("encoder.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/encoder.int8.onnx", "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f", 653312901),
+        new("decoder.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/decoder.int8.onnx", "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5", 11845274),
+        new("joiner.int8.onnx", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/joiner.int8.onnx", "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98", 6355277),
+        new("tokens.txt", "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/tokens.txt", "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d", 93939),
     ]);
     /// <summary>Gradium's Phonon and eight of its voices, Apache 2.0.</summary>
     public Pack Voices { get; } = new(Path.Combine(root, "Voices"),

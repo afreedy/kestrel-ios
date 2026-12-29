@@ -27,6 +27,14 @@ final class MacApps: @unchecked Sendable {
             return known(wanted)
         }
     }
+    /// What they are called, for hearing those names right.
+    func names() -> [String] {
+        let urls = lock.withLock { if readAt == nil { refresh() }; return entries.map(\.url) }
+        return Set(urls).map { url in
+            let name = FileManager.default.displayName(atPath: url.path)
+            return name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name
+        }.sorted()
+    }
     private func known(_ wanted: String) -> URL? {
         entries.first { $0.name == wanted && FileManager.default.fileExists(atPath: $0.url.path) }?.url
     }

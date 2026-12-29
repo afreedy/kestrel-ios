@@ -74,7 +74,7 @@ sealed class App : Application
     readonly Flags flags; readonly Settings settings = new(); readonly CallState state = new(); ModelStore models = null!;
     Brain brain = null!; Ears ears = null!; Voice voice = null!; Overlay overlay = null!; Pointer pointer = null!; Hooks hooks = null!; HotKey hotKey = null!; Body body = null!; Call? call; Task start = Task.CompletedTask; Demo? demo;
     PhoneLink phone = null!; readonly Announce announce = new();
-    Forms.NotifyIcon? tray; Forms.ToolStripMenuItem? toggleItem; SettingsWindow? settingsWindow; SetupWindow? setupWindow;
+    Forms.NotifyIcon? tray; Forms.ToolStripMenuItem? toggleItem, updateItem; Updates updates = null!; readonly DispatcherTimer round = new() { Interval = TimeSpan.FromMinutes(1) }; DateTime looked; SettingsWindow? settingsWindow; SetupWindow? setupWindow;
     App(Flags flags) => this.flags = flags;
 
     [STAThread]
@@ -105,21 +105,33 @@ sealed class App : Application
     {
         base.OnStartup(e); SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher)); Native.timeBeginPeriod(1);
         // Made here, because it reports back to this thread.
-        models = new(Path.Combine(Kestrel.Settings.Root, "Models")); brain = new(settings, Path.Combine(AppContext.BaseDirectory, "Bridge", "pc.mjs"), Node); phone = new(Path.Combine(AppContext.BaseDirectory, "Bridge", "mac.mjs"), Node); ears = new(models); voice = new(settings, models, ears); body = new();
+        models = new(Path.Combine(Kestrel.Settings.Root, "Models")); brain = new(settings, Path.Combine(AppContext.BaseDirectory, "Bridge", "pc.mjs"), Node); phone = new(Path.Combine(AppContext.BaseDirectory, "Bridge", "mac.mjs"), Node); ears = new(models, settings); voice = new(settings, models, ears); body = new();
         overlay = new(state, settings, flags.InCaptures, ToggleMute, TogglePause, EndCall, SendTyped); pointer = new(flags.InCaptures);
         body.BeforeClick = overlay.StepAside;
         hooks = new(() => state.Phase, overlay.Covers, a => { if (a == TakeOver.Action.End) EndCall(); else if (state.Phase == Phase.Acting && call is not null) { overlay.TookOver = true; Note("take-over"); call.Pause(); } });
         hotKey = new(settings, ToggleCall); hotKey.Changed += Titles; state.Changed += Apply;
         if (log is not null) Call.OnNote = l => Note("  " + l);
         if (flags.Ask is { } ask) { Ask(ask); return; }
+        updates = new(AppContext.BaseDirectory, Path.Combine(Kestrel.Settings.Root, "Update"), Build, Environment.GetEnvironmentVariable("KESTREL_UPDATES") is { Length: > 0 } at ? new(at) : null);
         Tray();
         if (flags.Demo) { demo = new(state); overlay.Appear(); demo.Run(flags.Phase, p => pointer.To(p, state.Pointing)); if (flags.DemoTyping) overlay.SetTyping(true); return; }
         if (!hotKey.Register()) tray!.ShowBalloonTip(5000, "Kestrel", $"Another app uses {hotKey.Label}. Pick another shortcut in Settings.", Forms.ToolTipIcon.Info);
-        Apps.Warm(); models.Hearing.Changed += Prewarm; Prewarm(); if (settings.Speak && settings.SetUp) models.Voices.Get(); if (settings.SetUp) models.Hearing.Get();
+        Apps.Warm(); models.Hearing.Changed += Prewarm; Prewarm(); if (settings.Speak && settings.SetUp) models.Voices.Get(); if (settings.SetUp) { models.Hearing.Get(); if (settings.Careful && ModelStore.Roomy) models.Careful.Get(); }
         if (flags.FirstRun) OpenSetup(); else if (flags.Settings) OpenSettings(); else if (!flags.Idle && !settings.SetUp) OpenSetup();
         phone.Changed += () => Dispatcher.BeginInvoke(() => { Note($"phone: {phone.Now.State}"); announce.Say(phone.Now.Tag, phone.Now.Port); }); phone.Set(settings.Phone);
-        PickModel();
+        PickModel(); updates.Tidy(); updates.Changed += () => Dispatcher.BeginInvoke(() => { Note($"update: {updates.Now}"); Titles(); }); round.Tick += (_, _) => Round(); round.Start();
     }
+    /// <summary>The number behind the plus. A copy built from source has none, and stays as it is.</summary>
+    static int Build => int.TryParse(System.Reflection.Assembly.GetExecutingAssembly().GetCustomAttributes(false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion.Split('+').ElementAtOrDefault(1), out int n) ? n : 0;
+    static string Shell => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+    /// <summary>Looks a few times a day, and starts the new one while nobody uses Kestrel, here or from a phone.</summary>
+    void Round()
+    {
+        if (!settings.Updates) return;
+        if (updates.Now.State == Updates.State.Ready) { if (!state.Live && !overlay.Up && settingsWindow is null && setupWindow is null && Native.Untouched > TimeSpan.FromMinutes(5) && DateTime.UtcNow - phone.Used > TimeSpan.FromMinutes(10)) Renew("idle"); }
+        else if (DateTime.UtcNow - looked > (updates.Offline ? TimeSpan.FromMinutes(15) : TimeSpan.FromHours(6))) { looked = DateTime.UtcNow; _ = updates.Check(true); }
+    }
+    async void Renew(string? open) { round.Stop(); if (await updates.Swap(open, Shell, Environment.ProcessId)) { EndCall(); Shutdown(); } else round.Start(); }
     void Prewarm() { if (models.Hearing.Ready) _ = ears.PrewarmAsync(); }
     async void PickModel()
     {
@@ -137,8 +149,10 @@ sealed class App : Application
     {
         toggleItem = new("Start call", null, (_, _) => ToggleCall()); var menu = new Forms.ContextMenuStrip(); menu.Items.Add(toggleItem);
         menu.Items.Add("Type a request…", null, (_, _) => { if (!state.Live) StartCall(); overlay.SetTyping(true); }); menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Settings…", null, (_, _) => OpenSettings()); menu.Items.Add("Setup…", null, (_, _) => OpenSetup()); menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Quit Kestrel", null, (_, _) => { EndCall(); Shutdown(); });
+        menu.Items.Add("Settings…", null, (_, _) => OpenSettings()); menu.Items.Add("Setup…", null, (_, _) => OpenSetup());
+        if (updates.Possible) menu.Items.Add(updateItem = new("Check for updates…", null, (_, _) => { if (updates.Now.State == Updates.State.Ready) Renew("settings"); else { OpenSettings(); _ = updates.Check(settings.Updates); } }));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add("Quit Kestrel", null, (_, _) => { EndCall(); if (settings.Updates && updates.Now.State == Updates.State.Ready) Renew(null); else Shutdown(); });
         tray = new() { ContextMenuStrip = menu, Icon = TrayIcon(), Visible = true }; tray.MouseClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ToggleCall(); };
         SystemEvents.UserPreferenceChanged += (_, _) => Dispatcher.BeginInvoke(() => { if (tray is not null) tray.Icon = TrayIcon(); }); Titles();
     }
@@ -152,7 +166,7 @@ sealed class App : Application
     }
     void Titles()
     {
-        if (toggleItem is null) return; bool live = state.Live || overlay.Up; toggleItem.Text = $"{(live ? "End" : "Start")} call ({hotKey.Label})"; tray!.Text = live ? $"Kestrel: in a call ({hotKey.Label})" : $"Kestrel ({hotKey.Label})";
+        if (toggleItem is null) return; if (updateItem is not null) updateItem.Text = updates.Now.State == Updates.State.Ready ? "Restart to update" : "Check for updates…"; bool live = state.Live || overlay.Up; toggleItem.Text = $"{(live ? "End" : "Start")} call ({hotKey.Label})"; tray!.Text = live ? $"Kestrel: in a call ({hotKey.Label})" : $"Kestrel ({hotKey.Label})";
     }
 
     // MARK: The call
@@ -194,7 +208,7 @@ sealed class App : Application
         // A typed request doesn't wait for the microphone.
         await Dispatcher.Yield(); call?.Say(text);
     }
-    void OpenSettings() { if (settingsWindow is null) { settingsWindow = new(settings, brain, hotKey, models, voice, phone, () => state.Live, OpenSetup); settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Show(); } settingsWindow.WindowState = WindowState.Normal; Front(settingsWindow); }
+    void OpenSettings() { if (settingsWindow is null) { settingsWindow = new(settings, brain, hotKey, models, voice, phone, updates, Renew, () => state.Live, OpenSetup); settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Show(); } settingsWindow.WindowState = WindowState.Normal; Front(settingsWindow); }
     void OpenSetup() { if (setupWindow is null) { setupWindow = new(settings, brain, models, hotKey.Label, () => settings.SetUp = true); setupWindow.Closed += (_, _) => setupWindow = null; setupWindow.Show(); } setupWindow.WindowState = WindowState.Normal; Front(setupWindow); }
     static void Front(Window w) { w.Activate(); Apps.Activate(new WindowInteropHelper(w).Handle); }
 

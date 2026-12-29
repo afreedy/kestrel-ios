@@ -210,7 +210,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         var on = false, state = "off"
         var url: String?, name: String?, fixed: Bool?
     }
-    private struct Desk: Decodable { var link: String?; var devices: [Device]?; var away: Away?; var signin: SignIn? }
+    private struct Desk: Decodable { var link: String?; var devices: [Device]?; var away: Away?; var signin: SignIn?; var quiet: Double? }
 
     /// Only the app on this Mac may ask the bridge these.
     private func desk(_ kind: String, _ words: String = "") async throws -> Desk {
@@ -226,6 +226,11 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     func pairingLink() async throws -> String {
         guard let link = try await desk("code").link else { throw ProviderFault(kind: .service, code: "code") }
         return link
+    }
+    /// Whether nobody has had anything planned through this Mac for ten minutes.
+    func quiet() async -> Bool {
+        guard stays else { return true }
+        return (try? await desk("devices"))?.quiet ?? .infinity > 600
     }
     func devices() async throws -> [Device] { try await desk("devices").devices ?? [] }
     /// Starts signing in to `maker`, or says how that is going.

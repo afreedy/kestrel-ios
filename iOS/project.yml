@@ -14,7 +14,7 @@ settings:
     ENABLE_DEBUG_DYLIB: NO
     SUPPORTS_MACCATALYST: NO
     MARKETING_VERSION: '1.0'
-    CURRENT_PROJECT_VERSION: 56
+    CURRENT_PROJECT_VERSION: 57
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
 targets:
@@ -74,6 +74,7 @@ targets:
         LSApplicationQueriesSchemes: [clashmi]
         # Only addresses at home may use plain HTTP. ProviderWire checks it too.
         NSAppTransportSecurity: {NSAllowsLocalNetworking: true}
+        NSContactsUsageDescription: Kestrel uses the names to write them right when you say them. They stay on this device.
         NSSpeechRecognitionUsageDescription: Your words become text on this device. The sound isn’t sent anywhere.
         NSCameraUsageDescription: "The WebRTC library supports camera video. Kestrel shares only your screen and microphone during a session and does not request camera access."
         NSMicrophoneUsageDescription: "Kestrel listens during a call. With the planner, your voice stays on this device and only the words are sent. With Skydive, your voice goes to OpenAI."
