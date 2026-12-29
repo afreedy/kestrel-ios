@@ -5,7 +5,8 @@ import Foundation
 @MainActor
 struct AccountDesk {
     var saved: () -> MacAccounts
-    var fetch: @Sendable () async -> [MacAccount]
+    /// Nil when the bridge couldn't be asked, which says nothing about who is signed in.
+    var fetch: @Sendable () async -> [MacAccount]?
     var keep: (MacAccounts) -> Void
     /// Starts signing in to a service, or with nil says how that is going.
     var signIn: (String?) async throws -> MacBrain.SignIn? = { _ in nil }

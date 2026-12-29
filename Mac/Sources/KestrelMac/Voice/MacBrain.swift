@@ -266,7 +266,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     /// Every sign-in the bridge finds on this Mac. Empty when it can't say.
-    func accounts() async -> [MacAccount] {
+    func accounts() async -> [MacAccount]? {
         if hostMemory { lock.withLock { closed = false } }
         do {
             let pair = try await ensureBridge()
@@ -276,7 +276,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         } catch {
             Self.log.notice("accounts failed: \(self.faultCode(error), privacy: .public)")
         }
-        return []
+        return nil
     }
 
     func close() {
