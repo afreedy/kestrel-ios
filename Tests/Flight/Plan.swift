@@ -531,6 +531,9 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         var stranger = near; stranger.key = Data(repeating: 9, count: 32)
         MacPair.learn(Data(#"{"away":"m.ts.net"}"#.utf8), for: stranger); check(MacPair.saved?.away == nil, "another Mac's hello")
         MacPair.learn(Data(#"{"away":"m.ts.net"}"#.utf8), for: near); check(MacPair.saved?.away == "m.ts.net" && MacPair.saved?.host == "a", "learned from the Mac")
+        MacPair.learn(Data("{}".utf8), for: MacPair.saved!); check(MacPair.saved?.away == "m.ts.net", "kept while the computer is starting")
+        MacPair.learn(Data(#"{"away":""}"#.utf8), for: MacPair.saved!); check(MacPair.saved?.away == nil, "forgotten once it is off")
+        MacPair.learn(Data(#"{"away":"m.ts.net"}"#.utf8), for: near)
         for last in [MacLink.Way.address, .name, .away] {
             let ways = MacLink.order(last: last, away: true)
             check(ways.last?.way == .away && ways.dropLast().allSatisfy { $0.wait < ways.last!.wait } && MacLink.order(last: last, away: false).count == 2, "the Wi-Fi goes first")

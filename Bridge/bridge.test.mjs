@@ -406,7 +406,7 @@ test('continuation matching normalizes PlanCall history and rejects partial/drop
 
 test('the door that faces the internet', { timeout: 10_000 }, async t => {
   const door = new Door(key), start = async options => {
-    const server = serve(key, engines, { door, away: 'm.ts.net', ...options }).listen(0, '127.0.0.1');
+    const server = serve(key, engines, { door, away: () => 'm.ts.net', ...options }).listen(0, '127.0.0.1');
     t.after(() => server.close());
     await new Promise(go => server.once('listening', go));
     return server.address().port;
@@ -718,6 +718,7 @@ test('an app asks for a code as a line and takes the bridge with it when it ends
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), next = async () => { for (;;) { const line = JSON.parse((await lines.next()).value); if (!('log' in line)) return line; } };
   assert.deepEqual(await next(), { ready: true, tag: tag(Buffer.from(JSON.parse(readFileSync(join(folder, 'bridge.json'))).key, 'base64url')), port });
   assert.deepEqual(await next(), { devices: [] });
+  assert.deepEqual(await next(), { away: { on: false, state: 'off' } });
   child.stdin.write('{"do":"code"}\n');
   const saved = JSON.parse(readFileSync(join(folder, 'bridge.json'))).key, { link } = await next();
   assert.equal(link, `mobiledive://mac?h=10.0.0.9&p=${port}&k=${JSON.parse(readFileSync(join(folder, 'devices.json'))).code.key}&i=${saved}`);

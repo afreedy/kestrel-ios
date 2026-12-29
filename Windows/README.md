@@ -14,7 +14,7 @@ Say "wait", "continue" or "stop" at any time. Moving the mouse or clicking while
 
 ## Use its AI on an iPhone or iPad
 
-Turn on **iPhone & iPad** in Settings, choose **Show code** and scan it with the iPhone or iPad's camera. **Copy prompt** gives your agent what it needs to install Kestrel on the device first. Kestrel on the device then plans with the account you're signed in to on this PC. The PC has to be awake with Kestrel running, on the same Wi-Fi. See [the full guide](../Docs/Windows.md).
+Turn on **iPhone & iPad** in Settings, choose **Show code** and scan it with the iPhone or iPad's camera. **Copy prompt** gives your agent what it needs to install Kestrel on the device first. Kestrel on the device then plans with the account you're signed in to on this PC. The PC has to be awake with Kestrel running, on the same Wi-Fi, or on any network with **Use it away from home** on. See [the full guide](../Docs/Windows.md).
 
 Each code works once, for ten minutes. Treat it like a password until then. **Remove** next to a device cuts it off and leaves the others alone.
 

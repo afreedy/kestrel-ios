@@ -131,15 +131,22 @@ sealed class SettingsWindow : PaperWindow
     void Devices()
     {
         devices.Children.Clear(); var now = phone.Now;
-        var use = Row("Use this PC’s AI on your iPhone and iPad", now.State switch { PhoneLink.State.Starting => "Starting… If Windows asks, choose Allow.", PhoneLink.State.On => "Ready while this PC is awake and on the same Wi-Fi.", PhoneLink.State.Failed => now.Trouble!, _ => "Kestrel on your iPhone or iPad plans with the account you’re signed in to here." });
+        var use = Row("Use this PC’s AI on your iPhone and iPad", now.State switch { PhoneLink.State.Starting => "Starting… If Windows asks, choose Allow.", PhoneLink.State.On => now.Away?.State == "on" ? "Ready while this PC is awake and online." : "Ready while this PC is awake and on the same Wi-Fi.", PhoneLink.State.Failed => now.Trouble!, _ => "Kestrel on your iPhone or iPad plans with the account you’re signed in to here." });
         if (now.State == PhoneLink.State.Failed) use.Note.Foreground = Kit.Brush(Kit.Danger);
-        use.Side.Content = Kit.Toggle("Use this PC’s AI on your iPhone and iPad", settings.Phone, on => { settings.Phone = on; code = false; phone.Set(on); Dispatcher.BeginInvoke(Devices); }); devices.Children.Add(use.Row);
+        use.Side.Content = Kit.Toggle("Use this PC’s AI on your iPhone and iPad", settings.Phone, on => { settings.Phone = on; code = false; if (!on) phone.Away(false); phone.Set(on); Dispatcher.BeginInvoke(Devices); }); devices.Children.Add(use.Row);
         if (now.State != PhoneLink.State.On) return; var link = now.Link;
         devices.Children.Add(Line()); var app = Row("1. Get Kestrel on it", "Paste this into Claude Code or Codex on this PC. It installs the app and tells you what to tap."); devices.Children.Add(app.Row); app.Side.Content = Copy("Copy prompt", AgentPrompt);
         devices.Children.Add(Line()); var pair = Row("2. Connect it", link is null ? now.Trouble ?? "Shows a code to scan with the iPhone or iPad. It works once." : "Point the camera at this, then open it in Kestrel. It works once, for a few minutes."); devices.Children.Add(pair.Row);
         var both = new StackPanel { Orientation = Orientation.Horizontal }; both.Children.Add(Kit.Quiet(code && link is not null ? "Hide code" : "Show code", () => { code = !(code && link is not null); if (code) phone.Code(); Devices(); }));
         if (code && link is not null) { var copy = Copy("Copy link", link); copy.Margin = new(8, 0, 0, 0); both.Children.Add(copy); }
         pair.Side.Content = both;
+        if (now.Away is { } away)
+        {
+            devices.Children.Add(Line()); var far = Row("3. Use it away from home", AwayWords(away.State)); devices.Children.Add(far.Row); if (away.State is "failed" or "missing") far.Note.Foreground = Kit.Brush(Kit.Danger);
+            var side = new StackPanel { Orientation = Orientation.Horizontal };
+            if (away.Url is { } page && page.StartsWith("https://", StringComparison.Ordinal)) { var go = Kit.Quiet(away.State == "allow" ? "Allow" : "Sign in", () => { try { Process.Start(new ProcessStartInfo(page) { UseShellExecute = true }); } catch (System.ComponentModel.Win32Exception) { } }); go.Margin = new(0, 0, 8, 0); side.Children.Add(go); }
+            var turn = Kit.Toggle("Use it away from home", away.On, phone.Away); turn.IsEnabled = !away.Fixed; side.Children.Add(turn); far.Side.Content = side;
+        }
         foreach (var one in now.Devices ?? []) { devices.Children.Add(Line()); var r = Row(one.Name, "Can use the AI on this PC."); r.Side.Content = Kit.Quiet("Remove", () => phone.Remove(one.Id)); AutomationProperties.SetName((UIElement)r.Side.Content, $"Remove {one.Name}"); devices.Children.Add(r.Row); }
         if (!code || link is null) return;
         using var data = QRCoder.QRCodeGenerator.GenerateQrCode(link, QRCoder.QRCodeGenerator.ECCLevel.M); using var png = new System.IO.MemoryStream(new QRCoder.PngByteQRCode(data).GetGraphic(8));
@@ -148,6 +155,17 @@ sealed class SettingsWindow : PaperWindow
         Dispatcher.InvokeAsync(picture.BringIntoView, DispatcherPriority.Background);
     }
 
+    static string AwayWords(string state) => state switch
+    {
+        "starting" => "Starting… If Windows asks, choose Allow.",
+        "signin" => "Sign in to Tailscale, or make a free account. Then come back here.",
+        "allow" => "One more page: allow Funnel, which gives this PC its address.",
+        "approve" => "Whoever runs your Tailscale network has to let this PC in.",
+        "on" => "On. Open Kestrel on the iPhone or iPad once on this Wi-Fi, then it works on any network.",
+        "failed" => "Couldn’t reach Tailscale. Trying again…",
+        "missing" => "Part of Kestrel is missing. Install it again.",
+        _ => "Optional. Gives this PC an internet address through a free Tailscale account. Only devices you connected get an answer.",
+    };
     /// <summary>What an agent on this PC is told. The steps are in the guide, so they can change without a new Kestrel.</summary>
     const string AgentPrompt = "Install Kestrel on my iPhone or iPad from this Windows PC. Follow https://github.com/afreedy/kestrel-ios/blob/main/Docs/InstallWithAgent.md exactly. Do every step you can yourself, and stop and tell me when something needs my hands or my Apple account. Never ask me for my Apple password.";
     static Button Copy(string name, string text)

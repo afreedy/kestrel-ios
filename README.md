@@ -83,6 +83,8 @@ You can also [follow the same steps by hand](Docs/InstallWithAgent.md), or [buil
 
 In Kestrel on the computer, choose **Show code** under **iPhone & iPad** and scan it with the iPhone or iPad's camera. Each code works once, and you can remove a device there at any time.
 
+For use away from home, turn on **Use it away from home** below the code and sign in to a free Tailscale account. See [From anywhere](Docs/Planner.md#from-anywhere).
+
 Two extras for later: [start calls on cellular](Docs/CellularShortcut.md) and [share what Kestrel remembers](Docs/Planner.md#shared-memory) between your devices.
 
 ### Build it yourself
@@ -100,7 +102,7 @@ On a Mac or PC, Kestrel uses Claude Code, Codex or Antigravity as signed in on t
 | OpenAI, Claude, Gemini, OpenRouter | Your API account | An API key |
 | Other server | Your own hardware | An address that speaks OpenAI's chat completions, such as Ollama or LM Studio |
 
-The computer route is the one we've used on real devices, through a Mac and a Windows PC. Your Mac can also be reached [from any network](Docs/Planner.md#from-anywhere).
+The computer route is the one we've used on real devices, through a Mac and a Windows PC. Either can also be reached [from any network](Docs/Planner.md#from-anywhere).
 
 ## Before you use it
 

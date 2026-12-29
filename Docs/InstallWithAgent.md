@@ -84,6 +84,16 @@ Before the first call, tell the owner: the AI sees the whole screen during a cal
 
 A good first try is “Open Calculator and multiply 47 by 29.” The answer is 1,363.
 
+## 7. Away from home (optional)
+
+Ask the owner whether they want to use Kestrel on other networks. If so, in Kestrel on the computer, under **iPhone & iPad**:
+
+1. The owner turns on **Use it away from home**, chooses **Sign in** and signs in to Tailscale or makes a free account. If it then shows **Allow**, they choose that too.
+2. When it says **On**, they open Kestrel on the device once, on the same Wi-Fi. **Your AI → Your computer** then says **Away from home: Ready**.
+3. For calls on cellular without Wi-Fi, they also need [a shortcut](CellularShortcut.md).
+
+Tell them first: the computer gets a public internet address, and only devices they connected get an answer.
+
 ## Every 7 days
 
 With a free account the app stops opening after 7 days. Kestrel reminds the owner the day before, if notifications are on. Do steps 2 and 3 again with the newest `Kestrel.ipa`. The pairing and settings stay.

@@ -70,19 +70,20 @@ Each question and answer is sealed with the device's key (ChaCha20-Poly1305) and
 
 ### From anywhere
 
-```
-brew install tailscale
-bash Tools/anywhere.sh
-```
+In Kestrel on the Mac or PC, open **Settings → iPhone & iPad** and turn on **Use it away from home**.
 
-This opens an internet address for the bridge with [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) and keeps the bridge running. The first time, it prints a link to sign in, and perhaps one to allow Funnel. The iPhone doesn't need Tailscale. It can use one VPN at a time and Kestrel needs it.
+1. Choose **Sign in** and sign in to [Tailscale](https://tailscale.com), or make a free account.
+2. If it asks for one more page, choose **Allow**. That allows [Funnel](https://tailscale.com/kb/1223/funnel), which gives the computer an internet address.
+3. When it says **On**, open Kestrel once on the iPhone or iPad on the same Wi-Fi, so it learns the address.
 
-A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi. A new link holds it already. The app tries the Wi-Fi first and the internet up to a second later. `bash Tools/anywhere.sh off` closes the address, `status` shows it.
+There is nothing else to install, on the computer or the phone. The app tries the Wi-Fi first and the internet a moment later. Turning it off closes the address. The sign-in stays on the computer, in Kestrel's own folder.
 
-- Anyone can knock at that address, and its name appears in public certificate logs. Without the key they get nothing: at most eight unproven connections stay open, for up to 30 seconds each, and the oldest makes room.
-- Tailscale's relay passes on TLS it can't read. Inside it every line is sealed with your key as well.
-- The Mac has to be awake and online. The bridge keeps it awake while plugged in with the lid open.
+- Anyone can knock at that address, and its name appears in public certificate logs. Without a device's key they get nothing: at most eight unproven connections stay open, for up to 30 seconds each, and the oldest makes room.
+- Tailscale's relay passes on TLS it can't read. Inside it every line is sealed with the device's key as well.
+- The computer has to be awake and online with Kestrel open. While this is on, a Mac that is plugged in stays awake with the lid open. A PC follows its own sleep settings.
 - On cellular alone, iOS needs a brief Airplane Mode switch when a call starts. [A shortcut](CellularShortcut.md) can handle it.
+
+**Without the Mac app**, for a bridge you run yourself, `brew install tailscale` and `bash Tools/anywhere.sh` do the same. `bash Tools/anywhere.sh off` closes the address and `status` shows it. Kestrel's switch then shows that it's on and leaves it alone.
 
 ## Shared memory
 

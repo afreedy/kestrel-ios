@@ -178,6 +178,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func setPhones(_ enabled: Bool) async throws {
+        // Shared memory can keep the bridge running. Nobody needs the internet address then.
+        if !enabled, phonesEnabled { _ = try? await away(false) }
         try Data((enabled ? "on" : "off").utf8).write(to: phonesSetting, options: .atomic)
         guard enabled else {
             if !stays { rest() }
@@ -201,7 +203,12 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     /// An iPhone or iPad with a key of its own.
     struct Device: Decodable, Identifiable, Equatable { let id, name: String }
-    private struct Desk: Decodable { var link: String?; var devices: [Device]? }
+    /// Whether paired devices reach this Mac from any network, and what the owner still has to do for it.
+    struct Away: Decodable, Equatable {
+        var on = false, state = "off"
+        var url: String?, name: String?, fixed: Bool?
+    }
+    private struct Desk: Decodable { var link: String?; var devices: [Device]?; var away: Away? }
 
     /// Only the app on this Mac may ask the bridge these.
     private func desk(_ kind: String, _ words: String = "") async throws -> Desk {
@@ -219,6 +226,10 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         return link
     }
     func devices() async throws -> [Device] { try await desk("devices").devices ?? [] }
+    func away(_ enabled: Bool? = nil) async throws -> Away {
+        guard let away = try await desk("away", enabled.map { $0 ? "on" : "off" } ?? "").away else { throw ProviderFault(kind: .service, code: "away") }
+        return away
+    }
     func remove(_ device: Device) async throws -> [Device] { try await desk("remove", device.id).devices ?? [] }
 
     /// Lists available models from the local bridge for the settings window.

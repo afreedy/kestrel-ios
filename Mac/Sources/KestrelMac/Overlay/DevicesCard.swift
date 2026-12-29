@@ -11,6 +11,8 @@ struct DevicesCard: View {
     @State private var working = false
     @State private var trouble = ""
     @State private var copied: String?
+    @State private var away = MacBrain.Away()
+    @Environment(\.openURL) private var open
 
     init(brain: MacBrain, link: String? = nil) {
         self.brain = brain
@@ -49,6 +51,25 @@ struct DevicesCard: View {
                 Image(nsImage: picture).interpolation(.none).resizable().frame(width: 220, height: 220).padding(12)
                     .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .frame(maxWidth: .infinity).padding(.top, 12).accessibilityLabel("Pairing code")
+            }
+            line
+            row("3. Use it away from home", Self.words(away)) {
+                HStack(spacing: 8) {
+                    if let page = away.url.flatMap(URL.init(string:)) {
+                        Button(away.state == "allow" ? "Allow" : "Sign in") { open(page) }
+                            .buttonStyle(MacQuietButtonStyle()).accessibilityIdentifier("devices.away.open")
+                    }
+                    Toggle("Use it away from home", isOn: Binding(get: { away.on }, set: { next in run { away = try await brain.away(next) } }))
+                        .labelsHidden().toggleStyle(.switch).tint(MacFlightPalette.good).disabled(away.fixed == true).accessibilityIdentifier("devices.away")
+                }
+            }
+            .disabled(working)
+            // It changes while the owner signs in, in the browser.
+            .task {
+                while !Task.isCancelled {
+                    if !working, let now = try? await brain.away(), !working { away = now }
+                    try? await Task.sleep(for: .seconds(2))
+                }
             }
             ForEach(devices) { one in
                 line
@@ -90,6 +111,19 @@ struct DevicesCard: View {
             }
             on = brain.phonesEnabled
             working = false
+        }
+    }
+
+    static func words(_ away: MacBrain.Away) -> String {
+        switch away.state {
+        case "starting": "Starting…"
+        case "signin": "Sign in to Tailscale, or make a free account. Then come back here."
+        case "allow": "One more page: allow Funnel, which gives this Mac its address."
+        case "approve": "Whoever runs your Tailscale network has to let this Mac in."
+        case "on": "On. Open Kestrel on the iPhone or iPad once on this Wi-Fi, then it works on any network."
+        case "failed": "Couldn’t reach Tailscale. Trying again…"
+        case "missing": "Part of Kestrel is missing. Download it again."
+        default: "Optional. Gives this Mac an internet address through a free Tailscale account. Only devices you connected get an answer."
         }
     }
 

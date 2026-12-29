@@ -23,7 +23,7 @@ Open **Settings** in Kestrel and turn on **iPhone & iPad**.
 1. **Copy prompt** gives you words for Claude Code or Codex, which then [installs Kestrel on the device](InstallWithAgent.md).
 2. **Show code** shows a code to scan with the device's camera. It works once, for ten minutes, so show a new one for each device.
 
-**Remove** next to a device cuts it off and leaves the others alone. The Mac has to be awake with Kestrel open, on the same Wi-Fi, or [reachable from anywhere](Planner.md#from-anywhere).
+**Remove** next to a device cuts it off and leaves the others alone. The Mac has to be awake with Kestrel open, on the same Wi-Fi, or on any network once you turn on [Use it away from home](Planner.md#from-anywhere).
 
 ## Build it
 

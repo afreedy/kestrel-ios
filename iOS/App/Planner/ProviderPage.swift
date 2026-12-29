@@ -129,6 +129,8 @@ private struct ModelRows: View {
     }
 }
 
+private let cellularGuide = URL(string: "https://github.com/afreedy/kestrel-ios/blob/main/Docs/CellularShortcut.md")!
+
 private struct ProviderDetail: View {
     let kind: ProviderKind
     @Binding var book: ProviderBook
@@ -149,6 +151,16 @@ private struct ProviderDetail: View {
                     Button(working ? "Working…" : "Test") { run { await ProviderDesk.test(kind) } }.disabled(working).accessibilityIdentifier("provider.test")
                 }
                 if let note { Text(note).accessibilityIdentifier("provider.note") }
+            }
+            if kind == .mac, ready {
+                let far = MacPair.saved?.away != nil
+                Section {
+                    LabeledContent("Away from home", value: far ? "Ready" : "Off").accessibilityIdentifier("provider.away")
+                    if far { Link("Set up calls on cellular", destination: cellularGuide).accessibilityIdentifier("provider.cellular") }
+                } footer: {
+                    Text(far ? "Kestrel reaches your computer from any network while it’s awake and online."
+                         : "In Kestrel Settings on your computer, turn on Use it away from home. Then tap Test here, on the same Wi-Fi.")
+                }
             }
             if kind == .chatGPT {
                 if !ready { Button("Continue with ChatGPT") { book.chosen = .chatGPT; ProviderBook.saved = book; signIn() }.accessibilityIdentifier("provider.signin") }
@@ -280,7 +292,7 @@ struct ComputerLinkPage: View {
                 }
                 if let trouble { Text(trouble).foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.trouble") }
                 if connected {
-                    Text("Kestrel now plans with the AI on that computer. Change it any time under Your AI.\n\nTo have it remember what you tell it across your devices, turn on Shared memory in Kestrel Settings on the computer. It’s off until you do.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.connected")
+                    Text("Kestrel now plans with the AI on that computer. Change it any time under Your AI.\n\nTo have it remember what you tell it across your devices, turn on Shared memory in Kestrel Settings on the computer. To use it on other networks too, turn on Use it away from home there. Both are off until you do.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.connected")
                 } else {
                     Button(working ? "Connecting…" : "Connect") {
                         working = true
