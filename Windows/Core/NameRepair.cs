@@ -88,7 +88,9 @@ public sealed class NameRepair
     static string Plain(string text)
     {
         var s = new StringBuilder();
-        foreach (var c in text.Normalize(NormalizationForm.FormKD)) if (char.IsLetterOrDigit(c) && CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) s.Append(char.ToLowerInvariant(c));
+        // A broken character in a file's name can't be taken apart.
+        try { text = text.Normalize(NormalizationForm.FormKD); } catch (ArgumentException) { }
+        foreach (var c in text) if (char.IsLetterOrDigit(c) && CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) s.Append(char.ToLowerInvariant(c));
         return s.ToString();
     }
     static List<(int From, int To)> Spans(string text)

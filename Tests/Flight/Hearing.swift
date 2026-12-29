@@ -20,6 +20,31 @@ import Foundation
         for said in ["Turn on dark mode.", "How much storage do I have left?", "I took a note about the shop.", "Make it louder", ""] {
             check(repair.fix(said) == said, "ordinary words stay: \(repair.fix(said))")
         }
+        let mixed = NameRepair(["微信", "小红书", "Pokémon GO", "Müller", "Ærø", "Яндекс", "ไลน์", "카카오톡", "Ghgh", "😀😀😀", "Lazada", "ß", "ı"])
+        check(mixed.fix("Open Lozada.") == "Open Lazada." && mixed.fix("打开微信") == "打开微信", "names in other scripts")
+        check(mixed.fix("Open Pokemon Go") == "Open Pokémon GO", "an accent: \(mixed.fix("Open Pokemon Go"))")
+        _ = mixed.merge("Открой Яндэкс", with: "Открой Яндекс")
+        // Whatever an app or a contact is called, a call has to go on.
+        var luck = SystemRandomNumberGenerator()
+        func anything(_ most: Int) -> String {
+            var out = ""
+            for _ in 0..<Int.random(in: 0...most, using: &luck) {
+                let top: UInt32 = [0x7F, 0x250, 0x3000, 0xFFFF, 0x1FAFF].randomElement(using: &luck)!
+                if let c = Unicode.Scalar(UInt32.random(in: 1...top, using: &luck)) { out.unicodeScalars.append(c) }
+                if Int.random(in: 0..<5, using: &luck) == 0 { out += " " }
+            }
+            return out
+        }
+        for _ in 0..<400 {
+            let odd = NameRepair((0..<20).map { _ in anything(12) })
+            for _ in 0..<5 { let said = "open " + anything(30); _ = odd.fix(said); _ = odd.merge(said, with: anything(30)) }
+        }
+        // Names given on the command line, such as those on a real device.
+        if CommandLine.arguments.count > 3 {
+            let real = CommandLine.arguments[3].split(separator: "\n").map(String.init), all = NameRepair(real)
+            for name in real { _ = all.fix("open \(name)"); _ = all.merge("open \(name)", with: "open the \(name)") }
+            print("Tried \(real.count) names from a device.")
+        }
         check(NameRepair([]).fix("Open Lozada.") == "Open Lozada.", "nothing to compare with")
     }
 

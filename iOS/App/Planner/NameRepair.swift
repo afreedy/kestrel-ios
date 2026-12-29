@@ -137,7 +137,8 @@ struct NameRepair: Sendable {
     static func sound(_ plain: String) -> [UInt8] {
         let s = Array(plain.utf8)
         var out = [UInt8]()
-        func add(_ c: Character) { let b = c.asciiValue!; if out.last != b { out.append(b) } }
+        func add(_ b: UInt8) { if out.last != b { out.append(b) } }
+        func add(_ c: Unicode.Scalar) { add(UInt8(ascii: c)) }
         var i = 0
         while i < s.count {
             let c = Character(UnicodeScalar(s[i])), next = i + 1 < s.count ? Character(UnicodeScalar(s[i + 1])) : " "
@@ -154,8 +155,9 @@ struct NameRepair: Sendable {
             // At the end of a syllable these only colour the vowel.
             case ("w", _), ("y", _), ("h", _):
                 let vowel = "aeiou".contains(next)
-                if vowel, i == 0 || !"aeiou".contains(Character(UnicodeScalar(s[i - 1]))) { add(c) } else if c == "y", i > 0 { add("i") }
-            default: add(c)
+                if vowel, i == 0 || !"aeiou".contains(Character(UnicodeScalar(s[i - 1]))) { add(s[i]) } else if c == "y", i > 0 { add("i") }
+            // Also part of a letter that isn't English, such as in 微信.
+            default: add(s[i])
             }
             i += 1
         }
