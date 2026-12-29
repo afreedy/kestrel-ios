@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import KestrelMac
 
@@ -51,5 +52,29 @@ import Testing
         let models = ["claude:sonnet", "codex:gpt-6.3-nova", "codex:gpt-6.3-astra"].map { ModelChoice(id: $0, name: $0, maker: "", efforts: []) }
         #expect(AccountDesk.usual(models, for: [one]) == "codex:gpt-6.3-astra")
         #expect(AccountDesk.usual(models, for: []) == nil)
+    }
+
+    /// The end of a sign-in ends the task that waits for it, and once took the list with it.
+    @MainActor @Test func aFinishedSignInShowsItsAccount() async throws {
+        final class Seen { var lists = [[MacAccount]](), asked = 0, cancelled = 0 }
+        let seen = Seen(), one = one
+        var desk = AccountDesk.pretend([])
+        desk.signIn = { _ in
+            seen.asked += 1
+            return seen.cancelled > 0 ? nil : .init(maker: "codex", step: seen.asked < 3 ? "browser" : "done", url: nil)
+        }
+        desk.cancel = { try await Task.sleep(for: .milliseconds(20)); seen.cancelled += 1 }
+        desk.fetch = {
+            // As the bridge does: a request that is cancelled has no answer.
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+            return await MainActor.run { seen.cancelled > 0 ? [one] : [] }
+        }
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 450, height: 300), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SignInRows(desk: desk, manages: true) { seen.lists.append($0) })
+        window.orderBack(nil)
+        defer { window.close() }
+        for _ in 0..<100 where seen.lists.last != [one] { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(seen.lists.last == [one])
     }
 }

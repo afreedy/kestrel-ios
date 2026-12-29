@@ -18,6 +18,17 @@ export const own = (user, maker) => join(user, process.platform === 'win32' ? 'A
 
 /** The apps use only what their owner signed in to in Kestrel. A bridge run by hand uses what it finds. */
 const ownOnly = () => process.env.KESTREL_ACCOUNTS === 'own';
+/** One account that was signed in to twice is one account. The later sign-in is used, and signing out takes `also` too. */
+const once = list => {
+  const found = new Map();
+  for (const one of list) {
+    const who = ownOnly() && one.email ? `${one.email}|${one.org ?? ''}` : one, before = found.get(who);
+    if (!before) { found.set(who, one); continue; }
+    const [now, old] = born(one.options) > born(before.options) ? [one, before] : [before, one];
+    found.set(who, { ...now, main: before.main || one.main, name: before.name, also: [...(old.also ?? []), Object.values(old.options)[0]] });
+  }
+  return [...found.values()];
+};
 const mine = (user, maker, option) => folders(own(user, maker)).map(n => ({ name: title(n), main: n === 'main', options: { [option]: join(own(user, maker), n) } })).sort((a, b) => b.main - a.main);
 
 /** Whose sign-in a Codex folder holds. Only the name and plan are taken out of it. */
@@ -45,9 +56,10 @@ export function codexAccounts(user = homedir()) {
     const before = found.get(owner.who);
     // Codex swaps its token now and then, and an older copy of the same one stops working. The newest wins.
     const newest = !before || owner.at > before.at ? { home: place.home, at: owner.at } : { home: before.home, at: before.at };
-    found.set(owner.who, { ...owner, ...newest, main: !!(before?.main || place.main), name: before?.name || place.name });
+    const also = before ? [...before.also, newest.home === before.home ? place.home : before.home] : [];
+    found.set(owner.who, { ...owner, ...newest, also, main: !!(before?.main || place.main), name: before?.name || place.name });
   }
-  return named([...found.values()].map(({ email, plan, home, main, name }) => ({ email, plan, main, name, options: main && home === join(user, '.codex') ? {} : { home } })));
+  return named([...found.values()].map(({ email, plan, home, main, name, also }) => ({ email, plan, main, name, also, options: main && home === join(user, '.codex') ? {} : { home } })));
 }
 export async function claudeAccounts(user = homedir(), command = process.env.CLAUDE_BIN || 'claude') {
   const places = ownOnly() ? mine(user, 'claude', 'config') : [{ main: true, options: {} },
@@ -56,14 +68,19 @@ export async function claudeAccounts(user = homedir(), command = process.env.CLA
   const all = await Promise.all(places.map(place => new Promise(go => execFile(command, ['auth', 'status'], { timeout: 8_000, env: claudeEnv(place.options.config) }, (_, out) => {
     let said = null;
     try { said = JSON.parse(out); } catch {}
-    go(said?.loggedIn ? { ...place, email: said.email ?? '', plan: title(said.subscriptionType) } : null);
+    go(said?.loggedIn ? { ...place, email: said.email ?? '', org: said.orgId, plan: title(said.subscriptionType) } : null);
   }))));
-  return named(all.filter(Boolean));
+  return named(once(all.filter(Boolean)));
+}
+/** Whose it is, from the file it keeps in a home of its own. Nothing else is taken out of it. */
+function antigravityOwner(home) {
+  const said = home && read(join(home, '.gemini/antigravity-cli/antigravity-oauth-token-unified')), text = value => typeof value === 'string' ? value : '';
+  return { email: text(said?.id_token_email), plan: text(said?.tier_display_name).replace(/^Google AI /, '') };
 }
 export async function antigravityAccounts(user = homedir(), command = process.env.AGY_BIN || 'agy') {
   const places = ownOnly() ? mine(user, 'antigravity', 'home') : [{ main: true, options: {} }, ...folders(own(user, 'antigravity')).map(n => ({ name: title(n), options: { home: join(own(user, 'antigravity'), n) } }))];
-  const all = await Promise.all(places.map(place => new Promise(go => execFile(command, ['login', '--status'], { timeout: 8_000, env: agyEnv(place.options.home) }, error => go(error ? null : { ...place, email: '', plan: '' })))));
-  return named(all.filter(Boolean));
+  const all = await Promise.all(places.map(place => new Promise(go => execFile(...agyRun(command, ['login', '--status'], place.options.home), { timeout: 8_000, env: agyEnv(place.options.home) }, error => go(error ? null : { ...place, ...antigravityOwner(place.options.home) })))));
+  return named(once(all.filter(Boolean)));
 }
 /** Set when this runs inside another Claude Code session, or for another account. */
 export function claudeEnv(config) {
@@ -73,6 +90,13 @@ export function claudeEnv(config) {
 }
 /** With a home of its own, Antigravity keeps the sign-in in a file there. */
 export const agyEnv = home => ({ ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...(home ? { HOME: home, ...(process.platform === 'win32' ? { USERPROFILE: home } : {}) } : {}) });
+/**
+ * macOS looks for the Keychain in that home too, finds none, and asks the owner to reset theirs.
+ * Without Apple's `security` program Antigravity goes straight to its file.
+ */
+export const agyRun = (command, args, home) => home && process.platform === 'darwin'
+  ? ['/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)(deny process-exec (literal "/usr/bin/security"))', command, ...args]]
+  : [command, args];
 
 function named(list) {
   const used = new Set();
@@ -81,7 +105,7 @@ function named(list) {
     let id = one.main ? 'main' : safe(name) || 'account';
     for (let n = 2; used.has(id); n++) id = `${safe(name)}-${n}`;
     used.add(id);
-    return { id, name, email: one.email, plan: one.plan, main: !!one.main, options: one.options };
+    return { id, name, email: one.email, plan: one.plan, main: !!one.main, options: one.options, ...(one.also?.length ? { also: one.also } : {}) };
   });
 }
 
@@ -118,7 +142,7 @@ export class Accounts {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const [, , verb, maker, ...rest] = process.argv, name = safe(rest.join(' '));
   if (verb === 'add') {
-    const ways = { codex: home => ['codex', ['login'], { ...process.env, CODEX_HOME: home }], claude: home => ['claude', ['auth', 'login'], claudeEnv(home)], antigravity: home => ['agy', ['login'], agyEnv(home)] };
+    const ways = { codex: home => ['codex', ['login'], { ...process.env, CODEX_HOME: home }], claude: home => ['claude', ['auth', 'login'], claudeEnv(home)], antigravity: home => [...agyRun('agy', ['login'], home), agyEnv(home)] };
     if (!Object.hasOwn(ways, maker ?? '') || !name || name === 'main') { console.error('Use: node Bridge/accounts.mjs add codex|claude|antigravity <name>'); process.exit(1); }
     const home = join(own(homedir(), maker), name);
     if (!existsSync(home)) mkdirSync(home, { recursive: true, mode: 0o700 });

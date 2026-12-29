@@ -5,7 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
-import { agyEnv, claudeEnv, own } from './accounts.mjs';
+import { agyEnv, agyRun, claudeEnv, own } from './accounts.mjs';
 import { newest } from './codex.mjs';
 import { locate, programs } from './pc.mjs';
 
@@ -22,8 +22,10 @@ export const makers = {
     // Its printed link ends in a code to type here, so only the page it opens itself is of use.
     login: ['auth', 'login'], logout: ['auth', 'logout'], env: claudeEnv, silent: true,
   },
-  antigravity: { site: 'https://antigravity.google/cli/install', find: () => found('AGY_BIN', 'agy'), login: ['login'], logout: ['logout'], env: agyEnv },
+  antigravity: { site: 'https://antigravity.google/cli/install', find: () => found('AGY_BIN', 'agy'), login: ['login'], logout: ['logout'], env: agyEnv, run: agyRun },
 };
+
+const started = (way, command, args, home) => way.run?.(command, args, home) ?? [command, args];
 
 function installer(site) {
   const env = { ...process.env, CODEX_NON_INTERACTIVE: '1' };
@@ -68,7 +70,7 @@ export function signIns(engines, { user = homedir(), using = makers, install = i
     const home = place(maker);
     mkdirSync(home, { recursive: true, mode: 0o700 });
     say({ maker, step: 'browser' });
-    const fine = await run(mine, [command, way.login, way.env(home)], all => {
+    const fine = await run(mine, [...started(way, command, way.login, home), way.env(home)], all => {
       if (way.silent || now?.url || mine !== turn) return;
       // Only once the end of it is here.
       const url = all.match(/https:\/\/(?:auth\.openai\.com|accounts\.google\.com)\/[^\s"'<>]+(?=\s)/)?.[0];
@@ -91,13 +93,16 @@ export function signIns(engines, { user = homedir(), using = makers, install = i
     cancel() { stop(); say(null); return now; },
     async remove(maker, id) {
       if (!Object.hasOwn(using, maker ?? '')) throw new Error('service');
-      const one = (await engines[maker].accounts(true)).find(a => a.id === id), home = resolve(Object.values(one?.options ?? {})[0] ?? '/');
+      const one = (await engines[maker].accounts(true)).find(a => a.id === id);
       // Never a sign-in that belongs to anything but Kestrel.
-      if (!home.startsWith(resolve(own(user, maker)) + sep)) throw new Error('account');
+      const homes = [Object.values(one?.options ?? {})[0] ?? '/', ...(one?.also ?? [])].map(home => resolve(home)).filter(home => home.startsWith(resolve(own(user, maker)) + sep));
+      if (!homes.length) throw new Error('account');
       engines[maker].forget(id);
       const way = using[maker], command = way.find();
-      if (command) await new Promise(go => execFile(command, way.logout, { env: way.env(home), timeout: 10_000, windowsHide: true }, () => go()));
-      rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      for (const home of homes) {
+        if (command) await new Promise(go => execFile(...started(way, command, way.logout, home), { env: way.env(home), timeout: 10_000, windowsHide: true }, () => go()));
+        rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      }
       await engines[maker].accounts(true);
     },
     close: stop,

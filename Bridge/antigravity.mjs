@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agyEnv } from './accounts.mjs';
+import { agyEnv, agyRun } from './accounts.mjs';
 import { continuationScreen, ending, flat, imageBase64, isContinuation, reason, stripImages, waitDrain } from './claude.mjs';
 
 const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -39,7 +39,7 @@ export class Antigravity {
     // The usual account signs in from the Keychain, so its pictures and notes can go to a folder that is
     // thrown away. Another one keeps its sign-in in its own. A relative path costs a second at the start.
     const args = ['acp', '--gemini-dir', this.account ? join(this.account, '.gemini') : join(this.home, 'gemini'), '--include-default-customizations=false', '--disable-telemetry', '--agent', 'kestrel'];
-    const child = this.child = spawn(this.command, args, { cwd: this.home, env: agyEnv(this.account), stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = this.child = spawn(...agyRun(this.command, args, this.account), { cwd: this.home, env: agyEnv(this.account), stdio: ['pipe', 'pipe', 'ignore'] });
     const gone = () => {
       if (this.child !== child) return;
       this.child = null;

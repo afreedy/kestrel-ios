@@ -53,7 +53,9 @@ struct SignInRows: View {
             }
         }
         .disabled(working)
-        .task { if let live = try? await desk.signIn(nil) { now = live }; await look() }
+        .task { await catchUp() }
+        // The window stays around when it is closed, and a sign-in can end meanwhile.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in Task { await catchUp() } }
         // It goes on in the browser meanwhile.
         .task(id: busy) {
             while busy, !Task.isCancelled {
@@ -61,9 +63,10 @@ struct SignInRows: View {
                 guard !Task.isCancelled else { return }
                 let next: MacBrain.SignIn?
                 do { next = try await desk.signIn(nil) } catch { continue }
+                // Setting this ends the task it is in, so the rest can't be part of it.
+                if next?.step == "done" { Task { _ = try? await desk.cancel(); await look() } }
                 // Nil when the bridge was started again meanwhile.
-                now = next
-                if next?.step == "done" { _ = try? await desk.cancel(); now = nil; await look() }
+                now = next?.step == "done" ? nil : next
             }
         }
     }
@@ -103,8 +106,14 @@ struct SignInRows: View {
         return signedIn.first.map { $0.email.isEmpty ? plan : signedIn.count > 1 ? "\(signedIn.count) accounts" : $0.email } ?? plan
     }
 
+    private func catchUp() async {
+        if !busy, let live = try? await desk.signIn(nil) {
+            if live.step == "done" { _ = try? await desk.cancel() } else { now = live }
+        }
+        await look()
+    }
     private func look() async {
-        let list = await desk.fetch()
+        guard let list = await desk.fetch() else { return }
         accounts = list
         changed(list)
     }

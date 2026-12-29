@@ -1,10 +1,11 @@
 // Offline. Stand-ins take the place of the installers and the makers' programs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Accounts, codexAccounts, own } from './accounts.mjs';
+import { Accounts, agyRun, antigravityAccounts, codexAccounts, own } from './accounts.mjs';
 import { signIns } from './signin.mjs';
 import { desk } from './pc.mjs';
 
@@ -50,6 +51,33 @@ test('installs what is missing, signs in and out', { timeout: 15_000 }, async t 
   assert.equal((await engines.codex.engine()).options.home, join(folder, 'account-2'), 'the one that is left is used');
   await assert.rejects(sign.remove('codex', 'main'), /account/);
   assert.ok(existsSync(join(user, '.codex', 'auth.json')));
+});
+
+test('the same account twice is one, and signs out as one', { timeout: 15_000 }, async t => {
+  const { go, engines, sign, folder } = setup(t);
+  writeFileSync(go, '');
+  for (const n of [1, 2]) { sign.start('codex'); await until(() => readdirSync(folder).length === n && sign.now().step === 'done'); await new Promise(go => setTimeout(go, 20)); }
+  const [one, ...more] = await engines.codex.accounts(true);
+  assert.deepEqual([one.id, one.options.home, more.length], ['main', join(folder, 'account-2'), 0], 'the later one is used');
+  await sign.remove('codex', 'main');
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test('Antigravity says whose it is and stays out of the Keychain', async t => {
+  const { user } = setup(t);
+  for (const [name, email] of [['main', 'a@example.com'], ['account-2', 'a@example.com'], ['account-3', 'b@example.com']]) {
+    const at = join(own(user, 'antigravity'), name, '.gemini/antigravity-cli'); mkdirSync(at, { recursive: true });
+    writeFileSync(join(at, 'antigravity-oauth-token-unified'), JSON.stringify({ token: { access_token: 'secret' }, id_token_email: email, tier_display_name: 'Google AI Pro' }));
+    await new Promise(go => setTimeout(go, 20));
+  }
+  const list = await antigravityAccounts(user, process.platform === 'win32' ? 'where' : '/usr/bin/true');
+  if (process.platform !== 'win32') assert.deepEqual(list.map(a => [a.id, a.email, a.plan, a.also?.length ?? 0]), [['main', 'a@example.com', 'Pro', 1], ['account-3', 'b@example.com', 'Pro', 0]]);
+  assert.ok(!JSON.stringify(list).includes('secret'));
+  assert.deepEqual(agyRun('agy', ['login']), ['agy', ['login']], 'the owner’s own sign-in is left as it is');
+  if (process.platform !== 'darwin') return;
+  const run = (...args) => spawnSync(...agyRun(...args)).status;
+  assert.equal(run('/usr/bin/true', [], user), 0);
+  assert.notEqual(run('/usr/bin/security', ['help'], user), 0);
 });
 
 test('a sign-in that isn’t finished leaves nothing', { timeout: 15_000 }, async t => {
