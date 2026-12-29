@@ -138,11 +138,8 @@ final class PermissionsModel {
 /// Short, plain first-run permissions window in Kestrel's warm paper aesthetic.
 struct FirstRunView: View {
     @State private var model = PermissionsModel()
-    /// Services signed in on this Mac. Nothing until the first answer.
-    @State private var services: [String]?
-    @State private var looking = false
     let shortcutLabel: String
-    let accounts: @Sendable () async -> [MacAccount]
+    let desk: AccountDesk
     let onDone: () -> Void
 
     var body: some View {
@@ -216,47 +213,22 @@ struct FirstRunView: View {
         }
     }
 
-    static func aiNote(_ services: [String]?) -> String {
-        guard let services else { return "Looking for Claude Code, Codex and Antigravity…" }
-        return services.isEmpty ? "None found. Install Claude Code, Codex or Antigravity, sign in to it, then check again."
-            : "Kestrel plans with \(services.formatted(.list(type: .or))), signed in on this Mac."
-    }
     private var aiRow: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Your AI")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(MacFlightPalette.ink)
-                Text(Self.aiNote(services))
-                    .font(.system(size: 12))
-                    .foregroundStyle(MacFlightPalette.detail)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("During a call it sees your whole screen, notifications too. Kestrel can send, buy and delete without asking you again.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(MacFlightPalette.detail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
-            }
-            Spacer(minLength: 10)
-            if let services, !services.isEmpty {
-                HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle.fill")
-                    Text("Ready")
-                }
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(MacFlightPalette.good)
-            } else {
-                Button(looking ? "Checking…" : "Check again") { Task { await look() } }
-                    .buttonStyle(MacActionLinkButtonStyle()).disabled(looking)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Your AI")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(MacFlightPalette.ink)
+            Text("Sign in to at least one. During a call it sees your whole screen, notifications too. Kestrel can send, buy and delete without asking you again.")
+                .font(.system(size: 12))
+                .foregroundStyle(MacFlightPalette.detail)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2).padding(.bottom, 12)
+            SignInRows(desk: desk) { list in
+                desk.keep(AccountDesk.signed(desk.saved(), list))
+                Task { await desk.settle(list) }
             }
         }
         .padding(.vertical, 12)
-        .task { await look() }
-    }
-    private func look() async {
-        looking = true
-        services = Array(Set(await accounts().map(\.service))).sorted()
-        looking = false
     }
 
     private func permissionRow(_ kind: PermissionKind) -> some View {
@@ -345,13 +317,13 @@ struct MacActionLinkButtonStyle: ButtonStyle {
 final class FirstRunWindowController {
     private var window: NSWindow?
 
-    func show(shortcutLabel: String, accounts: @escaping @Sendable () async -> [MacAccount], onDone: @escaping () -> Void) {
+    func show(shortcutLabel: String, desk: AccountDesk, onDone: @escaping () -> Void) {
         if let window {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let view = FirstRunView(shortcutLabel: shortcutLabel, accounts: accounts) { [weak self] in
+        let view = FirstRunView(shortcutLabel: shortcutLabel, desk: desk) { [weak self] in
             onDone()
             self?.close()
         }

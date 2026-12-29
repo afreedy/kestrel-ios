@@ -76,13 +76,23 @@ Leave Clash Mi connected while using Kestrel. The profile sends one address, the
 
 ## 6. Connect the AI on this computer
 
-1. Install Kestrel on the computer if it isn't there: [Mac](Mac.md) or [Windows](../Windows/README.md). Claude Code, Codex or Antigravity has to be signed in on it.
+1. Install Kestrel on the computer if it isn't there: [Mac](Mac.md) or [Windows](../Windows/README.md). The owner chooses **Sign in** next to Claude Code, Codex or Antigravity in its setup, or under **Settings → AI accounts**. The device needs no sign-in of its own.
 2. In Kestrel on the computer, open **Settings**, turn on **iPhone & iPad** and choose **Show code**.
 3. On the device, tap **Use the AI on my computer**, scan the code with the Camera app, open the link and tap **Connect**.
 
 Before the first call, tell the owner: the AI sees the whole screen during a call, notifications included, and Kestrel sends, buys and deletes what it's asked to without a second confirmation.
 
 A good first try is “Open Calculator and multiply 47 by 29.” The answer is 1,363.
+
+## 7. Away from home (optional)
+
+Ask the owner whether they want to use Kestrel on other networks. If so, in Kestrel on the computer, under **iPhone & iPad**:
+
+1. The owner turns on **Use it away from home**, chooses **Sign in** and signs in to Tailscale or makes a free account. If it then shows **Allow**, they choose that too.
+2. When it says **On**, they open Kestrel on the device once, on the same Wi-Fi. **Your AI → Your computer** then says **Away from home: Ready**.
+3. For calls on cellular without Wi-Fi, they also need [a shortcut](CellularShortcut.md).
+
+Tell them first: the computer gets a public internet address, and only devices they connected get an answer.
 
 ## Every 7 days
 

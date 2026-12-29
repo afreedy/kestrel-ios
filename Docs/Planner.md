@@ -48,7 +48,7 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 | Service | Pays | Needs |
 | --- | --- | --- |
 | ChatGPT plan | Your subscription | [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), OpenAI's way for open source apps |
-| Your computer | Whatever Claude Code, Codex or Antigravity is signed in to | The bridge below, or [Kestrel for Windows](Windows.md), on the same Wi-Fi or [from anywhere](#from-anywhere) |
+| Your computer | The Claude Code, Codex and Antigravity accounts signed in to Kestrel there | The bridge below, or [Kestrel for Windows](Windows.md), on the same Wi-Fi or [from anywhere](#from-anywhere) |
 | OpenAI, Claude, Gemini, OpenRouter | Your API account | A key |
 | Other server | Nobody, or its owner | An address that speaks OpenAI's chat completions |
 
@@ -66,23 +66,28 @@ Then open Your AI → Your computer on the iPhone and paste. The link holds a co
 
 Each question and answer is sealed with the device's key (ChaCha20-Poly1305) and good once. Claude Code runs without tools, settings or saved sessions. The bridge uses the newest Codex on the Mac, including the one inside the ChatGPT app, because an old one isn't told about new models. Codex runs with its shell, web search, code runner, other agents and MCP servers off, read-only, and every permission request refused. Codex still reads your global `AGENTS.md`, because it has no switch for that, and is told to ignore it.
 
-**Several accounts.** Your AI lists every Codex, Claude Code and Antigravity sign-in the bridge finds and marks the one in use. Pick another there. `node Bridge/accounts.mjs` lists them on the Mac, and `node Bridge/accounts.mjs add codex work` signs in to one more (also `claude` and `antigravity`, with any name). The iPhone gets their names, email addresses and plans, never a token or a folder. An account that has signed out gives an error and is never swapped for another.
+**Accounts.** In Kestrel on the Mac or PC, you sign in under **AI accounts** in Settings. Each account gets a folder of Kestrel's own, and the program's own sign-in runs in your browser. Kestrel doesn't use sign-ins you made elsewhere. The iPhone and iPad use the same accounts and never sign in themselves.
+
+A bridge you run by hand uses every Codex, Claude Code and Antigravity sign-in it finds instead.
+
+Your AI lists the accounts and marks the one in use. Pick another there. `node Bridge/accounts.mjs` lists them on the Mac, and `node Bridge/accounts.mjs add codex work` signs in to one more (also `claude` and `antigravity`, with any name). The iPhone gets their names, email addresses and plans, never a token or a folder. An account that has signed out gives an error and is never swapped for another.
 
 ### From anywhere
 
-```
-brew install tailscale
-bash Tools/anywhere.sh
-```
+In Kestrel on the Mac or PC, open **Settings → iPhone & iPad** and turn on **Use it away from home**.
 
-This opens an internet address for the bridge with [Tailscale Funnel](https://tailscale.com/kb/1223/funnel) and keeps the bridge running. The first time, it prints a link to sign in, and perhaps one to allow Funnel. The iPhone doesn't need Tailscale. It can use one VPN at a time and Kestrel needs it.
+1. Choose **Sign in** and sign in to [Tailscale](https://tailscale.com), or make a free account.
+2. If it asks for one more page, choose **Allow**. That allows [Funnel](https://tailscale.com/kb/1223/funnel), which gives the computer an internet address.
+3. When it says **On**, open Kestrel once on the iPhone or iPad on the same Wi-Fi, so it learns the address.
 
-A paired iPhone learns the address the next time it reaches the bridge on Wi-Fi. A new link holds it already. The app tries the Wi-Fi first and the internet up to a second later. `bash Tools/anywhere.sh off` closes the address, `status` shows it.
+There is nothing else to install, on the computer or the phone. The app tries the Wi-Fi first and the internet a moment later. Turning it off closes the address. The sign-in stays on the computer, in Kestrel's own folder.
 
-- Anyone can knock at that address, and its name appears in public certificate logs. Without the key they get nothing: at most eight unproven connections stay open, for up to 30 seconds each, and the oldest makes room.
-- Tailscale's relay passes on TLS it can't read. Inside it every line is sealed with your key as well.
-- The Mac has to be awake and online. The bridge keeps it awake while plugged in with the lid open.
+- Anyone can knock at that address, and its name appears in public certificate logs. Without a device's key they get nothing: at most eight unproven connections stay open, for up to 30 seconds each, and the oldest makes room.
+- Tailscale's relay passes on TLS it can't read. Inside it every line is sealed with the device's key as well.
+- The computer has to be awake and online with Kestrel open. While this is on, a Mac that is plugged in stays awake with the lid open. A PC follows its own sleep settings.
 - On cellular alone, iOS needs a brief Airplane Mode switch when a call starts. [A shortcut](CellularShortcut.md) can handle it.
+
+**Without the Mac app**, for a bridge you run yourself, `brew install tailscale` and `bash Tools/anywhere.sh` do the same. `bash Tools/anywhere.sh off` closes the address and `status` shows it. Kestrel's switch then shows that it's on and leaves it alone.
 
 ## Shared memory
 

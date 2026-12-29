@@ -204,6 +204,19 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
                 foreach (var a in list.EnumerateArray()) found.Add(new(Text(a, "maker"), Text(a, "service"), Text(a, "id"), Text(a, "name"), Text(a, "email"), Text(a, "plan")));
         return found;
     }
+    /// <summary>How a sign-in is going. Step is installing, browser, done, noinstall or nosignin.</summary>
+    public sealed record SignIn(string Maker, string Step, string? Url = null);
+    /// <summary>Starts signing in to a service, or says how that is going.</summary>
+    public Task<SignIn?> SignInAsync(string? maker = null) => Sign(maker is null ? new() : new JsonObject { ["maker"] = maker });
+    public Task<SignIn?> CancelSignInAsync() => Sign(new JsonObject { ["cancel"] = true });
+    async Task<SignIn?> Sign(JsonObject body)
+    {
+        body["kind"] = "signin"; SignIn? now = null;
+        await foreach (var said in Request(body, default))
+            if (said.TryGetProperty("signin", out var one) && one.ValueKind == JsonValueKind.Object) now = new(Text(one, "maker"), Text(one, "step"), Text(one, "url") is { Length: > 0 } url ? url : null);
+        return now;
+    }
+    public async Task SignOutAsync(Account account) { await foreach (var _ in Request(new JsonObject { ["kind"] = "signout", ["maker"] = account.Maker, ["account"] = account.Id }, default)) { } }
     static string Text(JsonElement of, string key) => of.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
 
     public string Explain(Exception error) => Told(error);
@@ -213,8 +226,8 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
         "node" => "Kestrel needs Node.js to reach your AI. Install it from nodejs.org, then start again.",
         "bridge" => "Part of Kestrel is missing. Install it again.",
         "allowance" => "Your AI allowance has run out for now.",
-        "account" => "That AI account is signed out. Pick another in Settings or sign in again.",
-        "key" => "You’re signed out of that AI. Sign in to it on this PC, or pick another model in Settings.",
+        "account" => "That AI account is signed out. Sign in again in Settings.",
+        "key" => "You’re signed out of that AI. Sign in again in Settings, or pick another model there.",
         "model" => "That model isn’t available to you. Pick another one in Settings.",
         "busy" => "The AI service is busy right now. Try again in a moment.",
         "slow" => "The model took too long to answer, so I stopped.",

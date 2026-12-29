@@ -98,7 +98,7 @@ Open Settings in Kestrel (top right), then **Your AI**.
 
 ### Your computer
 
-Uses Claude Code, Codex or Antigravity as they are signed in on your Mac or PC. In Kestrel on the computer, open **Settings**, turn on **iPhone & iPad**, choose **Show code** and scan it with the iPhone's camera.
+Uses the Claude Code, Codex and Antigravity accounts signed in to Kestrel on your Mac or PC. In Kestrel on the computer, open **Settings**, turn on **iPhone & iPad**, choose **Show code** and scan it with the iPhone's camera.
 
 Without the Mac app, run the bridge on its own in the repository:
 

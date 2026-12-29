@@ -46,7 +46,7 @@ Try “Play a cooking video on YouTube”, “Make a checklist for the beach” 
 
 ## Get started
 
-Everything is on the [releases page](https://github.com/afreedy/kestrel-ios/releases/latest). Start with the computer. Kestrel uses the Claude Code, Codex or Antigravity you've already installed and signed in to there.
+Everything is on the [releases page](https://github.com/afreedy/kestrel-ios/releases/latest). Start with the computer. That is where you sign in to your AI: a Claude plan through Claude Code, a ChatGPT plan through Codex, or a Google account through Antigravity. Your iPhone and iPad then use the same sign-in.
 
 ### 1. Mac or Windows
 
@@ -54,13 +54,15 @@ Everything is on the [releases page](https://github.com/afreedy/kestrel-ios/rele
 
 1. Download **Kestrel-Mac.dmg**, open it and drag Kestrel to Applications.
 2. Open Kestrel. Apple hasn't checked this app, so macOS stops it once: open System Settings → Privacy & Security, scroll down and choose **Open Anyway**.
-3. Allow the four permissions it asks for, then press **Control + Option + K**.
+3. Allow the four permissions it asks for and choose **Sign in** next to at least one AI.
+4. Press **Control + Option + K**.
 
 **Windows** (Windows 11, x64)
 
 1. Download **Kestrel-Windows.zip** and unzip it.
 2. Right-click `Install.ps1` and choose **Run with PowerShell**. If SmartScreen stops Kestrel, choose **More info → Run anyway**.
-3. Open Kestrel from the Start menu, then press **Ctrl + Alt + K**.
+3. Open Kestrel from the Start menu and choose **Sign in** next to at least one AI.
+4. Press **Ctrl + Alt + K**.
 
 More in [Kestrel on a Mac](Docs/Mac.md) and [Kestrel on Windows](Windows/README.md).
 
@@ -83,6 +85,8 @@ You can also [follow the same steps by hand](Docs/InstallWithAgent.md), or [buil
 
 In Kestrel on the computer, choose **Show code** under **iPhone & iPad** and scan it with the iPhone or iPad's camera. Each code works once, and you can remove a device there at any time.
 
+For use away from home, turn on **Use it away from home** below the code and sign in to a free Tailscale account. See [From anywhere](Docs/Planner.md#from-anywhere).
+
 Two extras for later: [start calls on cellular](Docs/CellularShortcut.md) and [share what Kestrel remembers](Docs/Planner.md#shared-memory) between your devices.
 
 ### Build it yourself
@@ -91,16 +95,16 @@ Each app builds from this repository: [iPhone and iPad](Docs/Setup.md), [Mac](Do
 
 ## Choose your AI
 
-On a Mac or PC, Kestrel uses Claude Code, Codex or Antigravity as signed in on that computer. On iPhone and iPad you can choose:
+On a Mac or PC, you sign in to Claude Code, Codex or Antigravity inside Kestrel, in setup or under **Settings → AI accounts**. Kestrel fetches the program from its maker if it isn't there, and doesn't use sign-ins you made elsewhere. On iPhone and iPad you can choose:
 
 | Service | What it uses | What you need |
 | --- | --- | --- |
-| Your computer | Claude Code, Codex or Antigravity, as signed in there | Kestrel open on your Mac or PC, or the [bridge](Docs/Planner.md#the-bridge) on its own |
+| Your computer | The accounts signed in to Kestrel there. Nothing to sign in to on the device | Kestrel open on your Mac or PC, or the [bridge](Docs/Planner.md#the-bridge) on its own |
 | ChatGPT plan | Your subscription | Sign in from the app |
 | OpenAI, Claude, Gemini, OpenRouter | Your API account | An API key |
 | Other server | Your own hardware | An address that speaks OpenAI's chat completions, such as Ollama or LM Studio |
 
-The computer route is the one we've used on real devices, through a Mac and a Windows PC. Your Mac can also be reached [from any network](Docs/Planner.md#from-anywhere).
+The computer route is the one we've used on real devices, through a Mac and a Windows PC. Either can also be reached [from any network](Docs/Planner.md#from-anywhere).
 
 ## Before you use it
 

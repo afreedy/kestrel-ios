@@ -8,13 +8,15 @@ This is not the [Kestrel MCP tool](https://github.com/afreedy/kestrel), which le
 
 ## Install it
 
-You need an Apple Silicon Mac on macOS 26 or later, and Claude Code, Codex or Antigravity signed in on it.
+You need an Apple Silicon Mac on macOS 26 or later, and a Claude, ChatGPT or Google account to plan with.
 
 1. Download **Kestrel-Mac.dmg** from the [latest release](https://github.com/afreedy/kestrel-ios/releases/latest), open it and drag Kestrel to Applications.
 2. Open Kestrel. Apple hasn't checked this app, because that takes a paid developer account, so macOS stops it the first time. Open System Settings → Privacy & Security, scroll down and choose **Open Anyway**.
-3. Go through setup. It shows whether it found your AI.
+3. Go through setup. Choose **Sign in** next to Claude Code, Codex or Antigravity and finish in your browser. If its program isn't on the Mac, Kestrel gets it from its maker first.
 
-To update, drag the new version over the old one. Your permissions and settings stay.
+Kestrel only uses accounts you sign in to inside it. **Settings → AI accounts** adds more and signs out.
+
+To update, drag the new version over the old one. Your permissions and settings stay. Coming from 1.0-alpha.1, sign in once in Kestrel.
 
 ## Connect an iPhone or iPad
 
@@ -23,11 +25,11 @@ Open **Settings** in Kestrel and turn on **iPhone & iPad**.
 1. **Copy prompt** gives you words for Claude Code or Codex, which then [installs Kestrel on the device](InstallWithAgent.md).
 2. **Show code** shows a code to scan with the device's camera. It works once, for ten minutes, so show a new one for each device.
 
-**Remove** next to a device cuts it off and leaves the others alone. The Mac has to be awake with Kestrel open, on the same Wi-Fi, or [reachable from anywhere](Planner.md#from-anywhere).
+**Remove** next to a device cuts it off and leaves the others alone. The Mac has to be awake with Kestrel open, on the same Wi-Fi, or on any network once you turn on [Use it away from home](Planner.md#from-anywhere).
 
 ## Build it
 
-You need an Apple Silicon Mac on macOS 26 or later, Xcode, [Node.js](https://nodejs.org), and Claude Code, Codex or Antigravity signed in on the same Mac.
+You need an Apple Silicon Mac on macOS 26 or later, Xcode, [Node.js](https://nodejs.org) and an AI to sign in to.
 
 ```bash
 git clone https://github.com/afreedy/kestrel-ios.git
@@ -59,7 +61,7 @@ On first run Kestrel asks for four permissions:
 - **Move the mouse** or click while Kestrel is working and it pauses. Choose Continue to hand the Mac back.
 - To type instead of talk, use the keyboard button in the overlay or **Type a request** in the menu bar.
 
-Choose the AI model, how hard it thinks, and spoken replies in Settings. With several sign-ins for one service, you can also pick the account there. [The bridge](Planner.md#the-bridge) explains how to add one.
+Choose the AI model, how hard it thinks, and spoken replies in Settings. With several accounts for one service, you can also pick the one to use there. **AI accounts** adds one.
 
 **Voices.** Replies are read by one of eight voices, the same as on the iPhone. Pick one under **Who speaks** and it says a few words. They are fetched once from Hugging Face (136 MB) when the app opens with **Speak replies** on, and then work on this Mac alone. Until they are here, and for languages they don't have, the Mac's own voice speaks.
 

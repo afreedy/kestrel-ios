@@ -23,6 +23,7 @@ The code also contains two older ways to run a call, Skydive and an OpenRouter m
 
 ## Other connections
 
+- **Anthropic, OpenAI or Google** serve their own program to your Mac or PC if you choose **Sign in** and it isn't there, and run the sign-in in your browser. Kestrel never sees your password. The sign-in stays on the computer, in Kestrel's folder or, on a Mac, the Keychain.
 - **Apple** gets device details if its control files have to be approved for your iPhone. The files come from a community mirror on GitHub, or jsDelivr if GitHub is blocked.
 - **Hugging Face** serves the voice for spoken replies, once.
 - **Tailscale** carries sealed traffic if you turn on [access from anywhere](Docs/Planner.md#from-anywhere). The address appears in public certificate logs.

@@ -34,6 +34,10 @@ Original cell-use credits above. WebRTC from stasel/WebRTC 159.0.0.
 Dive Browser is an independent project, unaffiliated with OpenAI and Apple.
 
 
+kestrel-away, in the Mac and Windows apps, contains Tailscale, BSD 3-Clause.
+Its license and those of the other parts are in Licenses/Away-LICENSES.txt in each app.
+Tailscale is a registered trademark of Tailscale Inc. Kestrel is not affiliated with it.
+
 The local recovery workflow draws on iCTRL, StikDebug and CellUse.
 https://github.com/OpenMinis/iCTRL
 https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md

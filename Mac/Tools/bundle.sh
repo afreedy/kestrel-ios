@@ -32,6 +32,10 @@ cp "$BIN_PATH" "$MACOS_DIR/Kestrel"
 NODE="$(bash "$ROOT/Tools/node.sh" mac)"
 cp "$NODE/bin/node" "$MACOS_DIR/node"
 cp "$NODE/LICENSE" "$RES_DIR/Licenses/Node-LICENSE.txt"
+# Lets paired phones in from other networks, once the owner turns that on.
+AWAY="$(bash "$ROOT/Tools/away.sh" mac)"
+cp "$AWAY/kestrel-away" "$MACOS_DIR/kestrel-away"
+cp "$AWAY/Away-LICENSES.txt" "$RES_DIR/Licenses/"
 
 # Compile Metal shaders into Resources/default.metallib
 echo "Compiling KestrelSky.metal..."

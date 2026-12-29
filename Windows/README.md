@@ -5,16 +5,18 @@ Talk or type to your PC, and Kestrel does it: it sees the screen, clicks, types,
 ## Use it
 
 1. Download `Kestrel-Windows.zip` from the [latest release](https://github.com/afreedy/kestrel-ios/releases/latest) and unzip it. Then right-click `Install.ps1` and choose **Run with PowerShell**.
-2. Open Kestrel from the Start menu. Setup downloads the speech and voice files (about 170 MB) and checks the rest.
+2. Open Kestrel from the Start menu. Setup downloads the speech and voice files (about 170 MB). Choose **Sign in** next to Claude Code, Codex or Antigravity and finish in your browser.
 3. Press **Ctrl+Alt+K** to start or end a call. Say what you want, or press the keyboard button and type it.
 
-If SmartScreen stops Kestrel, choose **More info → Run anyway**. You need one of these, signed in on the PC: Codex, Claude Code, or Antigravity's command line (`agy`).
+If SmartScreen stops Kestrel, choose **More info → Run anyway**.
+
+If the AI's program isn't on the PC, Kestrel gets it from its maker first. It only uses accounts you sign in to inside Kestrel, so if you used an earlier version, sign in once after updating. **Settings → AI accounts** adds more accounts and signs out.
 
 Say "wait", "continue" or "stop" at any time. Moving the mouse or clicking while Kestrel works pauses it. Press Esc twice to end the call.
 
 ## Use its AI on an iPhone or iPad
 
-Turn on **iPhone & iPad** in Settings, choose **Show code** and scan it with the iPhone or iPad's camera. **Copy prompt** gives your agent what it needs to install Kestrel on the device first. Kestrel on the device then plans with the account you're signed in to on this PC. The PC has to be awake with Kestrel running, on the same Wi-Fi. See [the full guide](../Docs/Windows.md).
+Turn on **iPhone & iPad** in Settings, choose **Show code** and scan it with the iPhone or iPad's camera. **Copy prompt** gives your agent what it needs to install Kestrel on the device first. Kestrel on the device then plans with the accounts signed in to Kestrel on this PC, so there is nothing to sign in to on the device. The PC has to be awake with Kestrel running, on the same Wi-Fi, or on any network with **Use it away from home** on. See [the full guide](../Docs/Windows.md).
 
 Each code works once, for ten minutes. Treat it like a password until then. **Remove** next to a device cuts it off and leaves the others alone.
 

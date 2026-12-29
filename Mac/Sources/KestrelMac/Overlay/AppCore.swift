@@ -575,7 +575,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     }
 
     func openFirstRun() {
-        firstRunWindow.show(shortcutLabel: hotKeyManager.current.displayString, accounts: accounts.fetch) { [weak self] in
+        firstRunWindow.show(shortcutLabel: hotKeyManager.current.displayString, desk: accounts) { [weak self] in
             self?.defaults.set(true, forKey: "completedFirstRun")
         }
     }

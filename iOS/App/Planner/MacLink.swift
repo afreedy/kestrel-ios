@@ -55,8 +55,10 @@ struct MacPair: Codable, Equatable, Sendable {
     /// The Mac names its internet address in its sealed hello, so a phone paired
     /// before it had one learns it without a new link.
     static func learn(_ hello: Data, for pair: Self) {
-        guard let away = (try? JSONSerialization.jsonObject(with: hello) as? [String: Any])?["away"] as? String, away != pair.away, place(away) != nil,
-              var now = saved, now.greeting == pair.greeting, now.away != away else { return }
+        // An empty one means the owner turned it off there. Without any, it may only be starting.
+        guard let told = (try? JSONSerialization.jsonObject(with: hello) as? [String: Any])?["away"] as? String, told.isEmpty || place(told) != nil else { return }
+        let away = told.isEmpty ? nil : told
+        guard away != pair.away, var now = saved, now.greeting == pair.greeting, now.away != away else { return }
         now.away = away
         if let data = try? JSONEncoder().encode(now) { try? ProviderVault.write(data, ProviderKind.mac.rawValue) }
     }

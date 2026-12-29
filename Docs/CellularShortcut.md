@@ -7,7 +7,7 @@ You don't need it on Wi-Fi. It takes about five minutes and works the same on an
 ## Before you start
 
 - **Make one normal call on Wi-Fi first**, so pairing and everything else is known to work.
-- **Your AI has to be reachable away from home.** If you use the AI on your Mac, set up [From anywhere](Planner.md#from-anywhere). A Windows PC can't be reached from outside yet. A ChatGPT plan or an API key works anywhere.
+- **Your AI has to be reachable away from home.** If you use the AI on your Mac or PC, turn on **Use it away from home** in Kestrel's Settings there. See [From anywhere](Planner.md#from-anywhere). A ChatGPT plan or an API key works anywhere.
 
 ## 1. Make the shortcut
 

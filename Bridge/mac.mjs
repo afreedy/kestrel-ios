@@ -20,6 +20,8 @@ import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
 import { pairedDevices } from './devices.mjs';
+import { awayAddress } from './away.mjs';
+import { signIns } from './signin.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 import { programs } from './pc.mjs';
 
@@ -33,12 +35,13 @@ const loopback = /^(::1|(::ffff:)?127\.\d+\.\d+\.\d+)$/;
 /**
  * `key` says which computer this is, in its hello and its announced name. With `devices`
  * it opens nothing except for the app on this computer: everyone else has a key of their own.
- * `away` is the internet address the phone is told. `outside` is for the door that faces it.
+ * `away` gives the internet address the phone is told, an empty one once it is off, or nothing. `outside` is for the door
+ * that faces it. `reach` turns that address on and off.
  */
-export function serve(key, engines, { log = () => {}, away = '', outside = false, door = new Door(key), patience = strangerTime, memory, devices, link } = {}) {
-  const unknown = new Set();
+export function serve(key, engines, { log = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, devices, link, reach, sign } = {}) {
+  const unknown = new Set(), resting = new Map();
   let busy = 0;
-  return createServer(socket => {
+  const server = createServer(socket => {
     let rest = [], size = 0, active = null, limit = outside ? strangerSize : biggest, late = null;
     // Protocol mode auto-detected on first incoming byte: null (undecided) | 'binary' | 'line'.
     let mode = null;
@@ -48,6 +51,7 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     const local = !outside && loopback.test(socket.remoteAddress ?? '');
     const people = () => devices ? [...(local ? [{ key, kind: 'main' }] : []), ...devices.keys()] : [{ key, kind: 'main' }];
     let last = null;
+    if (!local) resting.set(socket, () => !active && streams.size === 0);
     const known = () => { clearTimeout(late); unknown.delete(socket); limit = biggest; };
     // Avoid idle cellular keepalives that trigger radio tail energy.
     socket.setKeepAlive(false);
@@ -59,12 +63,14 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
       late = setTimeout(() => socket.destroy(), patience);
     }
     // Says who this is. Other apps on the phone, a VPN for one, can answer for an address nobody is at.
-    socket.write(close(Buffer.from(JSON.stringify(away ? { away } : {})), key, 'here') + '\n');
+    const name = away();
+    socket.write(close(Buffer.from(JSON.stringify(typeof name === 'string' ? { away: name } : {})), key, 'here') + '\n');
     socket.setTimeout(15_000, () => { if (!active && streams.size === 0) socket.destroy(); });
     socket.on('error', () => {});
     socket.on('close', () => {
       clearTimeout(late);
       unknown.delete(socket);
+      resting.delete(socket);
       active?.abort();
       for (const controller of streams.values()) controller.abort();
       streams.clear();
@@ -175,6 +181,10 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
     });
   });
 
+  /** The hello has the address in it, so a phone that isn't asking anything is let go, and hears it when it comes back. */
+  server.renew = () => { for (const [socket, idle] of resting) if (idle()) socket.end(); };
+  return server;
+
   async function answer(ask, who, signal, say) {
     const keep = ask.keep === true;
     // Removed, or a code that was used or ran out.
@@ -194,6 +204,17 @@ export function serve(key, engines, { log = () => {}, away = '', outside = false
         // Who may come in is decided on this computer only.
         if (who.kind !== 'main' || !devices) throw new Error('service');
         say({ text: JSON.stringify(ask.kind === 'code' ? { link: link() } : { devices: ask.kind === 'remove' ? devices.remove(ask.messages?.[0]?.text) : devices.list() }) });
+      } else if (ask.kind === 'signin' || ask.kind === 'signout') {
+        // And which accounts there are. A phone uses them and never signs in.
+        if (who.kind !== 'main' || !sign) throw new Error('service');
+        const { maker, account, cancel } = JSON.parse(ask.messages?.[0]?.text || '{}');
+        if (ask.kind === 'signout') await sign.remove(maker, account);
+        say({ text: JSON.stringify({ signin: cancel ? sign.cancel() : maker && ask.kind === 'signin' ? sign.start(maker) : sign.now() }) });
+      } else if (ask.kind === 'away') {
+        // So is whether this computer can be reached from outside.
+        if (who.kind !== 'main' || !reach) throw new Error('service');
+        const words = ask.messages?.[0]?.text;
+        say({ text: JSON.stringify({ away: words === 'on' || words === 'off' ? reach.set(words === 'on') : reach.now() }) });
       } else if (ask.kind === 'memory') {
         if (!memory) throw new Error('service');
         say({ text: memory(ask.messages?.[0]?.text) });
@@ -273,6 +294,7 @@ export function address(interfaces = networkInterfaces()) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const windows = process.platform === 'win32', app = process.argv.includes('--app');
   const folder = process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), windows ? 'AppData/Local/Kestrel/Phone' : 'Library/Application Support/Mobile Dive');
+  if (app) process.env.KESTREL_ACCOUNTS ??= 'own';
   if (windows) programs();
   // One JSON object to a line, for the app that started this.
   const tell = body => process.stdout.write(JSON.stringify(body) + '\n');
@@ -295,21 +317,28 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     codex: new Accounts(codexAccounts, options => new Codex(options)),
     antigravity: new Accounts(antigravityAccounts, options => new Antigravity(options)),
   };
-  // Set by Tools/anywhere.sh: the address Tailscale Funnel answers at, and the port here it hands on to.
-  const away = process.env.AWAY || '', awayPort = Number(process.env.AWAY_PORT || port + 1), door = new Door(key);
-  const log = app ? line => tell({ log: line }) : line => console.log(new Date().toLocaleTimeString(), line);
-  const memory = sharedMemory(folder, () => ({ host: address(), away }));
+  const sign = signIns(engines);
+  const door = new Door(key), log = app ? line => tell({ log: line }) : line => console.log(new Date().toLocaleTimeString(), line);
+  // The door that faces the internet. The same `door`, so a question used at one can't be used again at the other.
+  let outer, server;
+  const openOuter = (at = 0) => outer ??= new Promise((go, no) => {
+    const facing = serve(key, engines, { log: line => log(`away: ${line}`), away: () => reach.told(), outside: true, door, memory, devices });
+    facing.on('error', error => { outer = undefined; no(error); });
+    facing.listen(at, '127.0.0.1', () => go(facing.address().port));
+  });
+  // AWAY is set by Tools/anywhere.sh, which then looks after the address and hands on to AWAY_PORT.
+  const fixed = process.env.AWAY || '';
+  const reach = awayAddress(folder, { open: openOuter, fixed, changed: now => { log(`away: ${now.state}`); if (['on', 'off'].includes(now.state)) server?.renew(); if (app) tell({ away: now }); } });
+  const memory = sharedMemory(folder, () => ({ host: address(), away: reach.name() }));
   const link = () => {
-    const at = shown() ?? address();
+    const at = shown() ?? address(), away = reach.name();
     if (!at) throw new Error('network');
     return `mobiledive://mac?h=${encodeURIComponent(at)}&p=${port}&k=${devices.code().key}&i=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
   };
-  const server = serve(key, engines, { log, away, door, memory, devices, link });
-  if (away) {
-    // The same door, so a question used at one can't be used again at the other.
-    const outer = serve(key, engines, { log: line => log(`away: ${line}`), away, outside: true, door, memory, devices });
-    outer.on('error', error => { console.error(`Away port ${awayPort}: ${error.message}`); process.exit(1); });
-    outer.listen(awayPort, '127.0.0.1');
+  server = serve(key, engines, { log, away: () => reach.told(), door, memory, devices, link, reach, sign });
+  if (fixed) {
+    const at = Number(process.env.AWAY_PORT || port + 1);
+    openOuter(at).catch(error => { console.error(`Away port ${at}: ${error.message}`); process.exit(1); });
   }
   const showLink = () => {
     const once = 'It works once, for ten minutes. Run this again for another device.';
@@ -324,15 +353,17 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   });
   server.listen(port, () => {
     announce(key, port);
+    reach.resume();
     if (app) {
       tell({ ready: true, tag: tag(key), port });
       tellDevices(devices.list());
+      tell({ away: reach.now() });
       return;
     }
     console.log('Ready. Keep this window open.\n');
     if (!process.argv.includes('--quiet')) showLink();
   });
-  const end = () => { Object.values(engines).forEach(e => e.close()); process.exit(0); };
+  const end = () => { reach.close(); sign.close(); Object.values(engines).forEach(e => e.close()); process.exit(0); };
   for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);
   // It never outlives the app that started it.
   if (app) {
@@ -344,6 +375,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
         late = setTimeout(() => tell({ link: null }), Math.max(0, devices.code().until - Date.now())).unref();
       },
       remove: ask => devices.remove(ask.id),
+      away: ask => reach.set(ask.on === true),
     };
     createInterface({ input: process.stdin }).on('line', line => {
       let ask;

@@ -48,7 +48,7 @@ private struct MacAccountRows: View {
     /// Such as "codex:gpt-6.3-astra".
     let model: String
     var body: some View {
-        FlightSection(title: "Accounts on your computer", footer: "To add one, run “node Bridge/accounts.mjs add codex work” on that computer. It also takes claude and antigravity, and any name.") {
+        FlightSection(title: "Accounts on your computer", footer: "These are signed in on your computer. To add one, open Kestrel Settings there.") {
             if accounts.known.isEmpty { Text("Looking on your computer…").font(.subheadline).foregroundStyle(FlightPalette.detail).padding(.vertical, 14) }
             ForEach(accounts.makers, id: \.self) { maker in row(maker) }
         }
@@ -129,6 +129,8 @@ private struct ModelRows: View {
     }
 }
 
+private let cellularGuide = URL(string: "https://github.com/afreedy/kestrel-ios/blob/main/Docs/CellularShortcut.md")!
+
 private struct ProviderDetail: View {
     let kind: ProviderKind
     @Binding var book: ProviderBook
@@ -149,6 +151,16 @@ private struct ProviderDetail: View {
                     Button(working ? "Working…" : "Test") { run { await ProviderDesk.test(kind) } }.disabled(working).accessibilityIdentifier("provider.test")
                 }
                 if let note { Text(note).accessibilityIdentifier("provider.note") }
+            }
+            if kind == .mac, ready {
+                let far = MacPair.saved?.away != nil
+                Section {
+                    LabeledContent("Away from home", value: far ? "Ready" : "Off").accessibilityIdentifier("provider.away")
+                    if far { Link("Set up calls on cellular", destination: cellularGuide).accessibilityIdentifier("provider.cellular") }
+                } footer: {
+                    Text(far ? "Kestrel reaches your computer from any network while it’s awake and online."
+                         : "In Kestrel Settings on your computer, turn on Use it away from home. Then tap Test here, on the same Wi-Fi.")
+                }
             }
             if kind == .chatGPT {
                 if !ready { Button("Continue with ChatGPT") { book.chosen = .chatGPT; ProviderBook.saved = book; signIn() }.accessibilityIdentifier("provider.signin") }
@@ -268,7 +280,7 @@ struct ComputerLinkPage: View {
         FlightPage(title: connected ? "Connected" : link.isEmpty ? "Your computer" : "Connect to this computer?", id: "link.close", close: close) {
             if link.isEmpty {
                 FlightSection(footer: "Your computer stays on and online while you use Kestrel. It plans with the AI you’re signed in to there.") {
-                    FlightRow(title: "1. Open Kestrel on your Mac or PC", note: "Sign in to Claude Code, Codex or Antigravity there first.")
+                    FlightRow(title: "1. Open Kestrel on your Mac or PC", note: "Sign in to your AI there. You don’t need to sign in on this \(DeviceForm.name).")
                     FlightRow(title: "2. Choose Show code", note: "It’s in Kestrel Settings, under iPhone & iPad.")
                     FlightRow(title: "3. Scan it with this \(DeviceForm.name)’s Camera app", note: "Tap the link it finds. Stay on the same Wi-Fi.")
                 }
@@ -280,7 +292,7 @@ struct ComputerLinkPage: View {
                 }
                 if let trouble { Text(trouble).foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.trouble") }
                 if connected {
-                    Text("Kestrel now plans with the AI on that computer. Change it any time under Your AI.\n\nTo have it remember what you tell it across your devices, turn on Shared memory in Kestrel Settings on the computer. It’s off until you do.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.connected")
+                    Text("Kestrel now plans with the AI on that computer. Change it any time under Your AI.\n\nTo have it remember what you tell it across your devices, turn on Shared memory in Kestrel Settings on the computer. To use it on other networks too, turn on Use it away from home there. Both are off until you do.").foregroundStyle(FlightPalette.ink).accessibilityIdentifier("link.connected")
                 } else {
                     Button(working ? "Connecting…" : "Connect") {
                         working = true

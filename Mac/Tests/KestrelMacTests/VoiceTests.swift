@@ -266,6 +266,9 @@ import Testing
         #expect(list.map(\.name) == ["iPhone"])
         // Only this Mac decides who comes in.
         await #expect(throws: ProviderFault.self) { for try await _ in MacLink.ask(phone, kind: "code", nil, model: "", effort: nil) {} }
+        // Off until the owner asks for it, and not a phone's to turn on.
+        #expect(try await brain.away() == .init())
+        await #expect(throws: ProviderFault.self) { for try await _ in MacLink.ask(phone, kind: "away", nil, model: "", effort: nil) {} }
         brain.close()
         try await Task.sleep(for: .seconds(0.6))
         #expect(brain.ownsChildProcess, "a call ending doesn't cut the phones off")

@@ -33,10 +33,79 @@ abstract class PaperWindow : Window
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 12, 0) }; words.Children.Add(Kit.Text(title, 13.5, Kit.Ink, weight: FontWeights.SemiBold)); var n = Kit.Text(note, 12, Kit.Detail); n.Margin = new(0, 2, 0, 0); words.Children.Add(n);
         var side = new ContentControl { VerticalAlignment = VerticalAlignment.Center, Focusable = false }; Grid.SetColumn(side, 1); grid.Children.Add(words); grid.Children.Add(side); return (grid, n, side);
     }
+    internal static UIElement Rule() => Line();
+    internal static (Grid Row, TextBlock Note, ContentControl Side) Line2(string title, string note) => Row(title, note);
     protected static ComboBox Pick(string name, IEnumerable<(string Id, string Text)> all, string now, double width, Action<string> act)
     {
         var box = new ComboBox { Width = width, DisplayMemberPath = "Value", SelectedValuePath = "Key", ItemsSource = all.Select(a => KeyValuePair.Create(a.Id, a.Text)).ToList(), SelectedValue = now }; AutomationProperties.SetName(box, name);
         box.SelectionChanged += (_, _) => { if (box.SelectedValue is string id) act(id); }; return box;
+    }
+}
+
+/// <summary>The services Kestrel can plan with, each with its own sign-in. Setup and Settings both show them.</summary>
+sealed class SignInRows : StackPanel
+{
+    static readonly (string Maker, string Name, string Plan)[] services = [("claude", "Claude Code", "Use your Claude plan."), ("codex", "Codex", "Use your ChatGPT plan."), ("antigravity", "Antigravity", "Use your Google account.")];
+    readonly Brain brain; readonly bool manages; readonly Action<List<Account>> changed; readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    List<Account> accounts = []; Brain.SignIn? now; bool working, asking; string? trouble;
+    /// <summary>Settings also takes accounts off and adds more.</summary>
+    public SignInRows(Brain brain, bool manages, Action<List<Account>> changed)
+    {
+        (this.brain, this.manages, this.changed) = (brain, manages, changed); timer.Tick += async (_, _) => await Ask(); Unloaded += (_, _) => timer.Stop();
+        Loaded += async (_, _) => { await Ask(); await Look(); }; Draw();
+    }
+    bool Going => now?.Step is "installing" or "browser";
+    async Task Ask()
+    {
+        if (asking || working) return; asking = true;
+        try { var next = await brain.SignInAsync(); if (!working && next != now) { now = next; if (now?.Step == "done") { await brain.CancelSignInAsync(); now = null; await Look(); } Draw(); } } catch (BrainFault) { }
+        asking = false;
+    }
+    async Task Look()
+    {
+        try { accounts = await brain.AccountsAsync(); changed(accounts); } catch (BrainFault e) { trouble = Brain.Told(e); }
+        Draw();
+    }
+    async void Run(Func<Task> work)
+    {
+        if (working) return; working = true; trouble = null; Draw();
+        try { await work(); } catch (BrainFault e) { trouble = e.Code is "node" or "bridge" ? Brain.Told(e) : "Couldn’t do that. Try again."; }
+        working = false; Draw();
+    }
+    void Draw()
+    {
+        if (Going) timer.Start(); else timer.Stop();
+        Children.Clear();
+        foreach (var (maker, name, plan) in services)
+        {
+            if (Children.Count > 0) Children.Add(PaperWindow.Rule());
+            var mine = accounts.Where(a => a.Maker == maker).ToList(); var step = now?.Maker == maker ? now.Step : null;
+            var row = PaperWindow.Line2(name, step switch
+            {
+                "installing" => "Getting it from its maker. This can take a minute or two…", "browser" => "Finish signing in in your browser.",
+                "noinstall" => "It couldn’t be installed. Check your connection and try again.", "nosignin" => "The sign-in didn’t finish. Try again.",
+                _ => mine.Count == 1 && manages ? "1 account" : mine.Count > 1 ? $"{mine.Count} accounts" : mine.Count == 1 && mine[0].Email.Length > 0 ? mine[0].Email : plan,
+            });
+            if (step is "noinstall" or "nosignin") row.Note.Foreground = Kit.Brush(Kit.Danger);
+            var side = new StackPanel { Orientation = Orientation.Horizontal, IsEnabled = !working }; void add(Button b, string says) { AutomationProperties.SetName(b, says); if (side.Children.Count > 0) b.Margin = new(8, 0, 0, 0); side.Children.Add(b); }
+            void begin() => Run(async () => now = await brain.SignInAsync(maker));
+            if (step is "installing" or "browser")
+            {
+                if (now!.Url is { } page && page.StartsWith("https://", StringComparison.Ordinal)) add(Kit.Quiet("Open page", () => { try { Process.Start(new ProcessStartInfo(page) { UseShellExecute = true })?.Dispose(); } catch (System.ComponentModel.Win32Exception) { } }), $"Open the {name} sign-in page");
+                add(Kit.Quiet("Cancel", () => Run(async () => { await brain.CancelSignInAsync(); now = null; })), $"Cancel {name} sign-in");
+            }
+            else if (mine.Count == 0) { var b = Kit.Pill("Sign in", Kit.Action, 1, Colors.White, begin); b.IsEnabled = !Going; add(b, $"Sign in to {name}"); }
+            else if (manages) { var b = Kit.Quiet("Add account", begin); b.IsEnabled = !Going; add(b, $"Add another {name} account"); }
+            else { var t = Kit.Text("\u2713  Signed in", 12.5, Kit.Good, weight: FontWeights.SemiBold); side.Children.Add(t); }
+            row.Side.Content = side; Children.Add(row.Row);
+            if (!manages) continue;
+            foreach (var one in mine)
+            {
+                var r = PaperWindow.Line2(one.Email.Length > 0 ? one.Email : one.Name, one.Plan.Length > 0 ? one.Plan : "Signed in"); r.Row.Margin = new(0, 8, 0, 0);
+                var off = Kit.Quiet("Sign out", () => Run(async () => { await brain.SignOutAsync(one); await Look(); })); off.IsEnabled = !working; AutomationProperties.SetName(off, $"Sign out {(one.Email.Length > 0 ? one.Email : name)}"); r.Side.Content = off; Children.Add(r.Row);
+            }
+        }
+        if (trouble is not null) { var t = Kit.Text(trouble, 12, Kit.Danger); t.Margin = new(0, 8, 0, 0); Children.Add(t); }
     }
 }
 
@@ -52,6 +121,7 @@ sealed class SettingsWindow : PaperWindow
         Head("Settings");
         var keys = Card("Shortcut"); var row = Row("Start or end a call", "Press once to start, again to end."); row.Side.Content = shortcut; keys.Children.Add(row.Row);
         shortcutNote = Kit.Text("", 12, Kit.Danger); shortcutNote.Margin = new(0, 6, 0, 0); shortcutNote.Visibility = Visibility.Collapsed; keys.Children.Add(shortcutNote); Shortcut();
+        Card("AI accounts").Children.Add(new SignInRows(brain, true, all => { settings.Signed(all); accounts = all; Load(); }));
         ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); memory = Card("Shared memory"); Ai(); Speech(); Devices(); Memory();
         var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; var check = Kit.Quiet("Check setup…", setup); foot.Children.Add(check);
         var credit = Kit.Text("Photo: American Kestrel, CC BY 2.0", 11, Kit.Detail); credit.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(credit, Dock.Right); foot.Children.Add(credit); Page.Children.Add(foot);
@@ -90,12 +160,12 @@ sealed class SettingsWindow : PaperWindow
         try { accounts = await signed; } catch (Exception e) when (e is BrainFault or OperationCanceledException) { }
         if (mine != asked) return;
         loading = false;
-        if (!settings.ModelPicked && choices.Count > 0) settings.Model = App.Usual(choices);
+        App.Settle(settings, choices, accounts);
         Ai();
     }
     void Ai()
     {
-        ai.Children.Clear(); var row = Row("Model", choices.Count > 0 ? "Plans what to do on this PC." : loading ? "Loading models…" : "No models yet. Sign in to Codex, Claude Code or Antigravity."); ai.Children.Add(row.Row);
+        ai.Children.Clear(); var row = Row("Model", choices.Count > 0 ? "Plans what to do on this PC." : loading ? "Loading models…" : "Sign in to a service above first."); ai.Children.Add(row.Row);
         if (choices.Count > 0)
         {
             var all = choices.Select(c => (c.Id, c.Maker.Length > 0 && !c.Name.Contains(c.Maker, StringComparison.OrdinalIgnoreCase) ? $"{c.Name} · {c.Maker}" : c.Name)).ToList();
@@ -131,15 +201,22 @@ sealed class SettingsWindow : PaperWindow
     void Devices()
     {
         devices.Children.Clear(); var now = phone.Now;
-        var use = Row("Use this PC’s AI on your iPhone and iPad", now.State switch { PhoneLink.State.Starting => "Starting… If Windows asks, choose Allow.", PhoneLink.State.On => "Ready while this PC is awake and on the same Wi-Fi.", PhoneLink.State.Failed => now.Trouble!, _ => "Kestrel on your iPhone or iPad plans with the account you’re signed in to here." });
+        var use = Row("Use this PC’s AI on your iPhone and iPad", now.State switch { PhoneLink.State.Starting => "Starting… If Windows asks, choose Allow.", PhoneLink.State.On => now.Away?.State == "on" ? "Ready while this PC is awake and online." : "Ready while this PC is awake and on the same Wi-Fi.", PhoneLink.State.Failed => now.Trouble!, _ => "Kestrel on your iPhone or iPad plans with the account you’re signed in to here." });
         if (now.State == PhoneLink.State.Failed) use.Note.Foreground = Kit.Brush(Kit.Danger);
-        use.Side.Content = Kit.Toggle("Use this PC’s AI on your iPhone and iPad", settings.Phone, on => { settings.Phone = on; code = false; phone.Set(on); Dispatcher.BeginInvoke(Devices); }); devices.Children.Add(use.Row);
+        use.Side.Content = Kit.Toggle("Use this PC’s AI on your iPhone and iPad", settings.Phone, on => { settings.Phone = on; code = false; if (!on) phone.Away(false); phone.Set(on); Dispatcher.BeginInvoke(Devices); }); devices.Children.Add(use.Row);
         if (now.State != PhoneLink.State.On) return; var link = now.Link;
         devices.Children.Add(Line()); var app = Row("1. Get Kestrel on it", "Paste this into Claude Code or Codex on this PC. It installs the app and tells you what to tap."); devices.Children.Add(app.Row); app.Side.Content = Copy("Copy prompt", AgentPrompt);
         devices.Children.Add(Line()); var pair = Row("2. Connect it", link is null ? now.Trouble ?? "Shows a code to scan with the iPhone or iPad. It works once." : "Point the camera at this, then open it in Kestrel. It works once, for a few minutes."); devices.Children.Add(pair.Row);
         var both = new StackPanel { Orientation = Orientation.Horizontal }; both.Children.Add(Kit.Quiet(code && link is not null ? "Hide code" : "Show code", () => { code = !(code && link is not null); if (code) phone.Code(); Devices(); }));
         if (code && link is not null) { var copy = Copy("Copy link", link); copy.Margin = new(8, 0, 0, 0); both.Children.Add(copy); }
         pair.Side.Content = both;
+        if (now.Away is { } away)
+        {
+            devices.Children.Add(Line()); var far = Row("3. Use it away from home", AwayWords(away.State)); devices.Children.Add(far.Row); if (away.State is "failed" or "missing") far.Note.Foreground = Kit.Brush(Kit.Danger);
+            var side = new StackPanel { Orientation = Orientation.Horizontal };
+            if (away.Url is { } page && page.StartsWith("https://", StringComparison.Ordinal)) { var go = Kit.Quiet(away.State == "allow" ? "Allow" : "Sign in", () => { try { Process.Start(new ProcessStartInfo(page) { UseShellExecute = true }); } catch (System.ComponentModel.Win32Exception) { } }); go.Margin = new(0, 0, 8, 0); side.Children.Add(go); }
+            var turn = Kit.Toggle("Use it away from home", away.On, phone.Away); turn.IsEnabled = !away.Fixed; side.Children.Add(turn); far.Side.Content = side;
+        }
         foreach (var one in now.Devices ?? []) { devices.Children.Add(Line()); var r = Row(one.Name, "Can use the AI on this PC."); r.Side.Content = Kit.Quiet("Remove", () => phone.Remove(one.Id)); AutomationProperties.SetName((UIElement)r.Side.Content, $"Remove {one.Name}"); devices.Children.Add(r.Row); }
         if (!code || link is null) return;
         using var data = QRCoder.QRCodeGenerator.GenerateQrCode(link, QRCoder.QRCodeGenerator.ECCLevel.M); using var png = new System.IO.MemoryStream(new QRCoder.PngByteQRCode(data).GetGraphic(8));
@@ -148,6 +225,17 @@ sealed class SettingsWindow : PaperWindow
         Dispatcher.InvokeAsync(picture.BringIntoView, DispatcherPriority.Background);
     }
 
+    static string AwayWords(string state) => state switch
+    {
+        "starting" => "Starting… If Windows asks, choose Allow.",
+        "signin" => "Sign in to Tailscale, or make a free account. Then come back here.",
+        "allow" => "One more page: allow Funnel, which gives this PC its address.",
+        "approve" => "Whoever runs your Tailscale network has to let this PC in.",
+        "on" => "On. Open Kestrel on the iPhone or iPad once on this Wi-Fi, then it works on any network.",
+        "failed" => "Couldn’t reach Tailscale. Trying again…",
+        "missing" => "Part of Kestrel is missing. Install it again.",
+        _ => "Optional. Gives this PC an internet address through a free Tailscale account. Only devices you connected get an answer.",
+    };
     /// <summary>What an agent on this PC is told. The steps are in the guide, so they can change without a new Kestrel.</summary>
     const string AgentPrompt = "Install Kestrel on my iPhone or iPad from this Windows PC. Follow https://github.com/afreedy/kestrel-ios/blob/main/Docs/InstallWithAgent.md exactly. Do every step you can yourself, and stop and tell me when something needs my hands or my Apple account. Never ask me for my Apple password.";
     static Button Copy(string name, string text)
@@ -180,22 +268,21 @@ sealed class SettingsWindow : PaperWindow
 sealed class SetupWindow : PaperWindow
 {
     readonly Brain brain; readonly ModelStore models; readonly StackPanel card; readonly TextBlock sum; readonly Button done; readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
-    List<Account>? accounts; bool asking; string shown = "";
-    public SetupWindow(Brain brain, ModelStore models, string shortcut, Action finished) : base("Kestrel Setup", 486)
+    List<Account>? accounts; string shown = "";
+    public SetupWindow(Settings settings, Brain brain, ModelStore models, string shortcut, Action finished) : base("Kestrel Setup", 486)
     {
         (this.brain, this.models) = (brain, models); Head("Set up Kestrel");
         var intro = Kit.Text($"Kestrel listens, sees the screen and acts for you. Press {shortcut} any time to start or end a call. Your AI sees the whole screen while it lasts, notifications too, and Kestrel can send, buy and delete without asking you again.", 13, Kit.Detail); intro.Margin = new(0, 6, 0, 0); Page.Children.Add(intro);
-        card = Card(null); var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; done = Kit.Primary("Continue", () => { finished(); Close(); }); done.IsDefault = true; DockPanel.SetDock(done, Dock.Right); foot.Children.Add(done);
+        card = Card(null); Card("Your AI").Children.Add(new SignInRows(brain, false, async all =>
+        {
+            settings.Signed(all); accounts = all; Draw();
+            try { App.Settle(settings, await brain.ModelsAsync(), all); } catch (Exception e) when (e is BrainFault or OperationCanceledException) { }
+        }));
+        var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; done = Kit.Primary("Continue", () => { finished(); Close(); }); done.IsDefault = true; DockPanel.SetDock(done, Dock.Right); foot.Children.Add(done);
         sum = Kit.Text("", 12, Kit.Detail); sum.VerticalAlignment = VerticalAlignment.Center; foot.Children.Add(sum); Page.Children.Add(foot);
-        models.Hearing.Get(); models.Voices.Get(); Accounts(); Draw();
-        void changed() => Draw(); models.Hearing.Changed += changed; models.Voices.Changed += changed; timer.Tick += (_, _) => Draw(); timer.Start(); Activated += (_, _) => Accounts();
+        models.Hearing.Get(); models.Voices.Get(); Draw();
+        void changed() => Draw(); models.Hearing.Changed += changed; models.Voices.Changed += changed; timer.Tick += (_, _) => Draw(); timer.Start();
         Closed += (_, _) => { timer.Stop(); models.Hearing.Changed -= changed; models.Voices.Changed -= changed; };
-    }
-    async void Accounts()
-    {
-        if (asking) return; asking = true;
-        try { accounts = await brain.AccountsAsync(); } catch (Exception e) when (e is BrainFault or OperationCanceledException) { accounts ??= []; }
-        asking = false; Draw();
     }
     static bool? Microphone()
     {
@@ -216,8 +303,7 @@ sealed class SetupWindow : PaperWindow
         void pack(string title, string note, Pack p) => add(title, p.Now switch { Pack.State.Loading => $"Downloading… {p.Share:P0} of {p.Bytes / 1e6:0} MB", Pack.State.Failed => "The download didn’t finish.", _ => note }, p.Ready, "Ready", p.Now is Pack.State.Failed or Pack.State.None ? "Try again" : null, p.Get);
         add("Microphone", "Hear your voice during a call.", mic != false, "Allowed", "Open Settings", () => Open("ms-settings:privacy-microphone"));
         pack("Listening", "Turns what you say into text on this PC.", models.Hearing); pack("Voices", "Reads answers aloud on this PC.", models.Voices);
-        add("Node.js", node ? "Runs the link to your AI account." : "Kestrel needs Node.js 20 or newer to reach your AI account.", node, "Installed", "Get Node.js", () => Open("https://nodejs.org/en/download"));
-        add("AI account", signed ? $"Signed in to {string.Join(", ", accounts!.Select(a => a.Service).Distinct())}." : accounts is null ? "Looking for Codex, Claude Code and Antigravity…" : "Sign in to Codex, Claude Code or Antigravity’s command line on this PC.", signed, "Signed in", accounts is null ? null : "Check again", Accounts);
+        if (!node) add("Node.js", "Part of Kestrel is missing. Install it again.", false, "", null, null);
         bool all = mic != false && node && signed && models.Hearing.Ready && models.Voices.Ready;
         sum.Text = all ? "Everything is ready." : "You can finish these later from the tray icon."; sum.Foreground = Kit.Brush(all ? Kit.Good : Kit.Detail); done.Content = all ? "Done" : "Continue";
     }

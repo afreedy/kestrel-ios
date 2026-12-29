@@ -178,6 +178,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func setPhones(_ enabled: Bool) async throws {
+        // Shared memory can keep the bridge running. Nobody needs the internet address then.
+        if !enabled, phonesEnabled { _ = try? await away(false) }
         try Data((enabled ? "on" : "off").utf8).write(to: phonesSetting, options: .atomic)
         guard enabled else {
             if !stays { rest() }
@@ -201,7 +203,14 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     /// An iPhone or iPad with a key of its own.
     struct Device: Decodable, Identifiable, Equatable { let id, name: String }
-    private struct Desk: Decodable { var link: String?; var devices: [Device]? }
+    /// How a sign-in is going. `step` is installing, browser, done, noinstall or nosignin.
+    struct SignIn: Decodable, Equatable, Sendable { var maker: String, step: String, url: String? }
+    /// Whether paired devices reach this Mac from any network, and what the owner still has to do for it.
+    struct Away: Decodable, Equatable {
+        var on = false, state = "off"
+        var url: String?, name: String?, fixed: Bool?
+    }
+    private struct Desk: Decodable { var link: String?; var devices: [Device]?; var away: Away?; var signin: SignIn? }
 
     /// Only the app on this Mac may ask the bridge these.
     private func desk(_ kind: String, _ words: String = "") async throws -> Desk {
@@ -219,6 +228,23 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         return link
     }
     func devices() async throws -> [Device] { try await desk("devices").devices ?? [] }
+    /// Starts signing in to `maker`, or says how that is going.
+    func signIn(_ maker: String?) async throws -> SignIn? {
+        try await desk("signin", maker.map { "{\"maker\":\"\($0)\"}" } ?? "").signin
+    }
+    func cancelSignIn() async throws { _ = try await desk("signin", "{\"cancel\":true}") }
+    func signOut(_ account: MacAccount) async throws {
+        _ = try await desk("signout", String(decoding: try JSONEncoder().encode(["maker": account.maker, "account": account.account]), as: UTF8.self))
+    }
+    /// A model from a service that is signed in, when the one in use isn't.
+    func settle(on list: [MacAccount]) async {
+        guard !list.isEmpty, !list.contains(where: { model.hasPrefix($0.maker + ":") }), let best = AccountDesk.usual(await models(), for: list) else { return }
+        defaults.set(best, forKey: "model")
+    }
+    func away(_ enabled: Bool? = nil) async throws -> Away {
+        guard let away = try await desk("away", enabled.map { $0 ? "on" : "off" } ?? "").away else { throw ProviderFault(kind: .service, code: "away") }
+        return away
+    }
     func remove(_ device: Device) async throws -> [Device] { try await desk("remove", device.id).devices ?? [] }
 
     /// Lists available models from the local bridge for the settings window.
@@ -403,6 +429,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         env["PORT"] = String(port)
         env["KESTREL_BRIDGE_FOLDER"] = keyFile.deletingLastPathComponent().path
         env["PATH"] = Self.searchPath(node: node)
+        // Only what the owner signed in to in Kestrel, never what else is on this Mac.
+        if env["KESTREL_ACCOUNTS"] == nil { env["KESTREL_ACCOUNTS"] = "own" }
         // Loopback works even without Wi-Fi (Bridge/mac.mjs otherwise exits when no en* IPv4 exists).
         if env["HOST_NAME"] == nil { env["HOST_NAME"] = "127.0.0.1" }
         process.environment = env
