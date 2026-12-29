@@ -93,6 +93,12 @@ sealed class App : Application
     public static string? Node() => new[] { Path.Combine(AppContext.BaseDirectory, "node.exe") }.Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(';').Where(p => p.Length > 0).Select(p => Path.Combine(p.Trim('"'), "node.exe")))
         .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe")).FirstOrDefault(File.Exists);
     /// <summary>The model to begin with, from whichever account there is.</summary>
+    /// <summary>Uses a model from a service that is signed in, when the one in use isn't.</summary>
+    public static void Settle(Settings settings, List<ModelChoice> all, IReadOnlyCollection<Account> signed)
+    {
+        var open = all.Where(c => signed.Any(a => c.Id.StartsWith(a.Maker + ":", StringComparison.Ordinal))).ToList();
+        if (open.Count > 0 && (!settings.ModelPicked || !signed.Any(a => settings.Model.StartsWith(a.Maker + ":", StringComparison.Ordinal)))) settings.Model = Usual(open);
+    }
     public static string Usual(List<ModelChoice> all) => (all.FirstOrDefault(c => c.Id == "claude:sonnet") ?? all.FirstOrDefault(c => c.Id == Kestrel.Settings.UsualModel) ?? all.FirstOrDefault(c => c.Id.Contains("astra") || c.Id.Contains("sonnet")) ?? all[0]).Id;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -189,7 +195,7 @@ sealed class App : Application
         await Dispatcher.Yield(); call?.Say(text);
     }
     void OpenSettings() { if (settingsWindow is null) { settingsWindow = new(settings, brain, hotKey, models, voice, phone, () => state.Live, OpenSetup); settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Show(); } settingsWindow.WindowState = WindowState.Normal; Front(settingsWindow); }
-    void OpenSetup() { if (setupWindow is null) { setupWindow = new(brain, models, hotKey.Label, () => settings.SetUp = true); setupWindow.Closed += (_, _) => setupWindow = null; setupWindow.Show(); } setupWindow.WindowState = WindowState.Normal; Front(setupWindow); }
+    void OpenSetup() { if (setupWindow is null) { setupWindow = new(settings, brain, models, hotKey.Label, () => settings.SetUp = true); setupWindow.Closed += (_, _) => setupWindow = null; setupWindow.Show(); } setupWindow.WindowState = WindowState.Normal; Front(setupWindow); }
     static void Front(Window w) { w.Activate(); Apps.Activate(new WindowInteropHelper(w).Handle); }
 
     // MARK: --ask

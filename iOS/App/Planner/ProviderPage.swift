@@ -48,7 +48,7 @@ private struct MacAccountRows: View {
     /// Such as "codex:gpt-6.3-astra".
     let model: String
     var body: some View {
-        FlightSection(title: "Accounts on your computer", footer: "To add one, run “node Bridge/accounts.mjs add codex work” on that computer. It also takes claude and antigravity, and any name.") {
+        FlightSection(title: "Accounts on your computer", footer: "These are signed in on your computer. To add one, open Kestrel Settings there.") {
             if accounts.known.isEmpty { Text("Looking on your computer…").font(.subheadline).foregroundStyle(FlightPalette.detail).padding(.vertical, 14) }
             ForEach(accounts.makers, id: \.self) { maker in row(maker) }
         }
@@ -280,7 +280,7 @@ struct ComputerLinkPage: View {
         FlightPage(title: connected ? "Connected" : link.isEmpty ? "Your computer" : "Connect to this computer?", id: "link.close", close: close) {
             if link.isEmpty {
                 FlightSection(footer: "Your computer stays on and online while you use Kestrel. It plans with the AI you’re signed in to there.") {
-                    FlightRow(title: "1. Open Kestrel on your Mac or PC", note: "Sign in to Claude Code, Codex or Antigravity there first.")
+                    FlightRow(title: "1. Open Kestrel on your Mac or PC", note: "Sign in to your AI there. You don’t need to sign in on this \(DeviceForm.name).")
                     FlightRow(title: "2. Choose Show code", note: "It’s in Kestrel Settings, under iPhone & iPad.")
                     FlightRow(title: "3. Scan it with this \(DeviceForm.name)’s Camera app", note: "Tap the link it finds. Stay on the same Wi-Fi.")
                 }

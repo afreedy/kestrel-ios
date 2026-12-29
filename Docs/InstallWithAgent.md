@@ -76,7 +76,7 @@ Leave Clash Mi connected while using Kestrel. The profile sends one address, the
 
 ## 6. Connect the AI on this computer
 
-1. Install Kestrel on the computer if it isn't there: [Mac](Mac.md) or [Windows](../Windows/README.md). Claude Code, Codex or Antigravity has to be signed in on it.
+1. Install Kestrel on the computer if it isn't there: [Mac](Mac.md) or [Windows](../Windows/README.md). The owner chooses **Sign in** next to Claude Code, Codex or Antigravity in its setup, or under **Settings → AI accounts**. The device needs no sign-in of its own.
 2. In Kestrel on the computer, open **Settings**, turn on **iPhone & iPad** and choose **Show code**.
 3. On the device, tap **Use the AI on my computer**, scan the code with the Camera app, open the link and tap **Connect**.
 

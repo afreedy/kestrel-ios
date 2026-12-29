@@ -48,7 +48,7 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 | Service | Pays | Needs |
 | --- | --- | --- |
 | ChatGPT plan | Your subscription | [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), OpenAI's way for open source apps |
-| Your computer | Whatever Claude Code, Codex or Antigravity is signed in to | The bridge below, or [Kestrel for Windows](Windows.md), on the same Wi-Fi or [from anywhere](#from-anywhere) |
+| Your computer | The Claude Code, Codex and Antigravity accounts signed in to Kestrel there | The bridge below, or [Kestrel for Windows](Windows.md), on the same Wi-Fi or [from anywhere](#from-anywhere) |
 | OpenAI, Claude, Gemini, OpenRouter | Your API account | A key |
 | Other server | Nobody, or its owner | An address that speaks OpenAI's chat completions |
 
@@ -66,7 +66,11 @@ Then open Your AI → Your computer on the iPhone and paste. The link holds a co
 
 Each question and answer is sealed with the device's key (ChaCha20-Poly1305) and good once. Claude Code runs without tools, settings or saved sessions. The bridge uses the newest Codex on the Mac, including the one inside the ChatGPT app, because an old one isn't told about new models. Codex runs with its shell, web search, code runner, other agents and MCP servers off, read-only, and every permission request refused. Codex still reads your global `AGENTS.md`, because it has no switch for that, and is told to ignore it.
 
-**Several accounts.** Your AI lists every Codex, Claude Code and Antigravity sign-in the bridge finds and marks the one in use. Pick another there. `node Bridge/accounts.mjs` lists them on the Mac, and `node Bridge/accounts.mjs add codex work` signs in to one more (also `claude` and `antigravity`, with any name). The iPhone gets their names, email addresses and plans, never a token or a folder. An account that has signed out gives an error and is never swapped for another.
+**Accounts.** In Kestrel on the Mac or PC, you sign in under **AI accounts** in Settings. Each account gets a folder of Kestrel's own, and the program's own sign-in runs in your browser. Kestrel doesn't use sign-ins you made elsewhere. The iPhone and iPad use the same accounts and never sign in themselves.
+
+A bridge you run by hand uses every Codex, Claude Code and Antigravity sign-in it finds instead.
+
+Your AI lists the accounts and marks the one in use. Pick another there. `node Bridge/accounts.mjs` lists them on the Mac, and `node Bridge/accounts.mjs add codex work` signs in to one more (also `claude` and `antigravity`, with any name). The iPhone gets their names, email addresses and plans, never a token or a folder. An account that has signed out gives an error and is never swapped for another.
 
 ### From anywhere
 

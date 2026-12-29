@@ -13,7 +13,12 @@ const read = file => { try { return JSON.parse(readFileSync(file, 'utf8')); } ca
 const folders = at => { try { return readdirSync(at, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return []; } };
 const safe = name => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 const title = word => word ? word[0].toUpperCase() + word.slice(1) : '';
-const own = (user, maker) => join(user, process.platform === 'win32' ? 'AppData/Local/Kestrel/accounts' : 'Library/Application Support/Mobile Dive/accounts', maker);
+/** The folders with Kestrel's own sign-ins, one for each account. */
+export const own = (user, maker) => join(user, process.platform === 'win32' ? 'AppData/Local/Kestrel/accounts' : 'Library/Application Support/Mobile Dive/accounts', maker);
+
+/** The apps use only what their owner signed in to in Kestrel. A bridge run by hand uses what it finds. */
+const ownOnly = () => process.env.KESTREL_ACCOUNTS === 'own';
+const mine = (user, maker, option) => folders(own(user, maker)).map(n => ({ name: title(n), main: n === 'main', options: { [option]: join(own(user, maker), n) } })).sort((a, b) => b.main - a.main);
 
 /** Whose sign-in a Codex folder holds. Only the name and plan are taken out of it. */
 function codexOwner(home) {
@@ -28,7 +33,7 @@ function codexOwner(home) {
 export function codexAccounts(user = homedir()) {
   const browser = join(user, 'Library/Application Support/CodexBrowser');
   const labels = new Map((read(join(browser, 'accounts.json'))?.accounts ?? []).map(a => [a.id, a.label]));
-  const places = [{ home: join(user, '.codex'), main: true },
+  const places = ownOnly() ? mine(user, 'codex', 'home').map(({ options, ...place }) => ({ ...place, ...options })) : [{ home: join(user, '.codex'), main: true },
     ...folders(user).filter(n => n.startsWith('.codex-')).map(n => ({ home: join(user, n), name: title(n.slice(7)) })),
     ...folders(own(user, 'codex')).map(n => ({ home: join(own(user, 'codex'), n), name: title(n) })),
     // Codex Browser keeps a folder for each account and history.
@@ -45,7 +50,7 @@ export function codexAccounts(user = homedir()) {
   return named([...found.values()].map(({ email, plan, home, main, name }) => ({ email, plan, main, name, options: main && home === join(user, '.codex') ? {} : { home } })));
 }
 export async function claudeAccounts(user = homedir(), command = process.env.CLAUDE_BIN || 'claude') {
-  const places = [{ main: true, options: {} },
+  const places = ownOnly() ? mine(user, 'claude', 'config') : [{ main: true, options: {} },
     ...folders(user).filter(n => n.startsWith('.claude-')).map(n => ({ name: title(n.slice(8)), options: { config: join(user, n) } })),
     ...folders(own(user, 'claude')).map(n => ({ name: title(n), options: { config: join(own(user, 'claude'), n) } }))];
   const all = await Promise.all(places.map(place => new Promise(go => execFile(command, ['auth', 'status'], { timeout: 8_000, env: claudeEnv(place.options.config) }, (_, out) => {
@@ -56,7 +61,7 @@ export async function claudeAccounts(user = homedir(), command = process.env.CLA
   return named(all.filter(Boolean));
 }
 export async function antigravityAccounts(user = homedir(), command = process.env.AGY_BIN || 'agy') {
-  const places = [{ main: true, options: {} }, ...folders(own(user, 'antigravity')).map(n => ({ name: title(n), options: { home: join(own(user, 'antigravity'), n) } }))];
+  const places = ownOnly() ? mine(user, 'antigravity', 'home') : [{ main: true, options: {} }, ...folders(own(user, 'antigravity')).map(n => ({ name: title(n), options: { home: join(own(user, 'antigravity'), n) } }))];
   const all = await Promise.all(places.map(place => new Promise(go => execFile(command, ['login', '--status'], { timeout: 8_000, env: agyEnv(place.options.home) }, error => go(error ? null : { ...place, email: '', plan: '' })))));
   return named(all.filter(Boolean));
 }
@@ -80,25 +85,31 @@ function named(list) {
   });
 }
 
+/** When the folder of a sign-in was made. Signing in again makes a new one in the same place. */
+const born = options => { try { return statSync(Object.values(options)[0]).birthtimeMs; } catch { return 0; } };
+
 /** One maker's accounts as one engine. Each account has a process of its own, started when it is first asked. */
 export class Accounts {
   running = new Map(); known = null;
   constructor(find, make) { this.find = find; this.make = make; }
   async accounts(fresh = false) {
     // Nobody signed in isn't worth remembering: they may be doing it now.
-    if (!fresh && this.known?.length) return this.known;
+    // Another process of Kestrel's may have signed one out.
+    if (!fresh && this.known?.length && !(ownOnly() && this.known.some(a => !born(a.options)))) return this.known;
     return this.known = await this.find();
   }
   /** Never another account than the one that was asked for. */
-  async engine(id = 'main') {
-    let one = (await this.accounts()).find(a => a.id === id);
-    one ??= (await this.accounts(true)).find(a => a.id === id);
-    if (!one && id !== 'main') throw new Error('account');
-    const options = one?.options ?? {}, at = JSON.stringify(options);
+  async engine(asked) {
+    const pick = all => all.find(a => a.id === (asked ?? 'main')) ?? (asked === undefined && ownOnly() ? all[0] : undefined);
+    const one = pick(await this.accounts()) ?? pick(await this.accounts(true)), id = one?.id ?? asked ?? 'main';
+    if (!one && (id !== 'main' || ownOnly())) throw new Error('account');
+    const options = one?.options ?? {}, at = JSON.stringify([options, ownOnly() ? born(options) : 0]);
     let run = this.running.get(id);
     if (run?.at !== at) { run?.engine.close(); this.running.set(id, run = { at, engine: this.make(options) }); }
     return run.engine;
   }
+  /** That account is about to go. */
+  forget(id) { this.running.get(id)?.engine.close(); this.running.delete(id); this.known = null; }
   async choices(account) { return (await this.engine(account)).choices(); }
   async *plan({ account, ...ask }, signal) { yield* (await this.engine(account)).plan(ask, signal); }
   close() { for (const { engine } of this.running.values()) engine.close(); }

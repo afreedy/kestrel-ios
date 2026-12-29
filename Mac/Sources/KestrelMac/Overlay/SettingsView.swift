@@ -107,13 +107,24 @@ struct SettingsView: View {
                     }
                 }
 
+                settingsCard(title: "AI accounts") {
+                    SignInRows(desk: desk, manages: true) { list in
+                        let before = accounts
+                        accounts = AccountDesk.signed(accounts, list)
+                        desk.keep(accounts)
+                        guard accounts != before || models.isEmpty else { return }
+                        switching?.cancel()
+                        switching = Task { await desk.settle(list); await reloadModels() }
+                    }
+                }
+
                 settingsCard(title: "AI model") {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Model")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(MacFlightPalette.ink)
-                            Text(models.isEmpty ? (loadingModels ? "Loading models…" : "No models available yet.") : "Used for planning steps on this Mac.")
+                            Text(models.isEmpty ? (loadingModels ? "Loading models…" : "Sign in to a service above first.") : "Used for planning steps on this Mac.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(MacFlightPalette.detail)
                         }
@@ -292,13 +303,7 @@ struct SettingsView: View {
         .background(MacFlightPalette.paper)
         .task {
             syncLoginStatus()
-            async let found = desk.fetch()
             await reloadModels()
-            let list = await found
-            if !list.isEmpty {
-                accounts.known = list
-                desk.keep(accounts)
-            }
         }
         .onChange(of: selectedModel) { _, _ in
             if let choice = currentChoice, !selectedEffort.isEmpty, !choice.efforts.contains(selectedEffort) {

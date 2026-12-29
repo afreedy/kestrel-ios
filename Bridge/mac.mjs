@@ -21,6 +21,7 @@ import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
 import { pairedDevices } from './devices.mjs';
 import { awayAddress } from './away.mjs';
+import { signIns } from './signin.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 import { programs } from './pc.mjs';
 
@@ -37,7 +38,7 @@ const loopback = /^(::1|(::ffff:)?127\.\d+\.\d+\.\d+)$/;
  * `away` gives the internet address the phone is told, an empty one once it is off, or nothing. `outside` is for the door
  * that faces it. `reach` turns that address on and off.
  */
-export function serve(key, engines, { log = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, devices, link, reach } = {}) {
+export function serve(key, engines, { log = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, devices, link, reach, sign } = {}) {
   const unknown = new Set(), resting = new Map();
   let busy = 0;
   const server = createServer(socket => {
@@ -203,6 +204,12 @@ export function serve(key, engines, { log = () => {}, away = () => undefined, ou
         // Who may come in is decided on this computer only.
         if (who.kind !== 'main' || !devices) throw new Error('service');
         say({ text: JSON.stringify(ask.kind === 'code' ? { link: link() } : { devices: ask.kind === 'remove' ? devices.remove(ask.messages?.[0]?.text) : devices.list() }) });
+      } else if (ask.kind === 'signin' || ask.kind === 'signout') {
+        // And which accounts there are. A phone uses them and never signs in.
+        if (who.kind !== 'main' || !sign) throw new Error('service');
+        const { maker, account, cancel } = JSON.parse(ask.messages?.[0]?.text || '{}');
+        if (ask.kind === 'signout') await sign.remove(maker, account);
+        say({ text: JSON.stringify({ signin: cancel ? sign.cancel() : maker && ask.kind === 'signin' ? sign.start(maker) : sign.now() }) });
       } else if (ask.kind === 'away') {
         // So is whether this computer can be reached from outside.
         if (who.kind !== 'main' || !reach) throw new Error('service');
@@ -287,6 +294,7 @@ export function address(interfaces = networkInterfaces()) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const windows = process.platform === 'win32', app = process.argv.includes('--app');
   const folder = process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), windows ? 'AppData/Local/Kestrel/Phone' : 'Library/Application Support/Mobile Dive');
+  if (app) process.env.KESTREL_ACCOUNTS ??= 'own';
   if (windows) programs();
   // One JSON object to a line, for the app that started this.
   const tell = body => process.stdout.write(JSON.stringify(body) + '\n');
@@ -309,6 +317,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     codex: new Accounts(codexAccounts, options => new Codex(options)),
     antigravity: new Accounts(antigravityAccounts, options => new Antigravity(options)),
   };
+  const sign = signIns(engines);
   const door = new Door(key), log = app ? line => tell({ log: line }) : line => console.log(new Date().toLocaleTimeString(), line);
   // The door that faces the internet. The same `door`, so a question used at one can't be used again at the other.
   let outer, server;
@@ -326,7 +335,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (!at) throw new Error('network');
     return `mobiledive://mac?h=${encodeURIComponent(at)}&p=${port}&k=${devices.code().key}&i=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
   };
-  server = serve(key, engines, { log, away: () => reach.told(), door, memory, devices, link, reach });
+  server = serve(key, engines, { log, away: () => reach.told(), door, memory, devices, link, reach, sign });
   if (fixed) {
     const at = Number(process.env.AWAY_PORT || port + 1);
     openOuter(at).catch(error => { console.error(`Away port ${at}: ${error.message}`); process.exit(1); });
@@ -354,7 +363,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log('Ready. Keep this window open.\n');
     if (!process.argv.includes('--quiet')) showLink();
   });
-  const end = () => { reach.close(); Object.values(engines).forEach(e => e.close()); process.exit(0); };
+  const end = () => { reach.close(); sign.close(); Object.values(engines).forEach(e => e.close()); process.exit(0); };
   for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);
   // It never outlives the app that started it.
   if (app) {

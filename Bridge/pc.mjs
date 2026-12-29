@@ -12,6 +12,7 @@ import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
+import { signIns } from './signin.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 
 const makers = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
@@ -22,15 +23,16 @@ export function locate(name, extra, path = process.env.PATH ?? '') {
   return [...path.split(delimiter).filter(Boolean), ...extra].map(folder => join(folder, name)).find(existsSync);
 }
 
-/** Finds Claude Code and Antigravity where they are usually installed. Codex looks for itself. */
+const chosen = { CLAUDE_BIN: process.env.CLAUDE_BIN, AGY_BIN: process.env.AGY_BIN };
+/** Finds Claude Code and Antigravity where they are usually installed, again after one was. Codex looks for itself. */
 export function programs() {
   const home = homedir(), local = join(home, '.local/bin'), exe = process.platform === 'win32' ? '.exe' : '';
-  process.env.CLAUDE_BIN ||= locate('claude' + exe, [local]) ?? 'claude';
-  process.env.AGY_BIN ||= locate('agy' + exe, [local, join(home, 'AppData/Local/agy/bin'), join(home, 'AppData/Local/Programs/Antigravity/bin')]) ?? 'agy';
+  process.env.CLAUDE_BIN = chosen.CLAUDE_BIN || (locate('claude' + exe, [local]) ?? 'claude');
+  process.env.AGY_BIN = chosen.AGY_BIN || (locate('agy' + exe, [local, join(home, 'AppData/Local/agy/bin'), join(home, 'AppData/Local/Programs/Antigravity/bin')]) ?? 'agy');
 }
 
 /** Answers one line at a time through `say`. */
-export function desk(engines, say, memory) {
+export function desk(engines, say, memory, sign) {
   const running = new Map();
   const pick = ask => {
     const [name, ...rest] = String(ask.model ?? '').split(':'), model = rest.join(':');
@@ -55,6 +57,15 @@ export function desk(engines, say, memory) {
         return list.map(choice => ({ maker: makers[name] ?? name, ...choice, id: `${name}:${choice.id}` }));
       }));
       tell({ choices: all.flat() });
+    },
+    /** `maker` starts one, `cancel` ends it, and neither asks how it is going. */
+    async signin(ask, tell) {
+      if (!sign) throw new Error('service');
+      tell({ signin: ask.cancel ? sign.cancel() : ask.maker ? sign.start(ask.maker) : sign.now() });
+    },
+    async signout(ask) {
+      if (!sign) throw new Error('service');
+      await sign.remove(ask.maker, ask.account);
     },
     async memory(ask, tell) {
       if (!memory) throw new Error('service');
@@ -85,14 +96,16 @@ export function desk(engines, say, memory) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  process.env.KESTREL_ACCOUNTS ??= 'own';
   programs();
   const engines = {
     codex: new Accounts(codexAccounts, options => new Codex(options)),
     claude: new Accounts(claudeAccounts, options => new Claude(options)),
     antigravity: new Accounts(antigravityAccounts, options => new Antigravity(options)),
   };
-  const end = () => { for (const engine of Object.values(engines)) engine.close(); process.exit(0); };
-  const answer = desk(engines, body => process.stdout.write(JSON.stringify(body) + '\n'), sharedMemory(process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'AppData/Local/Kestrel/Phone')));
+  const sign = signIns(engines);
+  const end = () => { sign.close(); for (const engine of Object.values(engines)) engine.close(); process.exit(0); };
+  const answer = desk(engines, body => process.stdout.write(JSON.stringify(body) + '\n'), sharedMemory(process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'AppData/Local/Kestrel/Phone')), sign);
   createInterface({ input: process.stdin }).on('line', answer).on('close', end);
   process.stdout.on('error', end);
   for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);

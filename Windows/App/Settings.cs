@@ -35,6 +35,8 @@ sealed class Settings : IChoices
     IReadOnlyDictionary<string, string> IChoices.Accounts => kept.Accounts;
     public string? AccountOf(string maker) => kept.Accounts.GetValueOrDefault(maker);
     public void UseAccount(string maker, string id) { kept.Accounts = new(kept.Accounts) { [maker] = id }; Save(); }
+    /// <summary>A pick that has gone is dropped, so the service's other account is used.</summary>
+    public void Signed(IReadOnlyCollection<Account> all) { if (kept.Accounts.All(p => all.Any(a => a.Maker == p.Key && a.Id == p.Value))) return; kept.Accounts = kept.Accounts.Where(p => all.Any(a => a.Maker == p.Key && a.Id == p.Value)).ToDictionary(); Save(); }
     public bool Speak { get => kept.Speak; set { kept.Speak = value; Save(); } }
     public string Speaker { get => Phonon.Speakers.Any(s => s.Id == kept.Speaker) ? kept.Speaker : "zoey"; set { kept.Speaker = value; Save(); } }
     public (uint Mods, uint Key) HotKey { get => (kept.HotMods, kept.HotKey); set { (kept.HotMods, kept.HotKey) = value; Save(); } }
