@@ -57,7 +57,7 @@ import Foundation
         defer { MacAccounts.saved = before; defaults.removePersistentDomain(forName: name) }
         let brain = MacBrain(defaults: defaults)
         defer { brain.close() }
-        let list = await brain.accounts()
+        let list = await brain.accounts() ?? []
         var accounts = MacAccounts(known: list), failures = 0
         print("Found: " + accounts.makers.map { "\($0) \(accounts.of($0).count)" }.joined(separator: ", "))
         let turn = ModelTurn(rules: "Answer with the single word ready.", messages: [.init(owner: true, "Are you ready?")])
