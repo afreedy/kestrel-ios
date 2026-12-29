@@ -3,9 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$PWD/build/Kestrel-Windows"; version="${VERSION:-$(cat VERSION)}"
+build="$(sed -n 's/.*CURRENT_PROJECT_VERSION: //p' iOS/project.yml)"
 rm -rf "$out" "$out.zip"
 # Without this the build keeps the folders of whoever built it.
-dotnet publish Windows/App -c Release -o "$out" -p:Version="$version" -p:DebugType=none -p:PathMap="$PWD=." >build/windows.log || { grep -E 'error' build/windows.log | sort -u | head; exit 1; }
+dotnet publish Windows/App -c Release -o "$out" -p:Version="$version" -p:InformationalVersion="$version+$build" -p:DebugType=none -p:PathMap="$PWD=." >build/windows.log || { grep -E 'error' build/windows.log | sort -u | head; exit 1; }
 cp Windows/Install.ps1 "$out/"
 node="$(bash Tools/node.sh windows)"
 cp "$node/node.exe" "$out/"

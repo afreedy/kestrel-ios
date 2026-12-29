@@ -40,6 +40,8 @@ import os
     private var job = [String]()
     private var recipes: RouteMemory
     private let recipeFile: URL
+    /// What apps and people are called, so their names are heard right.
+    private let names: @Sendable () async -> [String]
     /// What the owner told Kestrel, here or on another device.
     private let notes: SharedMemory
     private var lastScroll: (way: MacStep.Way, token: String, at: Double)?
@@ -59,7 +61,11 @@ import os
         voice: (any MacVoiceSpeaking)? = nil,
         clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
         rules: @escaping () -> String = { MacPrompt.rules() },
-        recipeFile: URL = RouteMemory.file
+        recipeFile: URL = RouteMemory.file,
+        names: @escaping @Sendable () async -> [String] = {
+            let apps = await Task.detached(priority: .userInitiated) { MacApps.shared.names() }.value
+            return apps + (await PeopleNames.all())
+        }
     ) {
         self.body = body
         self.state = state
@@ -71,6 +77,7 @@ import os
         self.clock = clock
         self.rulesProvider = rules
         self.recipeFile = recipeFile
+        self.names = names
         self.recipes = RouteMemory.load(from: recipeFile)
     }
 
@@ -148,6 +155,12 @@ import os
             if let look, self.active, self.callEpoch == myEpoch, self.lookEpoch == startEpoch {
                 self.prewarmedLook = (self.now, look)
             }
+        }
+
+        Task { [weak self, names] in
+            let known = await names()
+            guard let self, self.active, self.callEpoch == myEpoch, !known.isEmpty else { return }
+            self.ears.expect(known)
         }
 
         if let queued = pendingTyped {

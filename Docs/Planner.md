@@ -18,6 +18,17 @@ flowchart LR
     Hands -->|a surprise, or look| Call
 ```
 
+## Hearing
+
+Each sentence is heard twice, on the device. A quick recognizer follows along, so “stop” works at once and there is text to show. At the first pause a second one starts on the whole sentence, which gets more words right. If it isn't done in time, the quick version is used. When both agree that the sentence is whole, Kestrel waits a little less before it answers.
+
+Names then get a check of their own (`NameRepair`): “Lozada” becomes Lazada if that app is installed and nothing else sounds like it. People's names need **Use names from Contacts** in Settings, which is off until you turn it on.
+
+| | While you speak | The whole sentence |
+| --- | --- | --- |
+| iPhone, iPad and Mac | Apple's dictation | Apple's `SpeechTranscriber` |
+| Windows | Kroko | NVIDIA's Parakeet |
+
 ## Why plans
 
 A tap takes a few hundredths of a second. A model takes a second or more. With one step per answer, nearly all of a request is waiting. Here one answer covers every page the model already knows, and steps start while the rest is still being written. The model is asked again only when the screen isn't what the plan expected.

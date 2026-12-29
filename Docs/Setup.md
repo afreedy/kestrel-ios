@@ -128,6 +128,8 @@ To start without opening the app, add Kestrel to [Control Center or the Action b
 
 ## Update
 
+Kestrel shows a banner when a new version is out.
+
 ```bash
 git pull
 TEAM=<team id> DEVICE=<device id> bash Tools/personal.sh

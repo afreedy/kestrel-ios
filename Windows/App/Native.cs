@@ -33,6 +33,10 @@ static partial class Native
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint window, StringBuilder text, int most);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern nint FindWindowW(string name, string? title);
     [DllImport("user32")] public static extern bool GetWindowRect(nint window, out RECT rect);
+    [StructLayout(LayoutKind.Sequential)] struct LASTINPUT { public uint Size, Time; }
+    [DllImport("user32")] static extern bool GetLastInputInfo(ref LASTINPUT info);
+    /// <summary>Since the keyboard or mouse was last touched.</summary>
+    public static TimeSpan Untouched { get { var i = new LASTINPUT { Size = 8 }; return GetLastInputInfo(ref i) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - i.Time)) : TimeSpan.Zero; } }
     [DllImport("user32")] public static extern nint GetWindow(nint window, uint which);
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint window, int what, out int value, int size);
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint window, int what, out RECT value, int size);

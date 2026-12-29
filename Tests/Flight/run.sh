@@ -12,7 +12,7 @@ if [[ "${1:-}" == "--preview" ]]; then
     fi
     for state in "$@"; do
         case "$state" in
-            guest|paired|prepare|preparing|signing|installing|verifying|finished|connect|ready|warming|sharing|listening|question|asking|reply|interrupted|diving|surfaced|hearing|held|reconnect|fault-[1-7][0-9]|tap-fault|report) ;;
+            guest|update|paired|prepare|preparing|signing|installing|verifying|finished|connect|ready|warming|sharing|listening|question|asking|reply|interrupted|diving|surfaced|hearing|held|reconnect|fault-[1-7][0-9]|tap-fault|report) ;;
             *) echo "Unknown preview state: $state" >&2; exit 2 ;;
         esac
     done
@@ -30,7 +30,7 @@ echo "Flight UI logs and screenshots in $d"
 # account client, WebRTC, developer services or the native input library.
 mkdir "$d/App" "$d/Checks"
 cp Tests/Flight/Check.swift "$d/Checks/"
-cp iOS/App/{App,Brain,RouterSetup,RouterModels,YourAIPage,AdvancedPage,RouterPage,TapReceipt,LiveView,Page,SettingsPage,Expiry,HelpPage,BetterVoice,SharePress,StartAction,CellularHandoff,FlightGuide,FlightOpening,FlightFault,FaultView,FlightSupport,FlightStyle,KestrelBird,KestrelSky,ControlRecovery,DiveLog,OwnerAsk,ScreenPose,StartGate,ThermalEnvelope,Planner/Provider,Planner/ProviderPage}.swift Tests/Flight/LiveDouble.swift "$d/App/"
+cp iOS/App/{App,Brain,RouterSetup,RouterModels,YourAIPage,AdvancedPage,RouterPage,TapReceipt,LiveView,Page,SettingsPage,Expiry,Planner/PeopleNames,Updates/{NewRelease,UpdateNews},HelpPage,BetterVoice,SharePress,StartAction,CellularHandoff,FlightGuide,FlightOpening,FlightFault,FaultView,FlightSupport,FlightStyle,KestrelBird,KestrelSky,ControlRecovery,DiveLog,OwnerAsk,ScreenPose,StartGate,ThermalEnvelope,Planner/Provider,Planner/ProviderPage}.swift Tests/Flight/LiveDouble.swift "$d/App/"
 cp iOS/App/{CallControl.swift,TypingLayout.swift,KeyboardLayouts.json,Voice*.swift,*.metal} "$d/App/"
 sed -n '/^enum SoloPhase /p' iOS/App/Consent.swift > "$d/App/Phase.swift"
 grep -q 'enum SoloPhase' "$d/App/Phase.swift"

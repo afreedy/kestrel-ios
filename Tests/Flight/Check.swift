@@ -59,6 +59,27 @@ import XCTest
         button(talk, "flight.start")
     }
 
+    /// A newer Kestrel is offered between calls, explained, and put away.
+    func testNewVersion() {
+        let app = open("--test-paired", "--test-signed-in", "--test-preview", "update")
+        defer { app.terminate() }
+        let banner = button(app, "flight.update")
+        XCTAssertTrue(banner.label.contains("Kestrel 1.0 alpha 5 is out"))
+        button(app, "flight.start")
+        capture(app, "update")
+        banner.tap()
+        XCTAssertTrue(app.buttons["update.done"].waitForExistence(timeout: 6))
+        button(app, "update.share")
+        capture(app, "update-page")
+        button(app, "update.done").tap()
+        button(app, "flight.update.dismiss").tap()
+        XCTAssertTrue(app.buttons["flight.update"].waitForNonExistence(timeout: 6))
+        // Settings still knows.
+        button(app, "flight.settings").tap()
+        button(app, "flight.settings.update")
+        capture(app, "update-settings")
+    }
+
     func testPairingRecovery() {
         let app=open("--test-paired","--test-signed-in","--test-repair","--test-missing")
         defer {app.terminate()}

@@ -35,6 +35,7 @@ struct SettingsPage: View {
     @State private var alerts: UNAuthorizationStatus?
     @State private var choosing = false
     @State private var helping = false
+    @State private var updating = false
     @State private var mix = RouterSetup.saved
     @AppStorage(SharePanel.key) private var presses = true
     @AppStorage(ControlVPN.key) private var switchVPN = ControlVPN.defaultValue
@@ -115,6 +116,10 @@ struct SettingsPage: View {
             }
             SettingsPrivacy(paired: paired, signedIn: signedIn, brain: brain, forget: { go(.forget) }, signOut: signOut)
             FlightSection(title: "About") {
+                if let new = UpdateNews.shared.new {
+                    Button { updating = true } label: { FlightRow(title: "Kestrel \(new.version) is out", note: "See how to install it") { RowArrow() } }
+                        .buttonStyle(RowButton()).accessibilityIdentifier("flight.settings.update")
+                }
                 Button { helping = true } label: { FlightRow(title: "How it works") { RowArrow() } }
                     .buttonStyle(RowButton()).accessibilityIdentifier("flight.help")
                 Outside(title: "The bird", note: "American Kestrel by Andy Reago & Chrissy McClarren, CC BY 2.0. Cut out and animated.",
@@ -127,6 +132,7 @@ struct SettingsPage: View {
             Text("Kestrel \(Bundle.main.version)").font(.footnote).foregroundStyle(FlightPalette.detail)
                 .frame(maxWidth: .infinity).textSelection(.enabled)
         }
+        .sheet(isPresented: $updating) { if let new = UpdateNews.shared.new { UpdatePage(release: new) { updating = false } } }
         .sheet(isPresented: $helping) { HelpPage { helping = false } }
         .sheet(isPresented: $choosing, onDismiss: { mix = .saved }) {
             YourAIPage(brain: brain, signIn: { choosing = false; go(.plan) }, changed: changed) { choosing = false }
@@ -259,7 +265,23 @@ private struct SettingsVoice: View {
                 SpeakerChoice()
                 Switch(title: "Listen while speaking", note: "Talk over the answers any time", on: $listens)
             }
+            ContactNamesSwitch()
         }
+    }
+}
+
+/// Asks for Contacts when it is turned on.
+private struct ContactNamesSwitch: View {
+    @AppStorage(PeopleNames.key) private var on = false
+    @State private var refused = false
+    var body: some View {
+        Switch(title: "Use names from Contacts", note: refused ? "Allow Contacts for Kestrel in \(DeviceForm.os) Settings first" : "Helps Kestrel write people’s names right. Your contacts stay on this \(DeviceForm.name).",
+            on: Binding(get: { on }, set: { want in
+                refused = false
+                guard want else { on = false; return }
+                Task { on = await PeopleNames.allow(); refused = !on }
+            }))
+            .accessibilityIdentifier("flight.contacts")
     }
 }
 

@@ -267,6 +267,13 @@ struct SettingsView: View {
                         .frame(height: 1)
                         .padding(.vertical, 10)
 
+                    ContactNamesRow()
+
+                    Rectangle()
+                        .fill(MacFlightPalette.ink.opacity(0.10))
+                        .frame(height: 1)
+                        .padding(.vertical, 10)
+
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Open at login")
@@ -286,6 +293,8 @@ struct SettingsView: View {
                         .tint(MacFlightPalette.good)
                     }
                 }
+
+                settingsCard(title: "Updates") { UpdatesCard() }
 
                 HStack {
                     Button("Check permissions…", action: onOpenPermissions)

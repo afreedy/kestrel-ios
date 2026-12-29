@@ -23,6 +23,7 @@ struct LiveView: View {
     /// The answer just came in, so the bird brakes for a moment.
     @State private var braking = false
     @FocusState private var writing: Bool
+    private let news = UpdateNews.shared
     @State private var micDenied = AVAudioApplication.shared.recordPermission == .denied
 
     private enum Panel: String, Identifiable {
@@ -30,6 +31,7 @@ struct LiveView: View {
         case providers = "Your AI"
         case router = "OpenRouter"
         case computer = "Your computer"
+        case update = "Update Kestrel"
         var id: String { rawValue }
     }
 
@@ -95,7 +97,18 @@ struct LiveView: View {
                     home
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { header.padding(.horizontal, 24).padding(.top, 6).foregroundStyle(.white) }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 8) {
+                    header.padding(.horizontal, 24)
+                    if settled, !guided, let new = news.banner {
+                        UpdateBanner(release: new, open: { sheet = .update }) {
+                            withAnimation(reduced ? nil : .smooth(duration: 0.32)) { news.dismiss() }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+                .padding(.top, 6).foregroundStyle(.white)
+            }
             .animation(reduced ? nil : .smooth(duration: 0.32), value: model.phase)
             .toolbar(.hidden, for: .navigationBar)
             // White words on the sky, dark ones on the paper of the tap test.
@@ -129,6 +142,8 @@ struct LiveView: View {
                     }, changed: model.refresh, close: { sheet = nil })
                 case .computer:
                     ComputerLinkPage(link: link, changed: model.refresh, close: { sheet = nil }).id(link)
+                case .update:
+                    if let new = news.new { UpdatePage(release: new) { sheet = nil } }
                 case .router:
                     RouterPage(connect: {
                         afterSheet = .router

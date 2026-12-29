@@ -19,6 +19,8 @@ struct EarsEnd {
     }
 
     private var since = 0.0, held = false, grace = 0.6
+    /// The second, better version of these words is there and sounds whole, so less silence will do.
+    var sure = false
     /// When the voice first came after that. A long silence before it is no speech.
     private var began: Double?
     /// A new sentence starts to count from here.
@@ -94,9 +96,9 @@ struct EarsEnd {
         case .immediateCommand:
             return (quietGap: 0.16, settleGap: 0.07, writtenGap: 0.55, pauseQuiet: 0.08, pauseWritten: 0.16)
         case .shortCommand:
-            return (quietGap: 0.50, settleGap: 0.07, writtenGap: 0.75, pauseQuiet: 0.08, pauseWritten: 0.16)
+            return (quietGap: sure ? 0.40 : 0.50, settleGap: 0.07, writtenGap: 0.75, pauseQuiet: 0.08, pauseWritten: 0.16)
         case .complete:
-            return (quietGap: 0.55, settleGap: 0.10, writtenGap: 0.75, pauseQuiet: 0.10, pauseWritten: 0.20)
+            return (quietGap: sure ? 0.42 : 0.55, settleGap: 0.10, writtenGap: 0.75, pauseQuiet: 0.10, pauseWritten: 0.20)
         case .neutral:
             return (quietGap: 0.45, settleGap: 0.14, writtenGap: 1.05, pauseQuiet: 0.12, pauseWritten: 0.25)
         case .incomplete:
@@ -225,14 +227,21 @@ final class LocalEars: @unchecked Sendable {
     private var endpointWaiter: CheckedContinuation<Void, Never>?
     private var endpointPending = false
     private var feed: AsyncThrowingStream<Words, Error>.Continuation?
+    private var repair = NameRepair([])
+    private let second: SecondHearing
+    private func named(_ text: String) -> String { lock.withLock { repair }.fix(text) }
 
-    init(_ microphone: LiveVoice) { self.microphone = microphone }
+    init(_ microphone: LiveVoice) {
+        self.microphone = microphone
+        second = .apple(.current)
+        second.onReady = { [weak self] in self?.signalEndpoint() }
+    }
 
     var gateStats: VoiceActivityGate.Stats { vad.currentStats }
 
     /// Downloads Apple's speech files for this language the first time. The
-    /// dictation one knows names it is told about, and keeps first words that
-    /// the quicker one drops.
+    /// dictation one knows names it is told about, and doesn't mind the pauses.
+    /// `SecondHearing` brings the more accurate one in.
     static func prepare(_ locale: Locale = .current) async throws -> any SpeechModule {
         let key = locale.identifier
         if let kind = cacheLock.withLock({ cachedKind[key] }) { return kind.make() }
@@ -256,6 +265,7 @@ final class LocalEars: @unchecked Sendable {
     /// Resolves speech assets and loads the on-device model into process memory ahead of
     /// time so `open()` can begin listening almost immediately.
     static func prewarm(_ locale: Locale = .current) async {
+        Task.detached(priority: .utility) { _ = await SecondHearing.locale(for: locale) }
         let key = locale.identifier
         let task: Task<Void, Never> = cacheLock.withLock {
             if let existing = warmTasks[key] { return existing }
@@ -285,10 +295,15 @@ final class LocalEars: @unchecked Sendable {
         }
         await task.value
     }
+    /// What people say to Kestrel itself. Only the dictation recognizer takes these.
+    private static let phrases = ["Kestrel", "wait", "stop", "continue", "Wi-Fi", "Bluetooth", "AirDrop", "Do Not Disturb", "dark mode", "MRT", "swipe up", "swipe down", "swipe left", "swipe right", "app switcher"]
     /// Names it should expect, such as the apps on this iPhone. They stay here.
     func expect(_ names: [String]) {
+        let repair = NameRepair(["Kestrel", "Wi-Fi", "AirDrop", "Do Not Disturb"] + names)
+        lock.withLock { self.repair = repair }
         let context = AnalysisContext()
-        context.contextualStrings[.general] = names
+        // Apple takes a hundred at most.
+        context.contextualStrings[.general] = Array((Self.phrases + names).prefix(100))
         let analyzer = analyzer
         Task { try? await analyzer?.setContext(context) }
     }
@@ -367,9 +382,13 @@ final class LocalEars: @unchecked Sendable {
                     return (self.written, self.speechLoud, combined, self.ended)
                 }
                 if isEnded { return }
+                end.sure = if case .ready(let text) = self.second.state { !EarsEnd.hanging(text) } else { false }
                 if end.ends(quiet: loud, written: written, now: now, text: currentText) {
-                    let text = await self.read()
+                    async let better = self.second(for: currentText)
+                    let first = await self.read()
+                    let text = await better.map { self.lock.withLock { self.repair }.merge($0, with: first) } ?? first
                     if text.isEmpty {
+                        self.second.handedOver()
                         end.nothing(at: now)
                     } else if EarsEnd.hanging(text), !held {
                         self.held = true
@@ -380,13 +399,22 @@ final class LocalEars: @unchecked Sendable {
                     }
                     continue
                 }
-                if !held, !currentText.isEmpty, end.pausing(quiet: loud, written: written, now: now, text: currentText) {
-                    if currentText != self.hinted, !EarsEnd.hanging(currentText) {
-                        self.hinted = currentText
-                        feed.yield(Words(text: currentText, final: false, pause: true))
+                var waits = false
+                if !held, !currentText.isEmpty, end.pausing(quiet: loud, written: written, now: now, text: currentText), !EarsEnd.hanging(currentText) {
+                    if Self.rehears(currentText) { self.second.begin() }
+                    let best: String?
+                    switch self.second.state {
+                    case .ready(let text) where SecondHearing.fits(text, currentText): best = self.lock.withLock { self.repair }.merge(text, with: currentText)
+                    // Planning starts from these words, so the better ones are worth a moment.
+                    case .running where Self.rehears(currentText): best = nil; waits = true
+                    default: best = currentText
+                    }
+                    if let best, best != self.hinted {
+                        self.hinted = best
+                        feed.yield(Words(text: self.named(best), final: false, pause: true))
                     }
                 }
-                let delay = end.nextWakeDelay(quiet: loud, written: written, now: now, text: currentText, hinted: !self.hinted.isEmpty && self.hinted == currentText)
+                let delay = end.nextWakeDelay(quiet: loud, written: written, now: now, text: currentText, hinted: waits || !self.hinted.isEmpty)
                 await self.waitEndpointEvent(timeout: delay)
             }
         })
@@ -396,6 +424,13 @@ final class LocalEars: @unchecked Sendable {
     private var voiced = 0
     /// Only touched by the task above.
     private var held = false, hinted = ""
+
+    /// "Stop" has to work at once.
+    private static func rehears(_ text: String) -> Bool { Steer.read(text) == nil && EarsEnd.classify(text) != .immediateCommand }
+    private func second(for text: String) async -> String? {
+        guard Self.rehears(text) else { second.forget(); return nil }
+        return await second.finish().flatMap { SecondHearing.fits($0, text) ? $0 : nil }
+    }
 
     private func signalEndpoint() {
         let waiter: CheckedContinuation<Void, Never>? = lock.withLock {
@@ -475,7 +510,7 @@ final class LocalEars: @unchecked Sendable {
         }
         waiter?.resume()
         signalEndpoint()
-        if let whole, !whole.isEmpty { feed?.yield(Words(text: whole, final: false)) }
+        if let whole, !whole.isEmpty { feed?.yield(Words(text: named(whole), final: false)) }
     }
     /// Has everything heard until now written down, and reads it.
     private func read() async -> String {
@@ -508,10 +543,11 @@ final class LocalEars: @unchecked Sendable {
         }
     }
     private func hand(over text: String) {
+        second.handedOver()
         held = false
         hinted = ""
         lock.withLock { settled = ""; moving = "" }
-        feed?.yield(Words(text: text, final: true))
+        feed?.yield(Words(text: named(text), final: true))
     }
     /// 16 kHz mono from the shared microphone, in pieces of 20 ms.
     /// Runs AEC (when TTS is active) and lightweight VAD gating before feeding `SpeechAnalyzer`.
@@ -549,6 +585,7 @@ final class LocalEars: @unchecked Sendable {
         // 2. Lightweight VAD with 300 ms pre-roll ring buffer.
         let hasPendingText = lock.withLock { !settled.isEmpty || !moving.isEmpty }
         let (decision, speechDetected) = vad.process(pcm16: effectivePCM, aec: aecResult, forceOpen: false)
+        second.hear(effectivePCM, decision, spoke: speechDetected)
         // A noisy room is loud for a frame now and then. Only a voice stays loud, and
         // counting those frames kept a finished request waiting for over a second.
         voiced = speechDetected ? voiced + 1 : 0

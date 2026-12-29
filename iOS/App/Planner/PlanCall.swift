@@ -63,7 +63,7 @@ import Foundation
             for _ in 0..<20 {
                 guard let self, active else { return }
                 let known = await names?() ?? []
-                if !known.isEmpty { ears.expect(known + ["Kestrel", "wait", "stop", "continue", "Wi-Fi", "Bluetooth", "AirDrop", "Do Not Disturb", "dark mode", "MRT", "swipe up", "swipe down", "swipe left", "swipe right", "app switcher"]); return }
+                if !known.isEmpty { ears.expect(known + (await PeopleNames.all())); return }
                 await pause(1)
             }
         }

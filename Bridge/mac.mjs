@@ -32,13 +32,16 @@ const strangers = 8, strangerSize = 4_000_000, strangerTime = 30_000;
 
 const loopback = /^(::1|(::ffff:)?127\.\d+\.\d+\.\d+)$/;
 
+/** When something was last planned here. An update of the app waits for a quiet moment. */
+let planned = 0;
+
 /**
  * `key` says which computer this is, in its hello and its announced name. With `devices`
  * it opens nothing except for the app on this computer: everyone else has a key of their own.
  * `away` gives the internet address the phone is told, an empty one once it is off, or nothing. `outside` is for the door
  * that faces it. `reach` turns that address on and off.
  */
-export function serve(key, engines, { log = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, devices, link, reach, sign } = {}) {
+export function serve(key, engines, { log = () => {}, used = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, devices, link, reach, sign } = {}) {
   const unknown = new Set(), resting = new Map();
   let busy = 0;
   const server = createServer(socket => {
@@ -203,7 +206,7 @@ export function serve(key, engines, { log = () => {}, away = () => undefined, ou
       } else if (['code', 'devices', 'remove'].includes(ask.kind)) {
         // Who may come in is decided on this computer only.
         if (who.kind !== 'main' || !devices) throw new Error('service');
-        say({ text: JSON.stringify(ask.kind === 'code' ? { link: link() } : { devices: ask.kind === 'remove' ? devices.remove(ask.messages?.[0]?.text) : devices.list() }) });
+        say({ text: JSON.stringify(ask.kind === 'code' ? { link: link() } : { devices: ask.kind === 'remove' ? devices.remove(ask.messages?.[0]?.text) : devices.list(), quiet: Math.floor((Date.now() - planned) / 1000) }) });
       } else if (ask.kind === 'signin' || ask.kind === 'signout') {
         // And which accounts there are. A phone uses them and never signs in.
         if (who.kind !== 'main' || !sign) throw new Error('service');
@@ -241,6 +244,7 @@ export function serve(key, engines, { log = () => {}, away = () => undefined, ou
       } else if (ask.kind === 'plan') {
         const [name, ...model] = String(ask.model).split(':'), engine = Object.hasOwn(engines, name) ? engines[name] : null;
         if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !Array.isArray(ask.messages) || !ask.messages.length || !(ask.session == null || (typeof ask.session === 'string' && /^[\w-]{1,64}$/.test(ask.session)))) throw new Error('model');
+        planned = Date.now(); used();
         for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model: model.join(':'), effort: ask.effort, account: account(name), session: ask.session }, signal)) {
           if (signal.aborted) break;
           first ||= Date.now() - start;
@@ -319,10 +323,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   };
   const sign = signIns(engines);
   const door = new Door(key), log = app ? line => tell({ log: line }) : line => console.log(new Date().toLocaleTimeString(), line);
+  const used = () => { if (app) tell({ used: true }); };
   // The door that faces the internet. The same `door`, so a question used at one can't be used again at the other.
   let outer, server;
   const openOuter = (at = 0) => outer ??= new Promise((go, no) => {
-    const facing = serve(key, engines, { log: line => log(`away: ${line}`), away: () => reach.told(), outside: true, door, memory, devices });
+    const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, devices });
     facing.on('error', error => { outer = undefined; no(error); });
     facing.listen(at, '127.0.0.1', () => go(facing.address().port));
   });
@@ -335,7 +340,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (!at) throw new Error('network');
     return `mobiledive://mac?h=${encodeURIComponent(at)}&p=${port}&k=${devices.code().key}&i=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
   };
-  server = serve(key, engines, { log, away: () => reach.told(), door, memory, devices, link, reach, sign });
+  server = serve(key, engines, { log, used, away: () => reach.told(), door, memory, devices, link, reach, sign });
   if (fixed) {
     const at = Number(process.env.AWAY_PORT || port + 1);
     openOuter(at).catch(error => { console.error(`Away port ${at}: ${error.message}`); process.exit(1); });

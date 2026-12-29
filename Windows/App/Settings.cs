@@ -17,6 +17,8 @@ sealed class Settings : IChoices
         public uint HotKey { get; set; } = 0x4B;
         public Dictionary<string, double[]> Places { get; set; } = [];
         public bool SetUp { get; set; }
+        public bool Careful { get; set; } = true;
+        public bool Updates { get; set; } = true;
         public bool Phone { get; set; }
     }
     public static string Root { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Kestrel");
@@ -43,6 +45,10 @@ sealed class Settings : IChoices
     public double[]? PlaceOn(string display) => kept.Places.GetValueOrDefault(display);
     public void Place(string display, double x, double y) { kept.Places[display] = [x, y]; Save(); }
     public bool SetUp { get => kept.SetUp; set { kept.SetUp = value; Save(); } }
+
+    /// <summary>Whether each sentence is heard a second time.</summary>
+    public bool Careful { get => kept.Careful; set { kept.Careful = value; Save(); } }
+    public bool Updates { get => kept.Updates; set { kept.Updates = value; Save(); } }
 
     /// <summary>Whether an iPhone or iPad may use the AI on this PC.</summary>
     public bool Phone { get => kept.Phone; set { kept.Phone = value; Save(); } }

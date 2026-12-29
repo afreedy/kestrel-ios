@@ -6,6 +6,8 @@ public struct EarsEnd
 {
     public enum Sounds { Command, Short, Complete, Neutral, Unfinished }
     double since, grace; double? began;
+    /// <summary>The careful version of these words is there and sounds whole, so less silence will do.</summary>
+    public bool Sure;
     public void Begin(double now) { since = now; began = null; grace = 0.6; }
     /// <summary>There were no words in what was heard.</summary>
     public void Nothing(double now) { since = now; began = null; grace = 0; }
@@ -43,7 +45,7 @@ public struct EarsEnd
     /// <summary>Quiet is when the last loud sound was, written when the words last changed.</summary>
     public bool Ends(double quiet, double written, double now, string text)
     {
-        var t = Gaps(text);
+        var t = Gaps(text); if (Sure && Classify(text) is (Sounds.Short or Sounds.Complete)) t.Quiet -= 0.12;
         // Over music it never gets quiet, so words that stopped coming end it too. While somebody
         // is still loud that takes longer: the recognizer writes in bursts.
         if (written > since && (text.Length > 0 || written > since + grace) && now - written >= t.Written + (now - quiet < 0.25 ? 1.2 : 0)) return true;

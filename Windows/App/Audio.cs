@@ -8,8 +8,9 @@ using Windows.Media.SpeechSynthesis;
 namespace Kestrel;
 
 /// <summary>The microphone and the recognizer behind it.</summary>
-sealed class Ears(ModelStore models) : IEars
+sealed class Ears(ModelStore models, Settings settings) : IEars
 {
+    ParakeetRewriter? careful; Task? loading; CancellationTokenSource? rest; NameRepair names = NameRepair.None;
     SherpaRecognizer? recognizer; readonly Lock gate = new(); WasapiCapture? mic; Hearing? hearing; Action<double>? level; bool muted; int run; readonly List<double> restarts = [];
     static double Now => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
     /// <summary>Kestrel's own voice, so that it can be taken out of what is heard.</summary>
@@ -20,13 +21,28 @@ sealed class Ears(ModelStore models) : IEars
     public Task PrewarmAsync() => models.Hearing.Ready ? Task.Run(Recognizer) : Task.CompletedTask;
     SherpaRecognizer Recognizer() { lock (gate) return recognizer ??= new(models.Hearing.Folder); }
 
+    /// <summary>It takes a second or two to load, so a call begins without it.</summary>
+    void Warm()
+    {
+        rest?.Cancel(); rest = null;
+        if (!settings.Careful || !models.Careful.Ready || careful is not null || loading is { IsCompleted: false }) return;
+        loading = Task.Run(() => { try { careful = new(models.Careful.Folder); App.Note("careful listening is ready"); } catch (Exception e) { App.Note("careful listening: " + e.Message); } });
+    }
+    /// <summary>It holds most of a gigabyte, which is given back when no call follows.</summary>
+    async void Cool()
+    {
+        var mine = rest = new(); try { await Task.Delay(TimeSpan.FromMinutes(10), mine.Token); } catch (OperationCanceledException) { return; }
+        var old = careful; careful = null; old?.Dispose();
+    }
+
     public async Task<ChannelReader<Heard>> OpenAsync()
     {
         if (!models.Hearing.Ready) { models.Hearing.Get(); throw new EarsRefused("I can’t listen yet, because the speech files are still on their way. You can type meanwhile."); }
+        Warm(); _ = Task.Run(() => { var all = new NameRepair(Apps.Names()); names = all; if (hearing is { } h) h.Names = all; });
         int mine = ++run; var words = await Task.Run(Recognizer);
         if (mine != run) throw new OperationCanceledException();
         words.Reset();
-        var h = hearing = new Hearing(words) { Muted = muted, OnLevel = l => level?.Invoke(l) };
+        var h = hearing = new Hearing(words, null, () => settings.Careful ? careful : null) { Names = names, Muted = muted, OnLevel = l => level?.Invoke(l) };
         await Task.Run(() => Open(h, mine));
         h.Start();
         return h.Said;
@@ -57,7 +73,7 @@ sealed class Ears(ModelStore models) : IEars
     }
     public void Close()
     {
-        run++; var m = mic; mic = null; hearing?.Close(); hearing = null;
+        run++; var m = mic; mic = null; hearing?.Close(); hearing = null; if (careful is not null || loading is not null) Cool();
         if (m is not null) Task.Run(() => { try { m.StopRecording(); m.Dispose(); } catch (COMException) { } });
     }
 }

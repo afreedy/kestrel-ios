@@ -137,6 +137,7 @@ import AVFAudio
     }
     func foreground(){
         controls.publish()
+        Task {await UpdateNews.shared.look()}
         // The owner may be here to answer. The call goes on until they stop it.
         if phase == .live {voice.begin(systemSpeech:capture?.systemSpeech ?? false)}
         guard phase == .idle,!signingIn else {return}

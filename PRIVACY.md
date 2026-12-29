@@ -19,13 +19,15 @@ The code also contains two older ways to run a call, Skydive and an OpenRouter m
 
 - The pairing, keys and sign-ins are in the Keychain.
 - Workflow memory holds app names, UI labels, action types and checks from completed requests. Kestrel keeps it on the device, or between your iPhone and iPad with [Shared memory](#shared-memory) on, and uses it as context for the chosen AI when a matching request needs planning. It omits screenshots, coordinates, typed text, URLs and final replies.
+- With **Use names from Contacts** on, which it isn't at first, Kestrel reads the names in Contacts to write them right when you say them. It keeps no copy and sends the list nowhere. A name you say is part of your words.
 - Reports you copy from **Details** hold fixed words and numbers, not names, screen contents or what you typed.
 
 ## Other connections
 
 - **Anthropic, OpenAI or Google** serve their own program to your Mac or PC if you choose **Sign in** and it isn't there, and run the sign-in in your browser. Kestrel never sees your password. The sign-in stays on the computer, in Kestrel's folder or, on a Mac, the Keychain.
 - **Apple** gets device details if its control files have to be approved for your iPhone. The files come from a community mirror on GitHub, or jsDelivr if GitHub is blocked.
-- **Hugging Face** serves the voice for spoken replies, once.
+- **GitHub** is asked a few times a day whether there is a new version, and serves it. It sees your internet address, and Kestrel sends nothing about you. On a Mac or PC you can turn that off under **Settings → Updates**.
+- **Hugging Face** serves the voice for spoken replies, once, and on a PC the speech files.
 - **Tailscale** carries sealed traffic if you turn on [access from anywhere](Docs/Planner.md#from-anywhere). The address appears in public certificate logs.
 - **Your VPN app**, with a free Apple account. The supplied profile sends name lookups to Cloudflare or Google while it is connected.
 
