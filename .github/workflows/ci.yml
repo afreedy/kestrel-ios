@@ -95,7 +95,9 @@ jobs:
           cache: false
 
       - name: Build Kestrel-Windows.zip as a release does
-        run: bash Windows/build.sh
+        # The script looks for the builder's home folder in the result. Some libraries were
+        # built on GitHub too and name its usual one, so look for the folder of this build.
+        run: HOME="$(dirname "$GITHUB_WORKSPACE")" bash Windows/build.sh
 
   away:
     name: Away
@@ -199,7 +201,10 @@ jobs:
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - name: Build Kestrel.ipa as a release does
-        run: IPA=1 bash Tools/personal.sh
+        # See "Windows package" for the home folder.
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          IPA=1 HOME="$(dirname "$GITHUB_WORKSPACE")" bash Tools/personal.sh
 
   mac-app:
     name: Mac app

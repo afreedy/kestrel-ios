@@ -20,6 +20,9 @@ import { address, serve, tag } from './mac.mjs';
 import { codeLife, pairedDevices } from './devices.mjs';
 import { createInterface } from 'node:readline';
 
+// The stand-ins for the AI programs are scripts that start with #!, which Windows can't run.
+const unixOnly = { skip: process.platform === 'win32' && 'the stand-in programs need macOS or Linux' };
+
 const key = Buffer.alloc(32, 5);
 const question = (more = {}, id = randomUUID()) => ({ kind: 'plan', id, at: Math.floor(Date.now() / 1000), model: 'fake:one', rules: 'r', messages: [{ owner: true, text: 'hi' }], ...more });
 const engines = {
@@ -143,7 +146,7 @@ test('persistent keep-alive connections, warm pre-warming, and replay protection
   await closed;
 });
 
-test('an account whose answers arrive in one piece is asked for short ones', { timeout: 15_000 }, async t => {
+test('an account whose answers arrive in one piece is asked for short ones', { ...unixOnly, timeout: 15_000 }, async t => {
   assert.equal(lump(100, 5_000, 0), null, 'too short to tell');
   assert.equal(lump(2_000, 13_000, 30), true); assert.equal(lump(2_000, 1_900, 11_000), false); assert.equal(lump(400, 500, 20), false, 'simply fast');
   assert.match(brief('The owner says: hi'), /at most 8 lines/); assert.match(brief('What happened:\n1.'), /at most 20 lines/);
@@ -174,7 +177,7 @@ test('an account whose answers arrive in one piece is asked for short ones', { t
   assert.equal(await ask('flow'), 'short');
   assert.equal(await ask('flow'), 'long', 'and forgotten once answers flow again');
 });
-test('Codex pre-warms spare threads and reuses threads across continuation turns', { timeout: 10_000 }, async t => {
+test('Codex pre-warms spare threads and reuses threads across continuation turns', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-test-'));
   const logFile = join(dir, 'events.jsonl');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -252,7 +255,7 @@ test('Codex pre-warms spare threads and reuses threads across continuation turns
   assert.match(turnStarts[2].params.input[0].text, /EARLIER IN THIS CALL/, 'fresh thread sends full flattened history');
 });
 
-test('Claude keeps a 2-process warm pool, reuses live stream-json process, and falls back if it exits', { timeout: 10_000 }, async t => {
+test('Claude keeps a 2-process warm pool, reuses live stream-json process, and falls back if it exits', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'claude-test-'));
   const logFile = join(dir, 'claude.jsonl');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -317,7 +320,7 @@ test('Claude keeps a 2-process warm pool, reuses live stream-json process, and f
   assert.match(turns[3].text, /EARLIER IN THIS CALL[\s\S]*DIE_ON_REUSE/, 'fallback spare received full history');
 });
 
-test('Antigravity pre-warms spare sessions and reuses sessions on continuation turns', { timeout: 10_000 }, async t => {
+test('Antigravity pre-warms spare sessions and reuses sessions on continuation turns', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-test-'));
   const logFile = join(dir, 'agy.jsonl');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -472,7 +475,7 @@ test('Codex runs without the tool servers of its owner', t => {
   writeFileSync(join(dir, 'config.toml'), 'model = "x"\n[mcp_servers.node_repl]\ncommand = "a"\n[mcp_servers.node_repl.env]\nK = "v"\n[mcp_servers."a b"]\nurl = "u"\n# [mcp_servers.gone]\n');
   assert.deepEqual(servers(dir), ['node_repl', '"a b"']);
 });
-test('hanging up at the last step keeps the call, hanging up before it does not', { timeout: 10_000 }, async t => {
+test('hanging up at the last step keeps the call, hanging up before it does not', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'tail-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // Each says its last step at once and takes its time to finish.
@@ -528,7 +531,7 @@ test('hanging up at the last step keeps the call, hanging up before it does not'
   }
 });
 
-test('Claude Code lists its own versions', { timeout: 10_000 }, async t => {
+test('Claude Code lists its own versions', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'claude-list-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const models = [{ value: 'default', displayName: 'Default' }, { value: 'opus', displayName: 'Opus 5.6', supportsEffort: true, supportedEffortLevels: ['low', 'max'] },
     { value: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsEffort: true, supportedEffortLevels: ['low'] }, { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5' }, { value: '--bad; x' }];
@@ -541,7 +544,7 @@ test('Claude Code lists its own versions', { timeout: 10_000 }, async t => {
   await assert.rejects(new Claude({ command: join(dir, 'missing') }).choices());
 });
 
-test('the newest Codex on the Mac is used, and an update is picked up', { timeout: 10_000 }, async t => {
+test('the newest Codex on the Mac is used, and an update is picked up', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-newest-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const fake = (name, version) => makeFakeBin(dir, name, `
     if (process.argv[2] === '--version') { console.log('codex-cli ${version}'); process.exit(); }
@@ -565,7 +568,7 @@ test('the newest Codex on the Mac is used, and an update is picked up', { timeou
   assert.equal(await first(), 'v1.0.0', 'one that will not start gives way');
 });
 
-test('Codex gets its models without their tools, and does without the list if it is turned down', { timeout: 10_000 }, async t => {
+test('Codex gets its models without their tools, and does without the list if it is turned down', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'codex-lean-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.equal(lean(dir), null);
   const list = join(dir, 'models_cache.json'), save = name => writeFileSync(list, JSON.stringify({ models: [{ slug: name, context_window: 9, tool_mode: 'code_mode_only', multi_agent_version: 'v2', experimental_supported_tools: ['clock'] }] }));

@@ -29,7 +29,8 @@ public class HearingTests
     }
     [Fact] public void TakesTheCarefulVersion()
     {
-        double now = 0; var better = new Careful(_ => "Open Lazada and find a lamp."); var h = new Hearing(new Quick("open lozada and find a lump"), () => now, () => better) { Names = new(["Lazada"]) };
+        // A busy build machine can take longer than the usual patience to start it.
+        double now = 0; var better = new Careful(_ => "Open Lazada and find a lamp."); var h = new Hearing(new Quick("open lozada and find a lump"), () => now, () => better) { Names = new(["Lazada"]), Patience = TimeSpan.FromSeconds(30) };
         Assert.Equal("Open Lazada and find a lamp.", Say(h, ref now, 0.002)?.Text); Assert.Equal(1, better.Times);
     }
     [Fact] public void KeepsTheQuickVersionWhenTheOtherIsNoBetter()

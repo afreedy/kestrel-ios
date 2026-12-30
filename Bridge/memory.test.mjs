@@ -37,7 +37,8 @@ test('facts last, repeat safely and can be forgotten', t => {
   ask({ add: [mei, tea] });
   ask({ add: [mei, { id: 'c3', text: tea.text.toUpperCase() }, { id: '../x', text: 'x' }, { id: 'd4', text: ' ' }, null] });
   assert.deepEqual(JSON.parse(sharedMemory(folder)('{}')).facts, [mei, tea]);
-  assert.equal(statSync(join(folder, 'memory.json')).mode & 0o777, 0o600);
+  // Windows has no such modes. There, the folder it is in belongs to one person.
+  if (process.platform !== 'win32') assert.equal(statSync(join(folder, 'memory.json')).mode & 0o777, 0o600);
   assert.deepEqual(ask({ drop: ['a1'] }).facts, [tea]);
   assert.deepEqual(ask({ drop: ['all'], add: [mei] }).facts, [mei]);
 });
