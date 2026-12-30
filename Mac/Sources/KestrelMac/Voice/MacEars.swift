@@ -251,7 +251,8 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     private let preferLegacyFallback: Bool
     private let lock = NSLock()
     private let aec = EchoCanceller()
-    private let vad = VoiceActivityGate()
+    // A click can span two 20 ms frames. Keep the pre-roll so a short reply retains its onset.
+    private let vad: VoiceActivityGate
 
     private var backend: Backend?
     private var engine: AVAudioEngine?
@@ -306,7 +307,8 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
     }
     var gateStats: VoiceActivityGate.Stats { vad.currentStats }
 
-    init(locale: Locale = .current, preferLegacyFallback: Bool = false, second: SecondHearing? = nil) {
+    init(locale: Locale = .current, preferLegacyFallback: Bool = false, second: SecondHearing? = nil, gate: VoiceActivityGate? = nil) {
+        vad = gate ?? VoiceActivityGate(minimumOnsetFrames: 3, sense: SpeechSense())
         self.locale = locale
         self.preferLegacyFallback = preferLegacyFallback
         self.second = second ?? .apple(locale)
@@ -527,9 +529,13 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
                 if end.ends(quiet: loud, written: written, now: now, text: currentText) {
                     async let better = self.second(for: currentText)
                     let first = await self.finalizeUtterance()
-                    let text = await better.map { self.lock.withLock { self.repair }.merge($0, with: first) } ?? first
+                    let whole = await better
+                    let noise = whole == nil && self.second.empty && Self.rehears(first) && SecondHearing.doubtful(first)
+                    let text = noise ? "" : whole.map { self.lock.withLock { self.repair }.merge($0, with: first) } ?? first
                     if text.isEmpty {
                         self.second.handedOver()
+                        self.lock.withLock { self.settled = ""; self.moving = "" }
+                        self.hinted = ""
                         end.nothing(at: now)
                     } else if MacEarsEnd.hanging(text), !isHeld {
                         self.held = true
@@ -1286,14 +1292,19 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
 
         let hasPendingText = lock.withLock { !settled.isEmpty || !moving.isEmpty }
         let (decision, speechDetected) = vad.process(pcm16: effectivePCM, aec: aecResult, forceOpen: speechOverSteadyMedia)
-        second.hear(effectivePCM, decision, spoke: speechDetected || speechOverSteadyMedia)
+        let overMedia = speechOverSteadyMedia && vad.voice
+        second.hear(effectivePCM, decision, spoke: speechDetected || overMedia)
         // Over continuous background media, only extend speechLoud on frames rising clearly above
         // the ambient floor so endpointing fires promptly once the owner stops speaking.
         let effectiveVoiced: Bool = currentAmbient >= 0.015
-            ? ((speechDetected || speechOverSteadyMedia) && (rms > currentAmbient * 1.15 || crest > 2.35))
+            ? ((speechDetected || overMedia) && (rms > currentAmbient * 1.15 || crest > 2.35))
             : speechDetected
         let shouldWake: Bool = lock.withLock {
             voiced = effectiveVoiced ? voiced + 1 : 0
+            if case .flush = decision {
+                speechLoud = now
+                return false // The flush signals after handing the pre-roll to recognition.
+            }
             if voiced >= 3 {
                 speechLoud = now
                 return true
@@ -1304,7 +1315,8 @@ final class MacEars: MacEarsListening, @unchecked Sendable {
 
         switch decision {
         case .drop:
-            if lock.withLock({ finishing }) { feedBackend(effectivePCM) }
+            // The analyzer needs audio to advance while finalizing. Keep gated noise out.
+            if lock.withLock({ finishing }) { feedBackend(Data(repeating: 0, count: effectivePCM.count)) }
         case .flush(let frames):
             for chunk in frames { feedBackend(chunk) }
             signalEndpoint()

@@ -84,3 +84,8 @@ https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8
 The voices are Gradium's Phonon and its voices (Apache 2.0), downloaded unchanged from
 https://huggingface.co/onnx-community/phonon-31m-en-ONNX
 ONNX Runtime and .NET, copyright Microsoft and the .NET Foundation, NAudio, copyright Mark Heath, and QRCoder, copyright Raffael Herrmann, are under the MIT license.
+
+Silero VAD
+Copyright (c) 2020-present Silero Team, MIT license, in Licenses/Silero-VAD.txt in each app.
+https://github.com/snakers4/silero-vad
+SpeechSense.bin has the numbers of its version 6 for 16 kHz sound, as 32-bit floats.

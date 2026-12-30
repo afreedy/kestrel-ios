@@ -215,7 +215,8 @@ final class EchoCanceller: @unchecked Sendable {
     }
 }
 
-/// Lightweight energy + zero-crossing VAD with a 300 ms pre-roll ring buffer.
+/// Lightweight energy + zero-crossing VAD with a 300 ms pre-roll ring buffer. With a
+/// `SpeechSense` it only opens for a voice, however loud something else is.
 /// Gates `SpeechAnalyzer` during silence and pure TTS echo so ASR only runs when speech occurs.
 final class VoiceActivityGate: @unchecked Sendable {
     enum Decision {
@@ -237,6 +238,8 @@ final class VoiceActivityGate: @unchecked Sendable {
 
     private let preRollLimit: Int
     private let hangoverLimit: Int
+    private let minimumOnsetFrames: Int
+    private let sense: SpeechSense?
     private let lock = NSLock()
 
     private var mode: Mode = .gated
@@ -248,13 +251,18 @@ final class VoiceActivityGate: @unchecked Sendable {
     private var stats = Stats()
 
     /// Defaults: 15 frames (300 ms) pre-roll, 26 frames (520 ms) hangover at 20 ms/frame.
-    init(preRollFrames: Int = 15, hangoverFrames: Int = 26) {
-        self.preRollLimit = max(1, preRollFrames)
+    init(preRollFrames: Int = 15, hangoverFrames: Int = 26, minimumOnsetFrames: Int = 1, sense: SpeechSense? = nil) {
+        self.sense = sense
+        // Being sure of a voice takes a moment longer, and the first sound has to be in there still.
+        self.preRollLimit = max(1, preRollFrames) + (sense == nil ? 0 : 10)
         self.hangoverLimit = max(4, hangoverFrames)
+        self.minimumOnsetFrames = max(1, minimumOnsetFrames)
         self.preRoll.reserveCapacity(self.preRollLimit + 1)
     }
 
     var currentStats: Stats { lock.withLock { stats } }
+    /// Whether what came in last may be a voice. Always true without a `SpeechSense`.
+    var voice: Bool { lock.withLock { sense.map { mode == .gated ? $0.starts : $0.goesOn } ?? true } }
     var isOpen: Bool { lock.withLock { mode != .gated } }
 
     func reset() {
@@ -263,6 +271,7 @@ final class VoiceActivityGate: @unchecked Sendable {
             preRoll.removeAll(keepingCapacity: true)
             onsetStreak = 0
             hangoverLeft = 0
+            sense?.reset()
         }
     }
 
@@ -313,11 +322,17 @@ final class VoiceActivityGate: @unchecked Sendable {
             let rawSpeech = mean > meanThreshold && Double(peak) > peakThreshold && voiceBandZCR
 
             // When AEC is actively cancelling Kestrel's own speaker TTS, require double-talk to open.
-            let speechNow: Bool
+            var speechNow: Bool
             if let aec, aec.active {
                 speechNow = aec.doubleTalk
             } else {
                 speechNow = rawSpeech
+            }
+            var forceOpen = forceOpen, sure = false
+            if let sense {
+                sense.hear(pcm16)
+                sure = sense.starts
+                if !(mode == .gated ? sure : sense.goesOn) { speechNow = false; forceOpen = false }
             }
 
             switch mode {
@@ -325,7 +340,7 @@ final class VoiceActivityGate: @unchecked Sendable {
                 if speechNow || forceOpen {
                     onsetStreak += 1
                     let strongOnset = Double(peak) > peakThreshold * 1.35 || (aec?.doubleTalk == true) || forceOpen
-                    if strongOnset || onsetStreak >= 2 {
+                    if sure || onsetStreak >= minimumOnsetFrames && (strongOnset || onsetStreak >= 2) {
                         mode = .active
                         onsetStreak = 0
                         hangoverLeft = hangoverLimit

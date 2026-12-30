@@ -142,11 +142,14 @@ public sealed class EchoCanceller
 }
 
 /// <summary>Lets sound through to the recognizer only while somebody speaks, with the
-/// 300 ms before, so first syllables aren't lost.</summary>
-public sealed class VoiceActivityGate(int preRoll = 15, int hangover = 26)
+/// 300 ms before, so first syllables aren't lost. With a <see cref="SpeechSense"/> it only opens for
+/// a voice, however loud something else is, and hands on 200 ms more, as being sure takes longer.</summary>
+public sealed class VoiceActivityGate(int preRoll = 15, int hangover = 26, SpeechSense? sense = null)
 {
     bool open; readonly Queue<short[]> before = new(); int onset, left, measured; double noise;
-    public void Reset() { open = false; before.Clear(); onset = left = 0; }
+    public void Reset() { open = false; before.Clear(); onset = left = 0; sense?.Reset(); }
+    /// <summary>Whether what came in last may be a voice. Always true without a sense.</summary>
+    public bool Voice => sense is null || (open ? sense.GoesOn : sense.Starts);
 
     /// <summary>What to hand on, which is nothing during silence, and whether this frame is speech.</summary>
     public (List<short[]> Pass, bool Speech) Process(short[] pcm, EchoCanceller.Result echo, bool force)
@@ -160,7 +163,8 @@ public sealed class VoiceActivityGate(int preRoll = 15, int hangover = 26)
         else if (!open && !onlyEcho) noise = mean < noise ? noise * 0.82 + mean * 0.18 : Math.Min(noise * 1.003, mean);
         else if (mean < noise) noise = noise * 0.85 + mean * 0.15;
         double peakGate = Math.Clamp(noise * 2.2, 130, 4_200);
-        bool speech = echo.Active ? echo.DoubleTalk : mean > Math.Clamp(noise * 1.18, 26, 1_350) && peak > peakGate && zcr is >= 0.008 and <= 0.65;
+        bool speech = echo.Active ? echo.DoubleTalk : mean > Math.Clamp(noise * 1.18, 26, 1_350) && peak > peakGate && zcr is >= 0.008 and <= 0.65, sure = false;
+        if (sense is not null) { sense.Hear(pcm); sure = sense.Starts; if (!(open ? sense.GoesOn : sure)) speech = force = false; }
 
         if (open)
         {
@@ -171,7 +175,7 @@ public sealed class VoiceActivityGate(int preRoll = 15, int hangover = 26)
         }
         else if (speech || force)
         {
-            if (++onset >= 2 || peak > peakGate * 1.35 || echo.DoubleTalk || force)
+            if (++onset >= 2 || sure || peak > peakGate * 1.35 || echo.DoubleTalk || force)
             {
                 open = true; onset = 0; left = hangover;
                 var batch = before.Append(pcm).ToList(); before.Clear();
@@ -179,7 +183,7 @@ public sealed class VoiceActivityGate(int preRoll = 15, int hangover = 26)
             }
         }
         else onset = 0;
-        if (before.Count >= preRoll) before.Dequeue();
+        if (before.Count >= preRoll + (sense is null ? 0 : 10)) before.Dequeue();
         before.Enqueue(pcm);
         return ([], false);
     }
