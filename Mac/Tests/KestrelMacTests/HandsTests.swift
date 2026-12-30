@@ -241,6 +241,8 @@ import Testing
             Issue.record("Failed to create CGImage")
             return
         }
+        // The first read on a Mac also prepares the reader, which can take half a minute.
+        _ = MacScreen.readTextAccurate(img)
         let t0 = ProcessInfo.processInfo.systemUptime
         let items = MacScreen.readTextAccurate(img)
         let elapsed = ProcessInfo.processInfo.systemUptime - t0

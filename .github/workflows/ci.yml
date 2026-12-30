@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,6 +14,15 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  # What releases are built with. Tools/node.sh and Docs/Development.md name the same versions.
+  NODE_VERSION: "24.24.0"
+  RUSTUP_TOOLCHAIN: "1.95.0"
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   hygiene:
     name: Hygiene
@@ -20,30 +30,41 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Run repository hygiene check
         run: python3 Tools/hygiene-check.py
 
   bridge:
-    name: Bridge (Node.js)
-    runs-on: ubuntu-latest
+    name: Bridge (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # It ships inside the Mac and Windows apps. "iOS tests" runs it on a Mac.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: ${{ env.NODE_VERSION }}
 
       - name: Run offline Bridge tests
         run: node --test Bridge/*.test.mjs
 
-  windows:
-    name: Windows (.NET 10)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  windows-tests:
+    name: Windows tests
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -52,52 +73,170 @@ jobs:
       - name: Run Windows Core tests
         run: dotnet test Windows/Tests/Kestrel.Tests.csproj --verbosity minimal
 
-      - name: Build Windows app
-        run: dotnet build Windows/App/Kestrel.csproj -c Release --verbosity minimal
+      - name: Build the hardware check tool
+        run: dotnet build Windows/Check/Check.csproj --verbosity minimal
+
+  windows-package:
+    name: Windows package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: Away/go.mod
+          cache: false
+
+      - name: Build Kestrel-Windows.zip as a release does
+        run: bash Windows/build.sh
 
   away:
-    name: Away (Go)
+    name: Away
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: Away/go.mod
           cache-dependency-path: Away/go.sum
 
-      - name: Vet and build Away
+      - name: Vet and build for each computer it ships on
         working-directory: Away
+        env:
+          CGO_ENABLED: "0"
         run: |
-          go vet ./...
-          go build -o /dev/null .
+          go mod verify
+          go mod tidy -diff
+          for target in darwin/arm64 windows/amd64; do
+            echo "== $target"
+            GOOS=${target%/*} GOARCH=${target#*/} go vet ./...
+            GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null .
+          done
 
   ios-tests:
-    name: iOS host tests (macOS)
-    runs-on: macos-26
-    timeout-minutes: 15
+    name: iOS tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: ${{ env.NODE_VERSION }}
 
-      - name: Run iOS host and route tests
+      - name: Run host, route and Bridge tests
         run: make test
 
-  mac-tests:
-    name: Mac app tests (macOS)
-    runs-on: macos-26
-    timeout-minutes: 20
+  ios-app:
+    name: iOS app
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      FLIGHT_FETCH_LOCKED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen, Rust and the Metal compiler
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Prepare the native library and project
+        run: bash Tools/prepare.sh
+
+      # Every target, including the VPN extension that the .ipa leaves out.
+      - name: Build the app and both extensions
+        run: |
+          xcodebuild -project build/TestFlight/src/MobileDive.xcodeproj -scheme MobileDive -configuration Debug \
+            -destination generic/platform=iOS -derivedDataPath build/ci CODE_SIGNING_ALLOWED=NO build >build/app.log 2>&1 \
+            || { grep -E 'error:|BUILD FAILED' build/app.log | sort -u | head -40; exit 1; }
+          app=build/ci/Build/Products/Debug-iphoneos/MobileDive.app
+          test -d "$app/PlugIns/MobileDiveRoute.appex" && test -d "$app/PlugIns/DiveControls.appex"
+
+      - name: Compile the UI tests
+        run: bash Tests/Flight/run.sh --build
+
+      - name: Run native tests
+        run: |
+          cargo fetch --locked --manifest-path build/TestFlight/engine/RoamRun/RoamRunDevice/Cargo.toml
+          make extended
+
+  ios-package:
+    name: iOS package
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      FLIGHT_FETCH_LOCKED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen, Rust and the Metal compiler
+        run: |
+          command -v xcodegen || brew install --quiet xcodegen
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Build Kestrel.ipa as a release does
+        run: IPA=1 bash Tools/personal.sh
+
+  mac-app:
+    name: Mac app
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: ${{ env.NODE_VERSION }}
 
-      - name: Run Mac Swift package tests
+      - name: Run Mac tests
         working-directory: Mac
         run: swift test
+
+      - name: Build Kestrel.app
+        run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          bash Mac/Tools/bundle.sh
+
+  # The one check that main requires. A new job only counts once it is listed here,
+  # and Tools/hygiene-check.py fails if one is missing.
+  all-checks:
+    name: All checks
+    if: ${{ always() }}
+    needs: [hygiene, bridge, windows-tests, windows-package, away, ios-tests, ios-app, ios-package, mac-app]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
