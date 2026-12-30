@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose a change or addition to Kestrel.
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - iOS / iPadOS app
+        - Mac app
+        - Windows app
+        - Bridge (Claude Code, Codex, Antigravity)
+        - Away access
+        - Setup or documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: Describe the gap or workflow this change addresses.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe what Kestrel should do and which platforms or connection states it affects.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: List any workarounds or designs you considered and why they fall short.
+    validations:
+      required: false
