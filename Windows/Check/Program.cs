@@ -25,7 +25,7 @@ foreach (var folder in args.Skip(1).Where(a => !a.StartsWith("--")))
     clock.Restart(); recognizer.Feed(clips.SelectMany(c => c).ToArray()); recognizer.Reset();
     Console.WriteLine($"{clock.Elapsed.TotalSeconds / (clips.Sum(c => c.Length) / 16000.0):0.000} of real time");
     foreach (var clip in clips) { recognizer.Feed(clip); Console.WriteLine("  whole: " + recognizer.Finish()); recognizer.Reset(); }
-    double now = 0, spoke = 0; var hearing = new Hearing(recognizer, () => now) ;
+    double now = 0, spoke = 0; var hearing = new Hearing(recognizer, () => now, null, SpeechSense.Load());
     void play(float[] clip, bool quiet)
     {
         for (int at = 0; at + 320 <= clip.Length; at += 320)

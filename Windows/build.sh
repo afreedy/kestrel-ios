@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$PWD/build/Kestrel-Windows"; version="${VERSION:-$(cat VERSION)}"
 build="$(sed -n 's/.*CURRENT_PROJECT_VERSION: //p' iOS/project.yml)"
-rm -rf "$out" "$out.zip"
+mkdir -p build; rm -rf "$out" "$out.zip"
 # Without this the build keeps the folders of whoever built it.
 dotnet publish Windows/App -c Release -o "$out" -p:Version="$version" -p:InformationalVersion="$version+$build" -p:DebugType=none -p:PathMap="$PWD=." >build/windows.log || { grep -E 'error' build/windows.log | sort -u | head; exit 1; }
 cp Windows/Install.ps1 "$out/"
@@ -22,7 +22,7 @@ cp "$packages"/microsoft.ml.onnxruntime/1.32.0/ThirdPartyNotices.txt "$licenses/
 cp "$packages"/interop.uiautomationclient/10.19041.0/LICENSE.txt "$licenses/UIAutomation-LICENSE.txt"
 cp "$node/LICENSE" "$licenses/Node-LICENSE.txt"
 cp "$away/Away-LICENSES.txt" "$licenses/"
-cp iOS/App/Apache-2.0.txt Docs/Licenses/Windows-libraries.txt Docs/Licenses/Kestrel-fonts-OFL.txt "$licenses/"
+cp iOS/App/Apache-2.0.txt Docs/Licenses/Windows-libraries.txt Docs/Licenses/Kestrel-fonts-OFL.txt Docs/Licenses/Silero-VAD.txt "$licenses/"
 if grep -rqaF "$HOME" "$out"; then echo "The build has your home folder in it:" >&2; grep -rlaF "$HOME" "$out" >&2; exit 1; fi
 (cd build && zip -qr Kestrel-Windows.zip Kestrel-Windows)
 echo "$out.zip"

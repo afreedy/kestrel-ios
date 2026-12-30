@@ -56,6 +56,7 @@ iconutil -c icns "$ICONSET" -o "$RES_DIR/AppIcon.icns"
 
 # Copy art, fonts, Mac resources, Bridge, and licenses/NOTICE
 cp "$ROOT/iOS/App/Art/bird.webp" "$RES_DIR/"
+cp "$ROOT/iOS/App/Planner/SpeechSense.bin" "$RES_DIR/"
 cp "$ROOT/iOS/App/Art/sky.jpg" "$RES_DIR/"
 cp "$ROOT/iOS/App/Art/grass.webp" "$RES_DIR/"
 cp "$ROOT/iOS/App/Fonts/"*.ttf "$RES_DIR/"

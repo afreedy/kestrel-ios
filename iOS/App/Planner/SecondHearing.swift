@@ -84,6 +84,9 @@ final class SecondHearing: @unchecked Sendable {
         }
     }
 
+    /// It listened to everything said until now and there were no words in it.
+    var empty: Bool { lock.withLock { pass.map { $0.done && $0.text == "" && $0.covers >= spokenTo } ?? false } }
+
     /// The sentence seems over. Takes the second version if it comes in time. The sound
     /// stays until `handedOver`, because the sentence may go on after all.
     func finish() async -> String? {
@@ -120,6 +123,8 @@ final class SecondHearing: @unchecked Sendable {
         func count(_ s: String) -> Int { s.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }.count }
         return Double(count(text)) >= Double(count(first)) * 0.6
     }
+    /// One or two words the whole-sentence pass can't find were most likely a noise.
+    static func doubtful(_ text: String) -> Bool { (1...2).contains(text.split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }.count) }
     func forget() { lock.withLock { sound.removeAll(); spokenTo = 0; quiet = 0; cut = 0; pass = nil } }
 
     private func wait(_ seconds: Double) async {

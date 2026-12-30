@@ -42,7 +42,7 @@ sealed class Ears(ModelStore models, Settings settings) : IEars
         int mine = ++run; var words = await Task.Run(Recognizer);
         if (mine != run) throw new OperationCanceledException();
         words.Reset();
-        var h = hearing = new Hearing(words, null, () => settings.Careful ? careful : null) { Names = names, Muted = muted, OnLevel = l => level?.Invoke(l) };
+        var h = hearing = new Hearing(words, null, () => settings.Careful ? careful : null, SpeechSense.Load()) { Names = names, Muted = muted, OnLevel = l => level?.Invoke(l) };
         await Task.Run(() => Open(h, mine));
         h.Start();
         return h.Said;

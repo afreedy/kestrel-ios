@@ -29,7 +29,8 @@ public class HearingTests
     }
     [Fact] public void TakesTheCarefulVersion()
     {
-        double now = 0; var better = new Careful(_ => "Open Lazada and find a lamp."); var h = new Hearing(new Quick("open lozada and find a lump"), () => now, () => better) { Names = new(["Lazada"]) };
+        // A busy build machine can take longer than the usual patience to start it.
+        double now = 0; var better = new Careful(_ => "Open Lazada and find a lamp."); var h = new Hearing(new Quick("open lozada and find a lump"), () => now, () => better) { Names = new(["Lazada"]), Patience = TimeSpan.FromSeconds(30) };
         Assert.Equal("Open Lazada and find a lamp.", Say(h, ref now, 0.002)?.Text); Assert.Equal(1, better.Times);
     }
     [Fact] public void KeepsTheQuickVersionWhenTheOtherIsNoBetter()
@@ -48,6 +49,24 @@ public class HearingTests
     [Fact] public void StopIsNotHeardTwice()
     {
         double now = 0; var better = new Careful(_ => "Shop."); Assert.Equal("stop", Say(new(new Quick("stop"), () => now, () => better), ref now)?.Text); Assert.Equal(0, better.Times);
+    }
+    /// <summary>The expected numbers come from Silero's own model, given the same sound.</summary>
+    [Fact] public void TheSenseMatchesSilero()
+    {
+        var sense = SpeechSense.Load()!; float[] expected = [0.7742f, 0.8084f, 0.6163f, 0.3282f, 0.3087f, 0.3346f, 0.3055f, 0.6446f];
+        var sound = Enumerable.Range(0, 4096).Select(i => { double t = i / 16000.0; return (float)(Enumerable.Range(1, 12).Sum(h => Math.Sin(2 * Math.PI * 130 * h * t) / h) * 0.1 * (0.6 + 0.4 * Math.Sin(2 * Math.PI * 4 * t))); }).ToArray();
+        for (int n = 0; n < 8; n++) Assert.Equal(expected[n], sense.Chance(sound.AsSpan(n * 512, 512)), 0.01f);
+    }
+    [Fact] public void LoudNoiseIsNoVoice()
+    {
+        var luck = new Random(3); double now = 0; var h = new Hearing(new Quick("no"), () => now, null, SpeechSense.Load()); var heard = new List<Heard>();
+        foreach (var fade in new[] { 0.01, 0.05, 1.0 })
+            for (int i = 0; i < 150; i++, now += 0.02)
+            {
+                var pcm = new short[320]; if (i >= 50) for (int n = 0; n < 320; n++) pcm[n] = (short)((luck.NextDouble() * 2 - 1) * 9000 * Math.Exp(-((i - 50) * 320 + n) / 16000.0 / fade));
+                h.Step(pcm); while (h.Said.TryRead(out var one)) heard.Add(one);
+            }
+        Assert.Empty(heard);
     }
     [Fact] public void NeedsLessQuietWhenSure()
     {

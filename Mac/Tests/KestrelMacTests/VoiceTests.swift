@@ -335,6 +335,63 @@ import Testing
         #expect(!brain.ownsChildProcess)
     }
 
+    /// Codes for loudness alone, when the numbers for telling voices apart are missing.
+    @Test func gateWithoutSenseDropsBriefNoise() {
+        let gate = VoiceActivityGate(minimumOnsetFrames: 3)
+        let silence = Data(count: 640), noise = Self.tone(6_000), soft = Self.tone(600)
+        for _ in 0..<25 { _ = gate.process(pcm16: silence) }
+        for frame in [noise, noise, silence, noise, silence] { _ = gate.process(pcm16: frame) }
+        #expect(gate.currentStats.forwardedFrames == 0)
+        for _ in 0..<3 { _ = gate.process(pcm16: soft) }
+        #expect(gate.currentStats.transitions == 1)
+        #expect(gate.currentStats.forwardedFrames == 16, "The gate forwards pre-roll with the start of speech")
+    }
+    private static func tone(_ amplitude: Double) -> Data {
+        let samples = (0..<320).map { Int16(sin(Double($0) * 0.25) * amplitude).littleEndian }
+        return samples.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    /// The expected numbers come from Silero's own model, given the same sound.
+    @Test func speechSenseMatchesSilero() throws {
+        let sense = try #require(SpeechSense())
+        let sound: [Float] = (0..<4096).map { i in
+            let t = Double(i) / 16_000
+            let voice = (1...12).reduce(0.0) { $0 + sin(2 * .pi * 130 * Double($1) * t) / Double($1) }
+            return Float(voice * 0.1 * (0.6 + 0.4 * sin(2 * .pi * 4 * t)))
+        }
+        let expected: [Float] = [0.7742, 0.8084, 0.6163, 0.3282, 0.3087, 0.3346, 0.3055, 0.6446]
+        for (n, want) in expected.enumerated() {
+            #expect(abs(sense.chance(sound[(n * 512)..<(n * 512 + 512)]) - want) < 0.01, "window \(n)")
+        }
+    }
+
+    @Test func gateOpensForSpeechAndNotForNoise() throws {
+        let sense = try #require(SpeechSense())
+        let gate = VoiceActivityGate(minimumOnsetFrames: 3, sense: sense)
+        func play(_ samples: [Int16]) {
+            for i in stride(from: 0, to: samples.count - 319, by: 320) {
+                _ = gate.process(pcm16: samples[i..<i + 320].map(\.littleEndian).withUnsafeBufferPointer { Data(buffer: $0) })
+            }
+        }
+        let quiet = [Int16](repeating: 0, count: 16_000)
+        var seed: UInt64 = 9
+        func random() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 40) / Double(1 << 24) * 2 - 1 }
+        play(quiet)
+        // Clicks, a thump and a second of loud hiss. All of them pass for loudness alone.
+        for fade in [0.01, 0.05, 1.0] { play((0..<16_000).map { Int16(random() * 9_000 * exp(-Double($0) / 16_000 / fade)) }); play(quiet) }
+        #expect(gate.currentStats.transitions == 0)
+
+        let file = FileManager.default.temporaryDirectory.appending(path: "kestrel-no-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = ["-o", file.path, "--data-format=LEI16@16000", "No."]
+        try say.run(); say.waitUntilExit()
+        play(try MacEars.loadPCM16(url: file)); play(quiet)
+        #expect(gate.currentStats.transitions == 1)
+        #expect(!gate.isOpen)
+    }
+
     @Test func multichannelVoiceProcessingExtractsProcessedChannel() throws {
         // Reproduce macOS VPIO 5-channel and 9-channel DiscreteInOrder Float32 formats.
         // Direct AVAudioConverter(from: DiscreteInOrder, to: 16k mono Int16) outputs silence;

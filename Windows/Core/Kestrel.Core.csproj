@@ -12,4 +12,7 @@
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
     <PackageReference Include="System.Numerics.Tensors" Version="10.0.1" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../iOS/App/Planner/SpeechSense.bin" LogicalName="SpeechSense.bin" />
+  </ItemGroup>
 </Project>

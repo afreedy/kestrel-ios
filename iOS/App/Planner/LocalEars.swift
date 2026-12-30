@@ -213,7 +213,8 @@ final class LocalEars: @unchecked Sendable {
     private let microphone: LiveVoice
     private let lock = NSLock()
     private let aec = EchoCanceller()
-    private let vad = VoiceActivityGate()
+    // A click can span two 20 ms frames.
+    private let vad = VoiceActivityGate(minimumOnsetFrames: 3, sense: SpeechSense())
     private var analyzer: SpeechAnalyzer?
     private var input: AsyncStream<AnalyzerInput>.Continuation?
     private var format: AVAudioFormat?, converter: AVAudioConverter?
@@ -386,9 +387,13 @@ final class LocalEars: @unchecked Sendable {
                 if end.ends(quiet: loud, written: written, now: now, text: currentText) {
                     async let better = self.second(for: currentText)
                     let first = await self.read()
-                    let text = await better.map { self.lock.withLock { self.repair }.merge($0, with: first) } ?? first
+                    let whole = await better
+                    let noise = whole == nil && self.second.empty && Self.rehears(first) && SecondHearing.doubtful(first)
+                    let text = noise ? "" : whole.map { self.lock.withLock { self.repair }.merge($0, with: first) } ?? first
                     if text.isEmpty {
                         self.second.handedOver()
+                        self.lock.withLock { self.settled = ""; self.moving = "" }
+                        self.hinted = ""
                         end.nothing(at: now)
                     } else if EarsEnd.hanging(text), !held {
                         self.held = true
@@ -601,7 +606,7 @@ final class LocalEars: @unchecked Sendable {
         case .drop:
             // It only finishes a sentence while more sound comes in. Without any, a
             // request waited until its owner spoke again.
-            if lock.withLock({ finishing }) { feedAnalyzer(effectivePCM) }
+            if lock.withLock({ finishing }) { feedAnalyzer(Data(count: effectivePCM.count)) }
         case .flush(let frames):
             for chunk in frames { feedAnalyzer(chunk) }
             signalEndpoint()

@@ -295,7 +295,8 @@ import os
         }
         if echoes(words, interim: !heard.final) { return }
 
-        state.heard = words
+        // The words are shown once the sentence is whole. Until then they still change.
+        if heard.final { state.heard = words } else if work == nil { state.heard = "" }
         guard heard.final else {
             // Immediate steering from interim words without waiting for finalization or the model.
             if let interimSteer = Steer.read(words) {
