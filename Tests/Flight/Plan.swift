@@ -468,8 +468,17 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         let (gemini, _, asked) = try body(.gemini)
         check(gemini.url?.absoluteString.hasSuffix(":streamGenerateContent?alt=sse") == true && gemini.value(forHTTPHeaderField: "x-goog-api-key") == "KEY" && asked.contains("thinkingLevel"), "gemini")
         check(!(gemini.url?.absoluteString.contains("KEY") ?? true), "a key is never in an address")
+        let (go, goFields, _) = try body(.openCodeGo)
+        check(go.url?.absoluteString == "https://opencode.ai/inference/go/openai/v1/chat/completions" && goFields["model"] as? String == "deepseek-v4.1-flash" && go.value(forHTTPHeaderField: "Authorization") == "Bearer KEY" && go.value(forHTTPHeaderField: "x-opencode-session")?.hasPrefix("ses_") == true && go.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("Kestrel/") == true, "opencode go address")
+        check(goFields["stream"] as? Bool == true && goFields["reasoning_effort"] as? String == "low" && (goFields["messages"] as? [[String: Any]])?.first?["role"] as? String == "system", "opencode go body")
+        let goTurn = ModelTurn(rules: "RULES", messages: [.init(owner: true, "hi")], session: "call-7")
+        let goSession = try ProviderWire.request(.openCodeGo, ProviderSetup(.openCodeGo), key: "KEY", goTurn)
+        check(goSession.value(forHTTPHeaderField: "x-opencode-session") == "ses_call-7", "opencode go keeps one session")
+        let goListRequest = try ProviderWire.list(.openCodeGo, ProviderSetup(.openCodeGo), key: "KEY")
+        check(goListRequest.url?.absoluteString == "https://opencode.ai/inference/go/openai/v1/models" && goListRequest.value(forHTTPHeaderField: "x-opencode-session")?.hasPrefix("ses_") == true, "opencode go model list")
         // Only the open one has an address of its own.
         check(try body(.claude) { $0.base = "https://evil.example" }.0.url?.host() == "api.anthropic.com", "a key goes to its own service only")
+        check(try body(.openCodeGo) { $0.base = "https://evil.example" }.0.url?.host() == "opencode.ai", "a Go key goes to OpenCode only")
         check(try body(.compatible) { $0.base = "http://mac.local:11434/v1/" }.0.url?.absoluteString == "http://mac.local:11434/v1/chat/completions", "at home")
         for (address, fine) in [("http://192.168.1.4:1", true), ("http://10.0.0.2", true), ("http://172.20.0.1", true), ("http://localhost:1", true), ("https://a.example", true),
                                 ("http://a.example", false), ("http://172.40.0.1", false), ("http://8.8.8.8", false), ("http://192.168.1.4.evil.example", false), ("ftp://10.0.0.1", false)] {
@@ -480,13 +489,20 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(read(.claude, #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"b"}}"#) == .text("b") && read(.claude, #"data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"x"}}"#) == nil && read(.claude, "event: ping") == nil, "messages")
         check(read(.gemini, #"data: {"candidates":[{"content":{"parts":[{"text":"t","thought":true},{"text":"c"}]}}]}"#) == .text("c"), "gemini without thoughts")
         check(read(.openRouter, #"data: {"choices":[{"delta":{"content":"d"}}]}"#) == .text("d") && read(.compatible, "data: [DONE]") == .done && read(.openRouter, ": OPENROUTER PROCESSING") == nil, "completions")
+        check(read(.openCodeGo, #"data: {"choices":[{"delta":{"content":"g"}}]}"#) == .text("g") && read(.openCodeGo, "data: [DONE]") == .done, "go completions")
         func fault(_ kind: ProviderKind, _ line: String) -> ProviderFault.Kind? { do { _ = try ProviderWire.read(kind, line); return nil } catch { return (error as? ProviderFault)?.kind } }
         check(fault(.chatGPT, #"data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}"#) == .allowance, "allowance")
         check(fault(.claude, #"data: {"type":"error","error":{"type":"overloaded_error"}}"#) == .busy, "overloaded")
+        check(fault(.openCodeGo, #"data: {"type":"error","error":{"type":"GoUsageLimitError","message":"limit"}}"#) == .allowance, "go stream allowance")
         check(ProviderWire.fault(429, body: Data(#"{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}"#.utf8)).kind == .allowance && ProviderWire.fault(401, body: Data(#"{"detail":"x"}"#.utf8)).kind == .key && ProviderWire.fault(500, body: Data()).kind == .service, "statuses")
+        check(ProviderWire.fault(429, body: Data(#"{"type":"error","error":{"type":"GoUsageLimitError","message":"limit"}}"#.utf8)).kind == .allowance, "go allowance")
         check(!ProviderWire.fault(400, body: Data(#"{"error":{"code":"bad: my secret screen!"}}"#.utf8)).code.contains(" "), "no sentences in a report")
         check(ProviderWire.models(.chatGPT, Data(#"{"models":[{"slug":"a","display_name":"A","visibility":"list"},{"slug":"b","visibility":"hide"}]}"#.utf8)).map(\.id) == ["a"], "plan models")
         check(ProviderWire.models(.gemini, Data(#"{"models":[{"name":"models/g","displayName":"G"}]}"#.utf8)).map(\.id) == ["g"], "gemini models")
+        let goList = Data(#"{"data":[{"id":"seer","name":"Seer","type":"chat","modalities":{"input":["text","image/jpeg"]},"capabilities":{"reasoning":{"effort":["low","high","max"]}}},{"id":"blind","type":"chat","modalities":{"input":["text"]}},{"id":"vector","type":"embedding","modalities":{"input":["text","image/jpeg"]}},{"id":"picker","type":"decision","modalities":{"input":["text","image/png"]}}]}"#.utf8)
+        let goChoices = ProviderWire.choices(.openCodeGo, goList)
+        check(goChoices.map(\.id) == ["seer"] && goChoices.first?.name == "Seer" && (goChoices.first?.efforts ?? []) == ["low", "high", "max"], "go models see and say how they think")
+        check(ProviderWire.models(.openCodeGo, goList).map(\.id) == ["seer"], "go model names")
         var book = ProviderBook(); book.chosen = .claude; book.backup = .mac; book[.claude].model = "x"
         check(try JSONDecoder().decode(ProviderBook.self, from: JSONEncoder().encode(book)) == book && book.order == [.claude, .mac], "saved whole")
     }

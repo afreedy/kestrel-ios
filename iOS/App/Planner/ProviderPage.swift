@@ -176,6 +176,7 @@ private struct ProviderDetail: View {
                         .disabled(secret.isEmpty || working).accessibilityIdentifier("provider.save")
                 } footer: {
                     if kind == .mac { Text("On your computer, open Kestrel Settings, choose Show code under iPhone & iPad, and scan it with this \(DeviceForm.name)’s camera. Or copy the link there and paste it here.") }
+                    if kind == .openCodeGo { Text("In the OpenCode Console, open Go subscription and copy its API key.") }
                 }
             }
             Section("Model") {

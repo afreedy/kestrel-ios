@@ -60,7 +60,7 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 | --- | --- | --- |
 | ChatGPT plan | Your subscription | [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), OpenAI's way for open source apps |
 | Your computer | The Claude Code, Codex and Antigravity accounts signed in to Kestrel there | The bridge below, or [Kestrel for Windows](Windows.md), on the same Wi-Fi or [from anywhere](#from-anywhere) |
-| OpenAI, Claude, Gemini, OpenRouter | Your API account | A key |
+| OpenAI, Claude, Gemini, OpenRouter, OpenCode Go | Your API account | A key |
 | Other server | Nobody, or its owner | An address that speaks OpenAI's chat completions |
 
 There is no direct Claude subscription sign-in. Anthropic doesn't offer one to other apps, so a Claude plan works through Claude Code on your Mac.

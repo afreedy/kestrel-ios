@@ -114,7 +114,7 @@ To keep the bridge running by itself and reach it from any network, see [From an
 
 ### ChatGPT plan, API key or your own server
 
-Choose it under **Your AI**, then sign in, or enter the key or address. These don't need the Mac. They have passed offline tests but haven't been tried on a real iPhone.
+Choose it under **Your AI**, then sign in, or enter the key or address. For **OpenCode Go**, copy the API key from the [OpenCode Console](https://opencode.ai/console). These don't need the Mac. They have passed offline tests but haven't been tried on a real iPhone.
 
 ## 5. Make the first call
 

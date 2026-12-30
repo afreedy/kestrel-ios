@@ -155,16 +155,19 @@ import Foundation
         if kind == .compatible { return "" }
         throw ProviderFault(kind: .key, code: "no-key")
     }
+    private static func listData(_ kind: ProviderKind, _ setup: ProviderSetup, http: URLSession = .shared) async throws -> Data {
+        let (data, response) = try await http.data(for: ProviderWire.list(kind, setup, key: try await key(kind)))
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw ProviderWire.fault(status, body: data) }
+        return data
+    }
     static func models(_ kind: ProviderKind, _ setup: ProviderSetup, http: URLSession = .shared) async throws -> [(id: String, name: String)] {
         if kind == .mac {
             guard let pair = MacPair.saved else { throw ProviderFault(kind: .key, code: "mac-unpaired") }
             for try await answer in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) { if case .models(let list) = answer { return list.map { ($0.id, $0.name) } } }
             return []
         }
-        let (data, response) = try await http.data(for: ProviderWire.list(kind, setup, key: try await key(kind)))
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw ProviderWire.fault(status, body: data) }
-        return ProviderWire.models(kind, data)
+        return ProviderWire.models(kind, try await listData(kind, setup, http: http))
     }
     /// The same with thinking levels, for the page where they are picked.
     static func choices(_ kind: ProviderKind) async throws -> [ModelChoice] {
@@ -173,7 +176,7 @@ import Foundation
             for try await answer in MacLink.ask(pair, kind: "models", nil, model: "", effort: nil) { if case .models(let list) = answer { return list } }
             return []
         }
-        return try await models(kind, ProviderBook.saved[kind]).map { ModelChoice(id: $0.id, name: $0.name, efforts: kind == .gemini ? ["minimal", "low", "medium", "high"] : ["none", "low", "medium", "high"]) }
+        return ProviderWire.choices(kind, try await listData(kind, ProviderBook.saved[kind]))
     }
     /// The quick one of a family, if its name says so.
     nonisolated static func quick(_ models: [(id: String, name: String)]) -> String {

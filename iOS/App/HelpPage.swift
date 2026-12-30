@@ -26,7 +26,7 @@ struct HelpPage: View {
                 HelpTopic(title: "The one-time download",
                     words: "If \(DeviceForm.os) needs Apple’s control files, Kestrel downloads 20.5 MB and installs them. Keep the app open until it finishes. Speak replies also gets its voice once, 28 MB.")
                 HelpTopic(title: "Your AI",
-                    words: "Use Claude Code, Codex or Antigravity on your own Mac or PC, the ChatGPT plan you have, or an API key from OpenAI, Claude, Gemini or OpenRouter. Change it any time in Settings.")
+                    words: "Use Claude Code, Codex or Antigravity on your own Mac or PC, the ChatGPT plan you have, or an API key from OpenAI, Claude, Gemini, OpenRouter or OpenCode Go. Change it any time in Settings.")
                 HelpTopic(title: "Your own VPN",
                     words: "\(DeviceForm.os) runs one VPN at a time, so Kestrel Local replaces yours during a call. Reconnect yours afterward if needed. If your VPN app can return 10.7.0.1 to this \(DeviceForm.name), Kestrel uses it instead and leaves it connected. Clash, sing-box and Surge support this. Fix a problem has the setting.")
                 HelpTopic(title: "Cellular data",
