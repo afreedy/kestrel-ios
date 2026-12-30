@@ -1,0 +1,83 @@
+name: Bug report
+description: Report a crash, wrong action, or setup failure in Kestrel.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Never attach pairing records, bridge links, device identifiers, tokens, API keys, `--log` files, or recordings of private screens.
+        Report security vulnerabilities privately at https://github.com/afreedy/kestrel-ios/security/advisories/new.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - iOS / iPadOS app
+        - Mac app
+        - Windows app
+        - Bridge (Claude Code, Codex, Antigravity)
+        - Away access
+        - Setup or documentation
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Kestrel version and build
+      placeholder: e.g. 1.0-alpha.6 (commit SHA if built from source)
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Device and OS version
+      placeholder: e.g. iPhone 16 Pro on iOS 27.3, Mac on macOS 26.2, or Windows 11 x64
+    validations:
+      required: true
+
+  - type: input
+    id: provider
+    attributes:
+      label: AI provider and connection mode
+      placeholder: e.g. Computer bridge over Wi-Fi, Away access, or direct API key
+    validations:
+      required: false
+
+  - type: input
+    id: error_code
+    attributes:
+      label: Error code shown (if any)
+      placeholder: e.g. MD-31
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Give the smallest sequence of steps that triggers the bug, using synthetic content only.
+      placeholder: |
+        1. Start a call on...
+        2. Say or type...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Actual vs expected behavior
+      placeholder: Describe what happened and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed pairing records, bridge links, tokens, device identifiers, and private screen content from this report.
+          required: true

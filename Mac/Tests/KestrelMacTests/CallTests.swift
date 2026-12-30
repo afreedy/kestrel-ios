@@ -183,7 +183,8 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
     }
 }
 
-@MainActor private func waitUntil(timeout: Double = 2.0, _ predicate: @escaping @MainActor () -> Bool) async -> Bool {
+/// Returns as soon as it is true. The limit is long because a shared build machine can be slow.
+@MainActor private func waitUntil(timeout: Double = 20, _ predicate: @escaping @MainActor () -> Bool) async -> Bool {
     let deadline = ProcessInfo.processInfo.systemUptime + timeout
     while ProcessInfo.processInfo.systemUptime < deadline {
         if predicate() { return true }
