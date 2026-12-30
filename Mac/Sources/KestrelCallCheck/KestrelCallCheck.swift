@@ -14,6 +14,7 @@ import Foundation
 ///     media and media-only checks.
 /// (e) `--voices`: Gets the reply voices if needed, lets each say a sentence into memory, times it and
 ///     checks the words with `MacEars`. Plays one at volume zero. Nothing is audible.
+/// (e) `--noise`: Plays clicks, thumps, typing and short commands to `MacEars`, and fails on any word nobody said.
 /// (f) `--accounts`: Asks every account of a service with several one tiny question, and makes sure one that
 ///     doesn't exist is refused. Prints no names or addresses, and leaves the app's own choice alone.
 @main struct KestrelCallCheck {
@@ -26,6 +27,7 @@ import Foundation
         let runBridgeLifecycle = args.contains("--bridge-lifecycle")
         if args.contains("--voices") { exit(await checkVoices() == 0 ? 0 : 1) }
 
+        if args.contains("--noise") { exit(await checkNoise() == 0 ? 0 : 1) }
         if args.contains("--accounts") { exit(await checkAccounts() == 0 ? 0 : 1) }
 
         var failures = 0
@@ -330,8 +332,119 @@ import Foundation
         }
     }
 
+    // MARK: Noise check
+
+    /// Plays sounds nobody said, and short commands, to the whole pipeline. Not aloud.
+    /// `KESTREL_LOUDNESS_ONLY=1` leaves the speech detector out, to compare, and
+    /// `KESTREL_SPOKEN_ONLY=1` the sounds.
+    private static func checkNoise() async -> Int {
+        print("\n=== (e) Noise Check (silent) ===")
+        let rate = 16_000
+        func hiss(_ seed: UInt64, _ seconds: Double, _ soft: Double, _ shape: (Double) -> Double) -> [Double] {
+            var seed = seed &* 7919 &+ 1, y = 0.0
+            return (0..<Int(seconds * 16_000)).map { i in
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                y += soft * (Double(seed >> 40) / Double(1 << 24) * 2 - 1 - y)
+                return y * shape(Double(i) / 16_000)
+            }
+        }
+        func hum(_ seconds: Double, _ pitch: Double, _ tones: [(Double, Double)]) -> [Double] {
+            (0..<Int(seconds * 16_000)).map { i in
+                let t = Double(i) / 16_000
+                var v = 0.0
+                for h in 1...20 {
+                    let f = pitch * Double(h)
+                    v += tones.reduce(0) { $0 + exp(-pow((f - $1.0) / $1.1, 2)) } * sin(2 * .pi * f * t)
+                }
+                return v * sin(.pi * t / seconds)
+            }
+        }
+        func file(_ url: URL) -> [Double] { ((try? MacEars.loadPCM16(url: url)) ?? []).map(Double.init) }
+
+        // like: close to a voice on purpose. Reported, but not a failure.
+        var kinds: [(name: String, says: String?, like: Bool, sound: (UInt64) -> [Double])] = [
+            ("key click", nil, false, { hiss($0, 0.2, 0.6) { exp(-$0 / 0.01) } }),
+            ("hard key click", nil, false, { hiss($0, 0.2, 0.6) { exp(-$0 / 0.03) } }),
+            ("desk thump", nil, false, { hiss($0, 0.3, 0.05) { exp(-$0 / 0.05) } }),
+            ("typing", nil, false, { hiss($0, 1.5, 0.6) { exp(-$0.truncatingRemainder(dividingBy: 0.156) / 0.015) } }),
+            ("breath", nil, false, { hiss($0, 0.4, 0.5) { sin(.pi * $0 / 0.4) } }),
+            ("cough", nil, false, { hiss($0, 0.25, 0.3) { min(1, $0 / 0.01) * exp(-$0 / 0.08) } }),
+            ("empty room", nil, false, { hiss($0, 1, 0.3) { _ in 0.001 } }),
+            ("hum", nil, true, { hum(0.25, 100 + 12 * Double($0), [(250, 120), (1000, 150)]) }),
+            ("uh", nil, true, { hum(0.2, 105 + 13 * Double($0), [(500, 150), (900, 200)]) }),
+        ]
+        for name in ["Tink", "Pop", "Bottle", "Funk", "Basso", "Purr", "Frog"] {
+            let sound = file(URL(fileURLWithPath: "/System/Library/Sounds/\(name).aiff"))
+            kinds.append(("sound \(name)", nil, false, { _ in sound }))
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-noise-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for phrase in ["No.", "Yes.", "Stop.", "Wait.", "Continue.", "Turn off Wi-Fi.", "Open Safari and go to GitHub."] {
+            var takes = [[Double]]()
+            for voice in ["Samantha", "Daniel", "Karen", "Moira", "Rishi", "Tessa"] {
+                let url = folder.appendingPathComponent("\(voice)-\(takes.count)-\(phrase.count).wav")
+                let say = Process()
+                say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+                say.arguments = ["-v", voice, "-r", "180", "-o", url.path, "--data-format=LEI16@16000", phrase]
+                try? say.run(); say.waitUntilExit()
+                takes.append(file(url))
+            }
+            kinds.append((phrase, phrase, false, { takes[Int($0) % takes.count] }))
+        }
+
+        let loudnessOnly = ProcessInfo.processInfo.environment["KESTREL_LOUDNESS_ONLY"] == "1"
+        struct Outcome: Sendable { let kind: Int, peak: Int, heard: [String], opened: UInt }
+        func takes(_ kind: Int) -> Int { kinds[kind].says == nil ? 3 : 6 }
+        func run(_ kind: Int, _ peak: Int) async -> Outcome {
+            let ears = MacEars(locale: Locale(identifier: "en-US"), gate: loudnessOnly ? VoiceActivityGate(minimumOnsetFrames: 3) : nil)
+            guard let stream = try? await ears.openWithoutMicrophone() else { return Outcome(kind: kind, peak: peak, heard: ["(did not open)"], opened: 0) }
+            let words = HeardCollector()
+            let reader = Task { do { for try await heard in stream { words.add(heard, at: 0) } } catch {} }
+            defer { reader.cancel(); ears.close() }
+            for take in 0..<takes(kind) {
+                let sound = kinds[kind].sound(UInt64(take)), top = sound.map(abs).max() ?? 1
+                let room = { (seed: UInt64, seconds: Double) in hiss(seed, seconds, 0.3) { _ in 120 } }
+                let all = room(UInt64(50 + take), 0.5) + sound.map { $0 / top * Double(peak) } + room(UInt64(90 + take), 1.6)
+                let start = ProcessInfo.processInfo.systemUptime
+                for at in stride(from: 0, to: all.count - 319, by: 320) {
+                    ears.pushPCM16(all[at..<at + 320].map { Int16(max(-32_767, min(32_767, $0))).littleEndian }.withUnsafeBufferPointer { Data(buffer: $0) })
+                    let left = start + Double(at) / Double(rate) - ProcessInfo.processInfo.systemUptime
+                    if left > 0.002 { try? await Task.sleep(for: .seconds(left)) }
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+            return Outcome(kind: kind, peak: peak, heard: words.snapshot().finals.map(\.text), opened: ears.gateStats.transitions)
+        }
+        let spokenOnly = ProcessInfo.processInfo.environment["KESTREL_SPOKEN_ONLY"] == "1"
+        var jobs = kinds.indices.filter { !spokenOnly || kinds[$0].says != nil }.flatMap { kind in [1_500, 8_000].map { (kind, $0) } }.makeIterator()
+        var outcomes = [Outcome]()
+        await withTaskGroup(of: Outcome.self) { group in
+            for _ in 0..<6 { if let (kind, peak) = jobs.next() { group.addTask { await run(kind, peak) } } }
+            while let done = await group.next() {
+                outcomes.append(done)
+                if let (kind, peak) = jobs.next() { group.addTask { await run(kind, peak) } }
+            }
+        }
+        var failures = 0, wrong = 0, noises = 0, right = 0, spoken = 0
+        for one in outcomes.sorted(by: { ($0.kind, $0.peak) < ($1.kind, $1.peak) }) {
+            let kind = kinds[one.kind]
+            var ok = true
+            if let phrase = kind.says {
+                let good = one.heard.filter { wordOverlap(expected: phrase, actual: $0) >= 0.75 }.count
+                spoken += 6; right += min(6, good); ok = good == 6 && one.heard.count == 6
+            } else {
+                noises += 3; wrong += one.heard.count; ok = one.heard.isEmpty || kind.like
+            }
+            if !ok { failures += 1 }
+            print("  \(ok ? "OK  " : "FAIL") \(kind.name) peak=\(one.peak) opened=\(one.opened) heard=\(one.heard)")
+        }
+        print("  Summary: \(wrong) false words from \(noises) noises, \(right)/\(spoken) spoken commands right")
+        return failures
+    }
+
     private static func checkEars() async -> Int {
-        print("\n=== (b) Speech Recognition Audio File Check (9 phrases, silent) ===")
+        print("\n=== (b) Speech Recognition Audio File Check (silent) ===")
         let workDir = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-ears-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
@@ -342,6 +455,7 @@ import Foundation
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         let phrases: [(label: String, text: String)] = [
+            ("reply", "No."),
             ("short", "Stop."),
             ("short", "Wait."),
             ("short", "Continue."),

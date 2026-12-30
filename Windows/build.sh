@@ -22,7 +22,7 @@ cp "$packages"/microsoft.ml.onnxruntime/1.32.0/ThirdPartyNotices.txt "$licenses/
 cp "$packages"/interop.uiautomationclient/10.19041.0/LICENSE.txt "$licenses/UIAutomation-LICENSE.txt"
 cp "$node/LICENSE" "$licenses/Node-LICENSE.txt"
 cp "$away/Away-LICENSES.txt" "$licenses/"
-cp iOS/App/Apache-2.0.txt Docs/Licenses/Windows-libraries.txt Docs/Licenses/Kestrel-fonts-OFL.txt "$licenses/"
+cp iOS/App/Apache-2.0.txt Docs/Licenses/Windows-libraries.txt Docs/Licenses/Kestrel-fonts-OFL.txt Docs/Licenses/Silero-VAD.txt "$licenses/"
 if grep -rqaF "$HOME" "$out"; then echo "The build has your home folder in it:" >&2; grep -rlaF "$HOME" "$out" >&2; exit 1; fi
 (cd build && zip -qr Kestrel-Windows.zip Kestrel-Windows)
 echo "$out.zip"

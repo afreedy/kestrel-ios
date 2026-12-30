@@ -71,7 +71,7 @@ public sealed class ParakeetRewriter : IRewriter, IDisposable
 
 /// <summary>Sound in, sentences out: the echo of Kestrel's own voice taken out, silence held
 /// back, and the end of a sentence judged by its words as well as the silence.</summary>
-public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null, Func<IRewriter?>? careful = null)
+public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null, Func<IRewriter?>? careful = null, SpeechSense? sense = null)
 {
     /// <summary>What apps are called, to write those names right.</summary>
     public NameRepair Names { get; set; } = NameRepair.None;
@@ -82,7 +82,7 @@ public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null, 
     // The sentence so far, and where in it somebody last spoke.
     readonly List<float> sentence = []; int spokenTo, slow; (int Covers, Task<string> Text)? second; const int Longest = 16_000 * 30;
     readonly Func<double> clock = clock ?? (() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency);
-    readonly VoiceActivityGate gate = new(); readonly Channel<Heard> said = Channel.CreateUnbounded<Heard>();
+    readonly VoiceActivityGate gate = new(sense: sense); readonly Channel<Heard> said = Channel.CreateUnbounded<Heard>();
     readonly Channel<short[]> sound = Channel.CreateUnbounded<short[]>(new() { SingleReader = true });
     readonly List<short> rest = []; EarsEnd end; double loud, written, smooth, ambient, levelAt; int ambientFrames, voiced; string text = "", hinted = "";
     volatile bool closed, muted;
@@ -137,7 +137,7 @@ public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null, 
 
         // Speech over music stands out from it, though the gate alone would take it for noise.
         bool over = !(echo.Active && !echo.DoubleTalk) && ambient >= 0.015 && mean > 240 && peak > 850 && (rms > ambient * 1.12 || crest > 2.35);
-        var (pass, speech) = gate.Process(pcm, echo, over);
+        var (pass, speech) = gate.Process(pcm, echo, over); over &= gate.Voice;
         bool voice = ambient >= 0.015 ? (speech || over) && (rms > ambient * 1.15 || crest > 2.35) : speech;
         voiced = voice ? voiced + 1 : 0;
         if (voiced >= 3) loud = now;
@@ -185,7 +185,10 @@ public sealed class Hearing(IRecognizer recognizer, Func<double>? clock = null, 
             if (second is { } old && old.Covers < spokenTo && !old.Text.Wait(Patience)) { slow++; return quick; }
             if (second is null || second.Value.Covers < spokenTo) Begin();
             if (Patience - time.Elapsed is var left && (left <= TimeSpan.Zero || !second!.Value.Text.Wait(left))) { slow++; return quick; }
-            slow = 0; return second!.Value.Text.Result is var better && Fits(better, quick) ? better : quick;
+            slow = 0; var better = second!.Value.Text.Result;
+            // One or two words that aren't in the whole sentence were most likely a noise.
+            if (better.Length == 0 && sense is not null && Steering.Words(quick).Count <= 2) return "";
+            return Fits(better, quick) ? better : quick;
         }
         // It is only ever an improvement, so without it the quick version stands.
         catch (AggregateException) { slow = 3; return quick; }
