@@ -223,7 +223,8 @@ jobs:
 
       - name: Run Mac tests
         working-directory: Mac
-        run: swift test
+        # One at a time: many of them wait on the clock, and this machine has three cores.
+        run: swift test --no-parallel
 
       - name: Build Kestrel.app
         run: |

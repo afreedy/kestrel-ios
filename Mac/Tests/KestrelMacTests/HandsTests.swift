@@ -218,7 +218,13 @@ import Testing
         #expect(clipped == CGRect(x: 180, y: 160, width: 500, height: 460))
     }
 
-    @Test func accurateOCRReadsTextPromptlyWithoutStalling() {
+    /// Apple's precise reader finds nothing in a virtual Mac, such as the ones GitHub runs checks on.
+    static let realMac: Bool = {
+        var virtual: Int32 = 0, size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.hv_vmm_present", &virtual, &size, nil, 0) != 0 || virtual == 0
+    }()
+
+    @Test(.enabled(if: realMac, "needs a real Mac")) func accurateOCRReadsTextPromptlyWithoutStalling() {
         let width = 400, height = 120
         let cs = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
