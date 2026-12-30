@@ -27,7 +27,7 @@ Give it a new code in `FlightFault.swift`, a title of at most 38 characters, one
 - `(cd Away && go vet ./... && go build -o /dev/null .)` checks `kestrel-away` (or use `bash Tools/away.sh go vet ./...` on Apple Silicon macOS).
 - `python3 Tools/hygiene-check.py` checks tracked files for broken symlinks, personal paths, leaked secrets, shell scripts that don't parse, unpinned actions, and `FlightFault.swift` sync with `Docs/Troubleshooting.md`.
 - GitHub Actions runs these on every pull request, except `make ui`, which it only compiles with `bash Tests/Flight/run.sh --build`. It also builds the iPhone app with both extensions and the three downloads the way a release does, with the Mac app signed ad hoc. `main` requires the one check named **All checks**, which fails unless every job passed. List a new job under its `needs` in `.github/workflows/ci.yml`.
-- The macOS jobs use GitHub's `xcode-27` runner. When it has no free Mac they wait in the queue. Rerun a job that never started instead of merging without it.
+- The macOS jobs use GitHub's `xcode-27` runner. GitHub has few of them and cancels a job that waits 15 minutes for one, so there are only two, one for the iPhone and one for the Mac. Rerun a job that never started instead of merging without it.
 - `make ui` creates a disposable iOS 27 simulator and exports screenshots under build/TestFlight. It uses local service doubles and never signs in.
 - `cd Mac && swift test` runs the Mac app's tests. See [Kestrel on a Mac](Mac.md).
 - `make extended` after preparation runs the remaining asset, application name, native preparation and native connection checks. Offline host tests require a populated Cargo cache.

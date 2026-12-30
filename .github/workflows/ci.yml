@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # It ships inside the Mac and Windows apps. "iOS tests" runs it on a Mac.
+        # It ships inside the Mac and Windows apps. "iOS app" runs it on a Mac.
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -126,12 +126,15 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null .
           done
 
-  ios-tests:
-    name: iOS tests
+  # GitHub has few of these Macs and cancels a job that waits 15 minutes for one,
+  # so everything for the iPhone shares one job.
+  ios-app:
+    name: iOS app
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      FLIGHT_FETCH_LOCKED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,23 +147,17 @@ jobs:
       - name: Run host, route and Bridge tests
         run: make test
 
-  ios-app:
-    name: iOS app
-    runs-on: xcode-27
-    timeout-minutes: 60
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-      FLIGHT_FETCH_LOCKED: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Install XcodeGen, Rust and the Metal compiler
         run: |
           command -v xcodegen || brew install --quiet xcodegen
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Build Kestrel.ipa as a release does
+        # See "Windows package" for the home folder.
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          IPA=1 HOME="$(dirname "$GITHUB_WORKSPACE")" bash Tools/personal.sh
 
       - name: Prepare the native library and project
         run: bash Tools/prepare.sh
@@ -181,30 +178,6 @@ jobs:
         run: |
           cargo fetch --locked --manifest-path build/TestFlight/engine/RoamRun/RoamRunDevice/Cargo.toml
           make extended
-
-  ios-package:
-    name: iOS package
-    runs-on: xcode-27
-    timeout-minutes: 60
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-      FLIGHT_FETCH_LOCKED: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install XcodeGen, Rust and the Metal compiler
-        run: |
-          command -v xcodegen || brew install --quiet xcodegen
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-apple-ios
-          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
-
-      - name: Build Kestrel.ipa as a release does
-        # See "Windows package" for the home folder.
-        run: |
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          IPA=1 HOME="$(dirname "$GITHUB_WORKSPACE")" bash Tools/personal.sh
 
   mac-app:
     name: Mac app
@@ -236,7 +209,7 @@ jobs:
   all-checks:
     name: All checks
     if: ${{ always() }}
-    needs: [hygiene, bridge, windows-tests, windows-package, away, ios-tests, ios-app, ios-package, mac-app]
+    needs: [hygiene, bridge, windows-tests, windows-package, away, ios-app, mac-app]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
