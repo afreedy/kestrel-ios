@@ -437,8 +437,8 @@ struct LiveView: View {
         afterSheet = nil
         sheet = nil
         // A page may be closing, or the last call.
-        for _ in 0..<50 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        for _ in 0..<150 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
         }
         guard !guided, idle, page == nil, !showTest else { return }
         model.start()
@@ -453,8 +453,8 @@ struct LiveView: View {
         }
         afterSheet = nil
         sheet = nil
-        for _ in 0..<50 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        for _ in 0..<150 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
         }
         guard !guided, idle, page == nil, !showTest else { return }
         model.pickUpHandoff(id: id)

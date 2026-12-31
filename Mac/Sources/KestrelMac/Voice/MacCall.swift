@@ -153,10 +153,17 @@ import os
         }
 
         // Warm the model and take an initial look concurrently while opening ears.
+        // Skip duplicate look/warm when a handoff or typed request is already queued
+        // so serve() owns the single capture without contending on CPU.
         let rules = rulesProvider()
+        let immediateWork = pendingHandoff != nil || pendingTyped != nil
         warmTask?.cancel()
         warmTask = Task { [weak self] in
             guard let self else { return }
+            if immediateWork {
+                await self.ears.prewarm()
+                return
+            }
             async let warmModel: Void = self.brain.warm(rules: rules)
             async let warmEars: Void = self.ears.prewarm()
             async let firstLook: MacLook? = try? await self.body.planningLook()
@@ -175,9 +182,11 @@ import os
         if let queued = pendingHandoff {
             pendingHandoff = nil
             continueHandoff(queued)
+            await Task.yield()
         } else if let queued = pendingTyped {
             pendingTyped = nil
             say(queued)
+            await Task.yield()
         }
 
         do {
@@ -506,6 +515,11 @@ import os
             early?.cancel(); early = nil
             return
         }
+        if let target = TaskHandoff.directTarget(for: words), (target == .phone || target == .ipad),
+           !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty {
+            early?.cancel(); early = nil
+            return
+        }
         if work == nil, !ends.waiting, body.acceptsLocalCommands,
            !MacDrawing.guidanceOnly(words),
            MacCommand.read(words) != nil || MacRecipes.recall(words, from: recipes) != nil {
@@ -646,6 +660,23 @@ import os
     }
 
     private func serve(_ words: String, promptOverride: String? = nil, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
+        let hasContext = !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty
+        if promptOverride == nil,
+           let directTarget = TaskHandoff.directTarget(for: words),
+           directTarget == .phone || directTarget == .ipad,
+           hasContext {
+            early?.cancel(); early = nil
+            let priorRequests = Array((sessionRequests + unfinished).suffix(6))
+            let draft = TaskHandoff.directDraft(
+                target: directTarget,
+                requests: priorRequests,
+                history: history,
+                recordedSteps: recentSteps,
+                details: body.handoffContextDetails
+            )
+            await executeHandoff(draft, words: words, during: unfinished)
+            return
+        }
         if sessionRequests.last != words {
             sessionRequests.append(words)
             if sessionRequests.count > 6 { sessionRequests.removeFirst(sessionRequests.count - 6) }
@@ -717,8 +748,6 @@ import os
             recipes.result(words, worked: false); recipes.save(to: recipeFile)
             text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
         }
-        await notes.refresh()
-        text += notes.news(after: history)
         var kept = false, answered = false
         defer {
             if kept, !answered { history.append(Self.dropped) }
@@ -736,6 +765,10 @@ import os
         var headway = Headway(at: now), trail = Trail(), lastSteps = [String]()
         var ready = await takeEarly(words)
         early?.cancel(); early = nil
+        // Overlap shared memory refresh with the first screen capture so handoffs and fresh turns don't wait serially.
+        var notesApplied = ready != nil
+        let notesTask: Task<Void, Never>? = ready == nil ? Task { await self.notes.refresh() } : nil
+        defer { notesTask?.cancel() }
 
         while active, !Task.isCancelled {
             if await waited() { headway.rested(at: now) }
@@ -770,6 +803,11 @@ import os
                 let encodeMS = Int((now - encodeStart) * 1000)
                 Self.log.info("jpeg_encode ms=\(encodeMS, privacy: .public) bytes=\(encoded.data.count, privacy: .public) size=\(encoded.width, privacy: .public)x\(encoded.height, privacy: .public)")
                 jpegData = encoded.data
+                if let notesTask, !notesApplied {
+                    await notesTask.value
+                    notesApplied = true
+                    text += notes.news(after: history)
+                }
             }
             headway.sees()
 
@@ -1026,53 +1064,7 @@ import os
                     continue
                 case .handoff(let draft):
                     answered = true
-                    if draft.target == .mac {
-                        tell("You’re already on your Mac.")
-                        return
-                    }
-                    if draft.target == .windows {
-                        tell(HandoffResponse(ok: false, reason: "unsupported", id: nil).userMessage(for: .windows))
-                        return
-                    }
-                    state.step = last.step.told ?? "Hand off to \(draft.target.displayName)"
-                    let requests = Array((sessionRequests + during + [words]).suffix(6))
-                    let package = TaskHandoff.build(
-                        from: draft,
-                        sourceDevice: "Mac",
-                        sourceApp: body.foregroundBundle,
-                        requests: requests,
-                        history: history,
-                        recordedSteps: recentSteps
-                    )
-                    let result: HandoffResponse
-                    do {
-                        result = try await brain.sendHandoff(package)
-                    } catch {
-                        let reason = (error as? ProviderFault)?.code == "mac-slow" ? "timeout" : "unreachable"
-                        result = HandoffResponse(ok: false, reason: reason, id: package.id)
-                    }
-                    guard active, !Task.isCancelled else { return }
-                    if result.ok {
-                        recentSteps.removeAll()
-                        sessionRequests.removeAll()
-                        muted = true
-                        tell(result.userMessage(for: draft.target))
-                        if voice.isSpeaking {
-                            let deadline = now + 8.0
-                            while active, voice.isSpeaking, now < deadline, !Task.isCancelled {
-                                try? await Task.sleep(for: .milliseconds(50))
-                            }
-                            if active, !Task.isCancelled, handoffCloseDelay > 0 {
-                                try? await Task.sleep(for: .milliseconds(350))
-                            }
-                        } else if handoffCloseDelay > 0 {
-                            try? await Task.sleep(for: .seconds(handoffCloseDelay))
-                        }
-                        guard active, !Task.isCancelled else { return }
-                        hangUp()
-                    } else {
-                        tell(result.userMessage(for: draft.target))
-                    }
+                    await executeHandoff(draft, words: words, during: during)
                     return
                 default:
                     break
@@ -1081,6 +1073,57 @@ import os
 
             let sent = !guidance && trace.contains { $0.step.acts }
             text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : "")
+        }
+    }
+
+    private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async {
+        if draft.target == .mac {
+            tell("You’re already on your Mac.")
+            return
+        }
+        if draft.target == .windows {
+            tell(HandoffResponse(ok: false, reason: "unsupported", id: nil).userMessage(for: .windows))
+            return
+        }
+        state.phase = .acting
+        state.step = "Hand off to \(draft.target.displayName)"
+        let requests = Array((sessionRequests + during + [words]).suffix(6))
+        let package = TaskHandoff.build(
+            from: draft,
+            sourceDevice: "Mac",
+            sourceApp: body.foregroundBundle,
+            requests: requests,
+            history: history,
+            recordedSteps: recentSteps
+        )
+        let result: HandoffResponse
+        do {
+            result = try await brain.sendHandoff(package)
+        } catch {
+            let reason = (error as? ProviderFault)?.code == "mac-slow" ? "timeout" : "unreachable"
+            result = HandoffResponse(ok: false, reason: reason, id: package.id)
+        }
+        guard active, !Task.isCancelled else { return }
+        if result.ok {
+            recentSteps.removeAll()
+            sessionRequests.removeAll()
+            muted = true
+            tell(result.userMessage(for: draft.target))
+            if voice.isSpeaking {
+                let deadline = now + 8.0
+                while active, voice.isSpeaking, now < deadline, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                if active, !Task.isCancelled, handoffCloseDelay > 0 {
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+            } else if handoffCloseDelay > 0 {
+                try? await Task.sleep(for: .seconds(handoffCloseDelay))
+            }
+            guard active, !Task.isCancelled else { return }
+            hangUp()
+        } else {
+            tell(result.userMessage(for: draft.target))
         }
     }
 

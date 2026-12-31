@@ -40,7 +40,7 @@ import AVFAudio
     @Published private(set) var installedHere=false
     @Published private(set) var handoffOffer:HandoffOffer?
     private var pendingOfferHandoff:TaskHandoff?
-    private var pendingStartHandoff:TaskHandoff?
+    private var pendingStartHandoffID:String?
     private var activeHandoffStartID:String?
     private var autoStartedHandoffIDs=Set<String>()
     private var handoffCheck:Task<Void,Never>?
@@ -126,6 +126,11 @@ import AVFAudio
         case .mix:RouterCall(setup:.saved)
         }
     }
+    private func prewarmPlanner(){
+        guard brain == .plan else {return}
+        Task { await LocalEars.prewarm() }
+        ModelLine(ProviderBook.saved).prewarm(rules: PlanPrompt.rules(folds: false, device: DeviceForm.name))
+    }
     private var knownPhase="idle"
     init(){
         controls.publish()
@@ -182,11 +187,11 @@ import AVFAudio
                     self.autoStartedHandoffIDs.insert(handoff.id)
                     self.pendingOfferHandoff = nil
                     self.handoffOffer = nil
-                    self.pendingStartHandoff = handoff
+                    self.pendingStartHandoffID = handoff.id
                     self.activeHandoffStartID = handoff.id
                     self.start()
                     if self.phase == .idle {
-                        self.pendingStartHandoff = nil
+                        self.pendingStartHandoffID = nil
                         self.activeHandoffStartID = nil
                     }
                     return
@@ -202,7 +207,8 @@ import AVFAudio
     }
 
     /// Triggered by `mobiledive://handoff?id=...` when the Mac wakes Kestrel remotely.
-    /// Claims directly if a call is already live; otherwise starts automatically.
+    /// Claims directly if a call is already live; otherwise starts immediately without
+    /// waiting on a separate `pending` network roundtrip first.
     func pickUpHandoff(id:String? = nil){
         if phase == .live,let plan = session as? PlanCall,let pair = MacPair.saved {
             let target:TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone
@@ -214,7 +220,23 @@ import AVFAudio
             }
             return
         }
-        if let id,!id.isEmpty { autoStartedHandoffIDs.remove(id) }
+        if let id,!id.isEmpty {
+            if canAutoStartHandoff {
+                handoffCheck?.cancel()
+                autoStartedHandoffIDs.insert(id)
+                pendingOfferHandoff = nil
+                handoffOffer = nil
+                pendingStartHandoffID = id
+                activeHandoffStartID = id
+                start()
+                if phase == .idle {
+                    pendingStartHandoffID = nil
+                    activeHandoffStartID = nil
+                }
+                return
+            }
+            autoStartedHandoffIDs.remove(id)
+        }
         checkHandoff(autoStart: true, expectedID: id)
     }
 
@@ -223,13 +245,13 @@ import AVFAudio
         guard let handoff = pendingOfferHandoff else {return}
         handoffCheck?.cancel()
         autoStartedHandoffIDs.insert(handoff.id)
-        pendingStartHandoff = handoff
+        pendingStartHandoffID = handoff.id
         activeHandoffStartID = handoff.id
         pendingOfferHandoff = nil
         handoffOffer = nil
         start()
         if phase == .idle {
-            pendingStartHandoff = nil
+            pendingStartHandoffID = nil
             activeHandoffStartID = nil
         }
     }
@@ -421,9 +443,14 @@ import AVFAudio
         call=Task{
             do {
                 if !test {
+                    // Overlap speech recognition + planner bridge/pool warmup with local route setup.
+                    prewarmPlanner()
+                    let wasActive = app.applicationState == .active
                     await SessionNotices.requestIfNeeded()
                     try check(id)
-                    try await waitActive(id,limit:8)
+                    if !wasActive || app.applicationState != .active {
+                        try await waitActive(id,limit:8)
+                    }
                 }
                 let data=try PairStore.read()
                 // The owner's own VPN may be the only way to the download, and
@@ -434,7 +461,9 @@ import AVFAudio
                 try await route.start(service:FlightPort.remembered() ?? FlightPort.usual)
                 try check(id)
                 path.mark("route-up")
-                try await waitActive(id,limit:6)
+                if app.applicationState != .active {
+                    try await waitActive(id,limit:6)
+                }
                 try await openLocal(data,id:id,connector:opener,path:path,files:files)
                 try check(id)
                 guard app.applicationState == .active else {throw CancellationError()}
@@ -736,9 +765,9 @@ import AVFAudio
         let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.adapts ? $0:nil},adapts:DeviceForm.pad){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
         handoffOffer=nil;pendingOfferHandoff=nil
-        if let pending = pendingStartHandoff {
-            pendingStartHandoff = nil
-            (service as? PlanCall)?.prepareHandoff(pending)
+        if let pendingID = pendingStartHandoffID {
+            pendingStartHandoffID = nil
+            (service as? PlanCall)?.prepareHandoff(id: pendingID)
         }
         (service as? PlanCall)?.prewarm(folds:driver?.pose?.folds == true,network:!fromControl)
         if fromControl {
@@ -1277,7 +1306,7 @@ import AVFAudio
         frontWatch=nil
         sharing?.cancel();early?.cancel()
         sharing=nil;early=nil
-        pendingStartHandoff=nil
+        pendingStartHandoffID=nil
         activeHandoffStartID=nil
         if !checking {
             let message = code=="quiet" ? "Nothing was asked for \(Int(quietLimit/60)) minutes, so Kestrel stopped sharing your screen." : reason?.message
@@ -1481,7 +1510,7 @@ extension FlightLive {
                     let sent=await hands.issue(.tap(Double(spot.x),Double(spot.y)),before:self.now+1.5)
                     if !said {said=true;self.link?.mark("share-pressed",note:"\(sent)")}
                 } else if !said {unread+=1}
-                try? await Task.sleep(for:.milliseconds(120))
+                try? await Task.sleep(for:.milliseconds(60))
             }
         }
     }

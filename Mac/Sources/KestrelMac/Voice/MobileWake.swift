@@ -24,7 +24,7 @@ struct NoopMobileWake: MobileWaking {
 /// launch Kestrel in the foreground on a paired physical iPhone or iPad over Wi-Fi or USB,
 /// passing `mobiledive://handoff?id=<id>` so pickup happens with zero taps.
 final class DevicectlWake: MobileWaking, @unchecked Sendable {
-    struct Device: Equatable, Sendable {
+    struct Device: Codable, Equatable, Sendable {
         let udid: String
         let name: String
         let target: TaskHandoff.Target
@@ -32,22 +32,49 @@ final class DevicectlWake: MobileWaking, @unchecked Sendable {
         let connected: Bool
     }
 
-    private struct CachedEndpoint: Sendable {
+    private struct CachedEndpoint: Codable, Sendable {
         let device: Device
         let bundleID: String
     }
 
     private static let log = Logger(subsystem: "KestrelMac", category: "handoff-wake")
     private static let xcrunURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    private static let cacheKey = "handoff.wakeCache.v1"
 
-    private let cache = OSAllocatedUnfairLock(initialState: [TaskHandoff.Target: CachedEndpoint]())
+    private let defaults: UserDefaults
+    private let cache: OSAllocatedUnfairLock<[TaskHandoff.Target: CachedEndpoint]>
     private let toolCheck = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let loaded: [TaskHandoff.Target: CachedEndpoint] = defaults.data(forKey: Self.cacheKey)
+            .flatMap { try? JSONDecoder().decode([String: CachedEndpoint].self, from: $0) }
+            .map { dict in
+                var out = [TaskHandoff.Target: CachedEndpoint]()
+                for (raw, value) in dict {
+                    if let target = TaskHandoff.Target(rawValue: raw) { out[target] = value }
+                }
+                return out
+            } ?? [:]
+        self.cache = OSAllocatedUnfairLock(initialState: loaded)
+    }
 
     func warm() {
         Task.detached(priority: .utility) { [self] in
             guard self.hasDevicectl() else { return }
-            _ = self.refresh(for: .phone)
-            _ = self.refresh(for: .ipad)
+            guard let listData = self.runDevicectlJSON(["list", "devices", "--timeout", "5"], timeout: 6.0).json else {
+                return
+            }
+            let targets: [TaskHandoff.Target] = [.phone, .ipad]
+            await withTaskGroup(of: Void.self) { group in
+                for target in targets {
+                    let devices = Self.parseDevices(listData, target: target)
+                    guard !devices.isEmpty else { continue }
+                    group.addTask { [self] in
+                        _ = self.resolveBundle(from: devices, for: target)
+                    }
+                }
+            }
         }
     }
 
@@ -178,12 +205,21 @@ final class DevicectlWake: MobileWaking, @unchecked Sendable {
         guard let listData = runDevicectlJSON(["list", "devices", "--timeout", "5"], timeout: 6.0).json else {
             return nil
         }
-        let devices = Self.parseDevices(listData, target: target)
+        return resolveBundle(from: Self.parseDevices(listData, target: target), for: target)
+    }
+
+    private func resolveBundle(from devices: [Device], for target: TaskHandoff.Target) -> CachedEndpoint? {
         for device in devices {
             let appsRes = runDevicectlJSON(["device", "info", "apps", "--timeout", "8", "--device", device.udid], timeout: 9.0)
             if let appsData = appsRes.json, let bundleID = Self.parseKestrelBundleID(appsData) {
                 let endpoint = CachedEndpoint(device: device, bundleID: bundleID)
-                cache.withLock { $0[target] = endpoint }
+                let snapshot = cache.withLock { map -> [String: CachedEndpoint] in
+                    map[target] = endpoint
+                    return Dictionary(uniqueKeysWithValues: map.map { ($0.key.rawValue, $0.value) })
+                }
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    defaults.set(data, forKey: Self.cacheKey)
+                }
                 Self.log.info("cached \(target.rawValue, privacy: .public) app \(bundleID, privacy: .public)")
                 return endpoint
             }

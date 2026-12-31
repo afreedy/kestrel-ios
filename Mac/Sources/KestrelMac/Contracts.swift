@@ -46,6 +46,8 @@ enum MacOutcome: Equatable, Sendable {
     func runLocal(_ command: MacCommand) async -> MacOutcome
     var foregroundToken: String? { get }
     var foregroundBundle: String? { get }
+    /// Lightweight active app/window details for zero-LLM handoff packaging.
+    var handoffContextDetails: [String] { get }
     /// Where Kestrel's pointer is going, in global top-left points, before each click.
     var onPoint: ((CGPoint, MacPointing) -> Void)? { get set }
 }
@@ -56,6 +58,7 @@ extension MacBodyControl {
     var acceptsLocalCommands: Bool { false }
     var foregroundToken: String? { nil }
     var foregroundBundle: String? { nil }
+    var handoffContextDetails: [String] { [] }
     func runLocal(_ command: MacCommand) async -> MacOutcome {
         guard case .step(let step) = command else { return .held("That command needs the foreground app.") }
         return await run(step)

@@ -180,6 +180,24 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(HandoffResponse(ok: true, status: "queued", target: "ipad").userMessage(for: .ipad).contains("Ready on your iPad"), "queued message names iPad")
         check(HandoffResponse(ok: false, reason: "no_devices").userMessage(for: .phone).contains("No iPhone or iPad is paired"), "no_devices message explains pairing")
         check(HandoffResponse(ok: false, reason: "disabled").userMessage(for: .phone).contains("Turn on Device handoff in Kestrel Settings first"), "Mac disabled message is local")
+
+        // Zero-LLM direct handoff matching
+        check(TaskHandoff.directTarget(for: "Continue on my Mac") == .mac, "direct match continue on Mac")
+        check(TaskHandoff.directTarget(for: "Hey Kestrel, finish this on my iPhone please") == .phone, "direct match finish on iPhone")
+        check(TaskHandoff.directTarget(for: "Actually switch to my iPad instead") == .ipad, "direct match switch to iPad")
+        check(TaskHandoff.directTarget(for: "Can you hand this off to my Mac for me?") == nil, "question mark falls back to planner")
+        check(TaskHandoff.directTarget(for: "Continue on my Mac and fill in my details") == nil, "extra instructions fall back to planner")
+        check(TaskHandoff.directTarget(for: "Open Safari on my Mac") == nil, "new action falls back to planner")
+        check(TaskHandoff.directTarget(for: "Continue") == nil, "bare continue stays steering")
+
+        let directDraft = TaskHandoff.directDraft(
+            target: .mac,
+            requests: ["Find the 9:40 flight to Tokyo"],
+            history: [],
+            recordedSteps: [.init(action: "Open Safari", status: .done), .init(action: "Tap Book", status: .unsure, note: "not confirmed")],
+            details: ["URL: https://example.com"]
+        )
+        check(directDraft.target == .mac && directDraft.goal == "Find the 9:40 flight to Tokyo" && directDraft.done == ["Open Safari"] && directDraft.unsure.count == 1, "directDraft summarizes active context")
     }
 
     /// Stands in for the Mac.

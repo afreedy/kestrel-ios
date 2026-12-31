@@ -101,6 +101,93 @@ struct TaskHandoff: Codable, Equatable, Sendable {
         - Emit handoff as the final line of your plan with no actions after it.
         """
 
+    /// Matches a pure, unambiguous continuation handoff utterance (e.g. "continue on my Mac",
+    /// "finish this on my iPhone", "switch to my iPad") so active tasks swap in milliseconds
+    /// without waiting for an LLM roundtrip. Any request with extra task instructions (like
+    /// "continue on my Mac and fill in my details") returns nil and flows through the planner.
+    static func directTarget(for raw: String) -> Target? {
+        guard !raw.contains("?") else { return nil }
+        var words = raw.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        guard !words.isEmpty else { return nil }
+
+        let leading: Set<String> = ["hey", "ok", "okay", "please", "kestrel", "now", "just", "actually"]
+        while words.count > 1, let first = words.first, leading.contains(first) { words.removeFirst() }
+        if words.count > 2, (words[0] == "can" || words[0] == "could"), words[1] == "you" {
+            words.removeFirst(2)
+        }
+        while words.count > 1, let first = words.first, leading.contains(first) { words.removeFirst() }
+
+        let trailing: Set<String> = ["please", "now", "thanks", "instead"]
+        while words.count > 1, let last = words.last, trailing.contains(last) { words.removeLast() }
+        if words.count > 2, words.suffix(2) == ["for", "me"] || words.suffix(2) == ["thank", "you"] {
+            words.removeLast(2)
+        }
+        while words.count > 1, let last = words.last, trailing.contains(last) { words.removeLast() }
+
+        guard words.count >= 3, let deviceWord = words.last, let target = Target.parse(deviceWord, default: .mac) else {
+            return nil
+        }
+        // Only match explicit device nouns at the end.
+        let validDeviceWords: Set<String> = ["mac", "macbook", "computer", "desktop", "laptop", "phone", "iphone", "mobile", "ipad", "tablet", "windows", "pc"]
+        guard validDeviceWords.contains(deviceWord) else { return nil }
+        words.removeLast()
+
+        if let poss = words.last, poss == "my" || poss == "the" { words.removeLast() }
+        guard let prep = words.last, prep == "on" || prep == "to" else { return nil }
+        words.removeLast()
+        if words.last == "over" { words.removeLast() }
+
+        let prefix = words.joined(separator: " ")
+        let allowed: Set<String> = [
+            "continue", "continue this", "continue it", "continue that", "continue the task", "continue this task",
+            "finish", "finish this", "finish it", "finish that", "finish the task", "finish this task",
+            "hand", "hand off", "hand this", "hand this off", "hand it", "hand it off", "hand that", "hand that off",
+            "handoff", "handoff this", "handoff it", "handoff that",
+            "move", "move this", "move it", "move that", "move the task", "move this task",
+            "switch", "switch this", "switch it", "switch that",
+            "transfer", "transfer this", "transfer it", "transfer that",
+            "pass", "pass this", "pass it", "pass that",
+            "send", "send this", "send it", "send that",
+            "take", "take this", "take it", "take that", "take over",
+            "pick up", "pick this up", "pick it up", "pick that up",
+            "carry on", "keep going", "go on",
+            "do this", "do it", "do that",
+        ]
+        return allowed.contains(prefix) ? target : nil
+    }
+
+    /// Synthesizes a structured handoff draft deterministically from active session context
+    /// so pure handoff commands transfer without an extra LLM turn.
+    static func directDraft(
+        target: Target,
+        requests: [String],
+        history: [ModelTurn.Message],
+        recordedSteps: [StepRecord],
+        details: [String] = []
+    ) -> Draft {
+        let priorRequests = cleanList(requests, maxItems: 6, itemLimit: 260)
+        let lastOwnerTurn = history.reversed()
+            .first(where: { $0.owner })
+            .map { cleanExchangeText($0.text, owner: true) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let goal = priorRequests.last ?? lastOwnerTurn ?? "Continue the current task"
+        let summary = sanitize(goal, limit: 200)
+        let done = cleanList(recordedSteps.filter { $0.status == .done }.suffix(10).map(\.action))
+        let unsure = cleanList(recordedSteps.filter { $0.status == .unsure }.map { step in
+            step.note.map { "\(step.action) (\($0))" } ?? step.action
+        })
+        return Draft(
+            target: target,
+            summary: summary,
+            goal: goal,
+            done: done,
+            left: ["Continue from where the previous device left off on \(target.displayName)"],
+            unsure: unsure,
+            details: cleanList(details, maxItems: 10, itemLimit: 320),
+            caveat: nil
+        )
+    }
+
     static func sanitize(_ text: String, limit: Int) -> String {
         let stripped = text.unicodeScalars.filter { scalar in
             scalar == "\n" || scalar == "\t" || scalar.value >= 0x20

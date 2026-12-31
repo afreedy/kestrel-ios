@@ -13,6 +13,7 @@ import {
 import { serve } from './mac.mjs';
 import { pairedDevices } from './devices.mjs';
 import { handoffBroker, handoffLife, normalizeHandoff } from './handoff.mjs';
+import { Claude } from './claude.mjs';
 
 const mainKey = Buffer.alloc(32, 11);
 
@@ -483,4 +484,43 @@ test('encrypted bridge routes phone -> Mac handoff, blocks remote watch/reply, a
     assert.equal(await runSwift(['--handoff', 'claim', 'phone']), 'claimed:Continue in Messages on iPhone');
     assert.equal(await runSwift(['--handoff', 'claim', 'phone']), 'none');
   }
+});
+
+test('Claude warm pool retains a warm spare for the previous device across iPhone <-> Mac swaps', () => {
+  const claude = new Claude({ command: 'fake' });
+  let nextId = 1;
+  const killed = [];
+  claude.start = (rules, model, effort) => {
+    const id = nextId++;
+    const proc = {
+      id,
+      for: JSON.stringify([rules, model, effort ?? null]),
+      alive: true,
+      kill() { this.alive = false; killed.push(id); },
+    };
+    return proc;
+  };
+
+  // Warm iPhone rules -> 2 spares.
+  claude.warm({ rules: 'IPHONE_RULES', model: 'sonnet', effort: 'low' });
+  assert.equal(claude.spares.length, 2);
+  const iphoneIds = claude.spares.map(p => p.id);
+
+  // Swap to Mac rules -> 2 Mac spares + 1 retained iPhone spare (other iPhone spare killed).
+  claude.warm({ rules: 'MAC_RULES', model: 'sonnet', effort: 'low' });
+  assert.equal(claude.spares.length, 3);
+  assert.equal(claude.spares.filter(p => p.for.includes('MAC_RULES')).length, 2);
+  assert.equal(claude.spares.filter(p => p.for.includes('IPHONE_RULES')).length, 1);
+
+  // Swap back to iPhone -> takes the ALREADY-WARM retained iPhone spare (no cold spawn!).
+  const taken = claude.takeSpare('IPHONE_RULES', 'sonnet', 'low');
+  assert.ok(iphoneIds.includes(taken.id), 'reused retained warm iPhone spare across Mac swap');
+  assert.equal(claude.spares.filter(p => p.for.includes('IPHONE_RULES')).length, 2);
+  assert.equal(claude.spares.filter(p => p.for.includes('MAC_RULES')).length, 1);
+
+  // Introducing a 3rd rules key evicts the oldest secondary key cleanly.
+  claude.warm({ rules: 'IPAD_RULES', model: 'sonnet', effort: 'low' });
+  assert.equal(claude.spares.filter(p => p.for.includes('MAC_RULES')).length, 0);
+  assert.equal(claude.spares.length, 3);
+  assert.ok(killed.length >= 2);
 });

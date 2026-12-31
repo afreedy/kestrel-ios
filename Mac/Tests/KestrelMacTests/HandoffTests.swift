@@ -610,4 +610,46 @@ private func unusedLocalPort() throws -> UInt16 {
         #expect(fallbackRes.status == "queued")
         #expect(fallbackRes.userMessage(for: .ipad).contains("Ready on your iPad"))
     }
+
+    @Test func macCallDirectHandoffSkipsLLMWhenContextExistsAndUsesLLMWhenCold() async throws {
+        let state = CallState()
+        let brain = HandoffFakeBrain()
+        let body = HandoffFakeBody()
+        let voice = HandoffFakeVoice()
+        body.acceptsLocalCommands = false
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: HandoffFakeEars(), voice: voice, handoffCloseDelay: 0)
+        await call.start()
+        defer { call.hangUp() }
+
+        // Turn 1: do real work in the call so active context exists.
+        call.say("Open Safari and find flights to Tokyo")
+        #expect(await waitFor(timeout: 3) { state.reply.contains("Opened Safari") })
+        #expect(brain.turns.count == 1)
+
+        // Turn 2: pure handoff phrase with existing context -> ZERO extra LLM turn!
+        brain.handoffReply = { HandoffResponse(ok: true, status: "launched", target: "iPhone", id: $0.id) }
+        call.say("Continue this on my iPhone")
+        #expect(await waitFor(timeout: 3) { state.phase == .idle && state.reply.contains("Opening Kestrel on your iPhone") })
+        #expect(brain.turns.count == 1, "Pure handoff during an active task must bypass the LLM")
+        let pkg = try #require(brain.sentHandoffs.last)
+        #expect(pkg.target == .phone)
+        #expect(pkg.goal == "Open Safari and find flights to Tokyo")
+
+        // Brand-new call with no prior context: pure handoff phrase still calls LLM to read the screen.
+        let coldState = CallState()
+        let coldBrain = HandoffFakeBrain()
+        coldBrain.handler = { _, _ in
+            AsyncThrowingStream { feed in
+                feed.yield(#"{"do":"handoff","target":"phone","summary":"Continue reading article","goal":"Open current article on iPhone"}"# + "\n")
+                feed.finish()
+            }
+        }
+        let coldCall = MacCall(body: HandoffFakeBody(), state: coldState, brain: coldBrain, ears: HandoffFakeEars(), voice: HandoffFakeVoice(), handoffCloseDelay: 0)
+        await coldCall.start()
+        defer { coldCall.hangUp() }
+        coldCall.say("Continue on my phone")
+        #expect(await waitFor(timeout: 3) { coldState.phase == .idle && coldBrain.sentHandoffs.count == 1 })
+        #expect(coldBrain.turns.count == 1, "Cold call handoff must inspect screen via LLM")
+    }
 }

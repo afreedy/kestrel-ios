@@ -175,6 +175,10 @@ import Foundation
         selectedHandoffID = handoff.id
     }
 
+    func prepareHandoff(id: String) {
+        selectedHandoffID = id
+    }
+
     func continueHandoff(_ handoff: TaskHandoff) {
         guard active else { return }
         let label = handoff.summary.isEmpty ? handoff.goal : handoff.summary
@@ -557,6 +561,11 @@ import Foundation
             early?.cancel(); early = nil
             return
         }
+        if let target = TaskHandoff.directTarget(for: words), target == .mac,
+           !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty {
+            early?.cancel(); early = nil
+            return
+        }
         if work == nil, instantEnabled {
             if PhoneMove.instant(words) != nil || repeatScroll.contains(RouteMemory.key(words)) {
                 early?.cancel(); early = nil
@@ -736,6 +745,22 @@ import Foundation
         // Someone talking in the room mustn't end a request that is under way.
         var during = unfinished
         if during.isEmpty { dive = DiveLog(asked: words) }
+        let hasContext = !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty
+        if promptOverride == nil,
+           let directTarget = TaskHandoff.directTarget(for: words),
+           directTarget == .mac,
+           hasContext {
+            early?.cancel(); early = nil
+            let priorRequests = Array((sessionRequests + during).suffix(6))
+            let draft = TaskHandoff.directDraft(
+                target: .mac,
+                requests: priorRequests,
+                history: history,
+                recordedSteps: recentSteps
+            )
+            await executeHandoff(draft, words: words, during: during)
+            return
+        }
         if sessionRequests.last != words {
             sessionRequests.append(words)
             if sessionRequests.count > 6 { sessionRequests.removeFirst(sessionRequests.count - 6) }
@@ -812,16 +837,25 @@ import Foundation
             if request == nil { request = history.last }
         }
 
+        var notesApplied = route != nil
+        var notesTask: Task<Void, Never>?
         if route == nil {
             shareRoutes()
-            await notes.refresh()
-            if promptOverride == nil, during.isEmpty {
-                let edges = navigationHints(words)
-                counters["navigationHints", default: 0] += edges.count
-                text += NavigationMemory.context(edges)
+            if promptOverride != nil {
+                // Overlap shared memory refresh with the first handoff screenshot.
+                notesTask = Task { await self.notes.refresh() }
+            } else {
+                await notes.refresh()
+                if during.isEmpty {
+                    let edges = navigationHints(words)
+                    counters["navigationHints", default: 0] += edges.count
+                    text += NavigationMemory.context(edges)
+                }
+                text += notes.news(after: history)
+                notesApplied = true
             }
-            text += notes.news(after: history)
         }
+        defer { notesTask?.cancel() }
         if let route {
             guard await outside(after: Self.look), !Task.isCancelled else { return blind() }
             counters["recalled", default: 0] += 1
@@ -871,7 +905,8 @@ import Foundation
             ready = nil
             var image: (full: CGImage, small: Data)?
             if given == nil {
-                if !(now - changedAt >= 0.085 && seenAt >= changedAt) {
+                let skipInitialSettle = promptOverride != nil && !kept
+                if !skipInitialSettle, !(now - changedAt >= 0.085 && seenAt >= changedAt) {
                     // Encode during the remaining settle interval. Only reuse it
                     // if the same screen is still current when the wait ends.
                     let revision = changedAt, token = epoch
@@ -883,6 +918,11 @@ import Foundation
                 guard alive, !Task.isCancelled else { continue }
                 if image == nil { image = await picture() }
                 if image == nil { headway.blind(at: now); await waitFrame(until: now + 0.08); continue }
+                if let notesTask, !notesApplied {
+                    await notesTask.value
+                    notesApplied = true
+                    text += notes.news(after: history)
+                }
             }
             headway.sees()
             hands.saw(given?.image ?? image?.full)
@@ -1056,38 +1096,42 @@ import Foundation
                     text = "The owner didn't ask to end the call. The screen now:"
                     continue
                 case .handoff(let draft):
-                    let title = last.step.told ?? "Hand off to \(draft.target.displayName)"
-                    dive.start(title)
-                    let requests = Array((sessionRequests + during + [words]).suffix(6))
-                    let package = TaskHandoff.build(
-                        from: draft,
-                        sourceDevice: DeviceForm.name,
-                        sourceApp: foregroundBundle?(),
-                        requests: requests,
-                        history: history,
-                        recordedSteps: recentSteps
-                    )
-                    let result = await sendHandoff(package)
-                    guard active, !Task.isCancelled else { return }
-                    dive.end(fine: result.ok)
                     answered = true
-                    if result.ok {
-                        counters["handoff", default: 0] += 1
-                        recentSteps.removeAll()
-                        sessionRequests.removeAll()
-                        tell(result.userMessage(for: draft.target))
-                        await pause(SpeechChoice.aloud ? 1.4 : 0.25)
-                        guard active, !Task.isCancelled else { return }
-                        onHangup?()
-                    } else {
-                        tell(result.userMessage(for: draft.target))
-                    }
+                    await executeHandoff(draft, words: words, during: during)
                     return
                 default: break
                 }
             }
             let sent = trace.last { $0.step.acts } != nil
             text = PlanPrompt.report(trace, still: sent && changedAt < asking, compact: true) + (headway.stalled ? PlanPrompt.stuck : "")
+        }
+    }
+
+    private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async {
+        let title = "Hand off to \(draft.target.displayName)"
+        dive.start(title)
+        let requests = Array((sessionRequests + during + [words]).suffix(6))
+        let package = TaskHandoff.build(
+            from: draft,
+            sourceDevice: DeviceForm.name,
+            sourceApp: foregroundBundle?(),
+            requests: requests,
+            history: history,
+            recordedSteps: recentSteps
+        )
+        let result = await sendHandoff(package)
+        guard active, !Task.isCancelled else { return }
+        dive.end(fine: result.ok)
+        if result.ok {
+            counters["handoff", default: 0] += 1
+            recentSteps.removeAll()
+            sessionRequests.removeAll()
+            tell(result.userMessage(for: draft.target))
+            await pause(SpeechChoice.aloud ? 1.4 : 0.25)
+            guard active, !Task.isCancelled else { return }
+            onHangup?()
+        } else {
+            tell(result.userMessage(for: draft.target))
         }
     }
     /// The last thing it did was checked, or at least changed the screen.
