@@ -239,6 +239,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             : AppCore(
                 state: state,
                 makeCall: { state in
+                    PreciseText.shared.warm()
                     if isAsk {
                         // Spoken replies stay off in `--ask` without modifying the owner's `speak` default.
                         return MacCall(body: MacBody(), state: state, brain: brain, voice: SilentVoice())
@@ -271,7 +272,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         setupComponents()
         setupStatusBar()
         startObservingState()
-        if !demoMode { PreciseText.shared.warm(); MacApps.shared.warm() }
+        if !demoMode { MacBrain.warmPath(); PreciseText.shared.prepare() }
         if !demoMode, askPrompt == nil {
             if let memoryHost { Task { await memoryHost.startHost() } }
             VoiceStore.shared.inCall = { [weak self] in self?.state.live ?? false }

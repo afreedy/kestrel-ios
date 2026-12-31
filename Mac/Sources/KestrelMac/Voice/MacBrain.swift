@@ -24,7 +24,7 @@ enum MacMemoryFault: Error {
 }
 
 /// Talks to the local bridge over 127.0.0.1:8765 using the sealed MacLink channel.
-/// Starts `node Bridge/mac.mjs --quiet` only when nothing answers on the port, and
+/// Starts `node Bridge/mac.mjs --app` only when nothing answers on the port, and
 /// stops only a child process that this instance started. The app keeps that child
 /// for a while after a call, so the next one doesn't start it and sign in again.
 final class MacBrain: MacBrainServing, @unchecked Sendable {
@@ -45,6 +45,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     private let lock = NSLock()
     private var sessionID = UUID().uuidString
     private var child: Process?
+    /// The child's input. It ends when this app does, however that happens, and the bridge with it.
+    private var lifeline: Pipe?
     /// One told to stop, which still answers for a moment.
     private var leaving: Process?
     private var ensureTask: Task<MacPair, Error>?
@@ -395,7 +397,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
                 if await Self.portAnswers(port) { return try readPair() }
                 throw MacBrainFault.startFailed
             }
-            try await Task.sleep(for: .milliseconds(100))
+            try await Task.sleep(for: .milliseconds(10))
         }
         stopOwnedChild()
         throw ProviderFault(kind: .unreachable, code: "mac")
@@ -428,18 +430,24 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
         let process = Process()
         process.executableURL = node
-        process.arguments = [script.path, "--quiet"]
+        // Pictures pass through it. These keep it from holding on to old ones.
+        process.arguments = ["--max-semi-space-size=1", "--optimize-for-size", script.path, "--app"]
         process.currentDirectoryURL = script.deletingLastPathComponent().deletingLastPathComponent()
         var env = ProcessInfo.processInfo.environment
         env["PORT"] = String(port)
         env["KESTREL_BRIDGE_FOLDER"] = keyFile.deletingLastPathComponent().path
-        env["PATH"] = Self.searchPath(node: node)
+        // The shell can take most of a second to say where Claude Code and the others are. Phones and
+        // shared memory don't need them, so the bridge starts without it and is told as soon as it's known.
+        let known = Self.shellAnswered.withLock { $0 }
+        env["PATH"] = Self.searchPath(node: node, shell: known ?? "")
+        env["KESTREL_PATH"] = known == nil ? "later" : nil
         // Only what the owner signed in to in Kestrel, never what else is on this Mac.
         if env["KESTREL_ACCOUNTS"] == nil { env["KESTREL_ACCOUNTS"] = "own" }
         // Loopback works even without Wi-Fi (Bridge/mac.mjs otherwise exits when no en* IPv4 exists).
         if env["HOST_NAME"] == nil { env["HOST_NAME"] = "127.0.0.1" }
         process.environment = env
-        process.standardInput = FileHandle.nullDevice
+        let lifeline = Pipe()
+        process.standardInput = lifeline
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] ended in
@@ -458,18 +466,28 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         let shouldTerminate = lock.withLock { () -> Bool in
             if closed { return true }
             child = process
+            self.lifeline = lifeline
             return false
         }
         if shouldTerminate {
             process.terminate()
             throw CancellationError()
         }
+        if known == nil {
+            Task.detached(priority: .userInitiated) {
+                let order = try? JSONSerialization.data(withJSONObject: ["do": "path", "path": Self.searchPath(node: node)])
+                // A bridge that has ended by now is no reason to end the app.
+                let input = lifeline.fileHandleForWriting
+                _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
+                if let order { try? input.write(contentsOf: order + Data([10])) }
+            }
+        }
         Self.log.info("started owned bridge on port \(self.port, privacy: .public)")
     }
 
     private func stopOwnedChild() {
         let proc: Process? = lock.withLock {
-            defer { child = nil }
+            defer { child = nil; lifeline = nil }
             if let child { leaving = child }
             return child
         }
@@ -507,11 +525,19 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         return nil
     }
 
+    /// Asks the shell early, so a planner doesn't wait for it later.
+    static func warmPath() { Task.detached(priority: .userInitiated) { _ = shellPath } }
     /// An app opened from Finder gets a bare PATH, without the folders Claude Code, Codex and
     /// Antigravity are installed in. The owner's shell knows them. Asked once.
     /// fnm, nvm and others are set up in .zshrc or .bashrc, which only an interactive shell
     /// reads. That can be slow or stuck, so the plain login one is there if it is.
-    static let shellPath: String = [askShell("-ilc", for: 5), askShell("-lc", for: 2)].filter { !$0.isEmpty }.joined(separator: ":")
+    static let shellPath: String = {
+        let path = [askShell("-ilc", for: 5), askShell("-lc", for: 2)].filter { !$0.isEmpty }.joined(separator: ":")
+        shellAnswered.withLock { $0 = path }
+        return path
+    }()
+    /// `shellPath`, for those who won't wait for it.
+    private static let shellAnswered = OSAllocatedUnfairLock<String?>(initialState: nil)
     private static func askShell(_ flags: String, for seconds: Double) -> String {
         let probe = Process(), over = DispatchSemaphore(value: 0)
         // A file, not a pipe: something the shell leaves running would hold a pipe open for good.

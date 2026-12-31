@@ -198,7 +198,20 @@ final class PreciseText: @unchecked Sendable {
 
     func isReady(nonASCII: Bool) -> Bool { lock.withLock { ready.contains(nonASCII) } }
 
-    func warm() {
+    /// macOS keeps what it made for this copy of the app, so only the first launch of one does the long part.
+    /// After that a call warms it, and an app nobody calls doesn't hold it.
+    func prepare(defaults: UserDefaults = .standard, copy: String = PreciseText.copy) {
+        guard defaults.string(forKey: Self.preparedKey) != copy else { return }
+        warm { defaults.set(copy, forKey: Self.preparedKey) }
+    }
+    static let preparedKey = "textReaderPrepared"
+    /// Changes with every build of the app and every macOS.
+    static var copy: String {
+        let file = Bundle.main.executableURL.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        return "\(file?.timeIntervalSince1970 ?? 0) \(ProcessInfo.processInfo.operatingSystemVersionString)"
+    }
+
+    func warm(_ done: (@Sendable () -> Void)? = nil) {
         guard lock.withLock({ let first = !started; started = true; return first }) else { return }
         Task.detached(priority: .utility) { [self] in
             guard let page = Self.page() else { return }
@@ -206,6 +219,7 @@ final class PreciseText: @unchecked Sendable {
                 _ = reader(page, nonASCII)
                 lock.withLock { _ = ready.insert(nonASCII) }
             }
+            done?()
         }
     }
 

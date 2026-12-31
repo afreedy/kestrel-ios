@@ -27,9 +27,12 @@ import Observation
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private lazy var voice = ReplyVoice(folder)
     @ObservationIgnored private var sample: Task<Void, Never>?
+    @ObservationIgnored private var resting: Task<Void, Never>?
+    @ObservationIgnored private let idleLife: Double
 
     init(defaults: UserDefaults = .standard,
-         folder: URL = .applicationSupportDirectory.appending(path: "Kestrel/Voices")) {
+         folder: URL = .applicationSupportDirectory.appending(path: "Kestrel/Voices"), idleLife: Double = 300) {
+        self.idleLife = idleLife
         self.defaults = defaults
         self.folder = folder
         let saved = defaults.string(forKey: Self.speakerKey)
@@ -70,7 +73,17 @@ import Observation
     /// Load it before the first answer needs it.
     func warm() {
         guard state == .ready else { return }
+        rest()
         Task { try? await voice.load(speaker) }
+    }
+    /// Lets go of the loaded voice after a while without a call. The files stay, and the next call loads it again.
+    private func rest() {
+        resting?.cancel()
+        resting = Task { [weak self, idleLife] in
+            repeat { try? await Task.sleep(for: .seconds(idleLife)) } while !Task.isCancelled && self?.inCall() == true
+            guard !Task.isCancelled, let self else { return }
+            self.voice = ReplyVoice(self.folder)
+        }
     }
 
     func canSpeak(language: String) async -> Bool {
@@ -79,6 +92,7 @@ import Observation
     }
     func synthesize(_ text: String, language: String) async -> AsyncThrowingStream<[Float], Error>? {
         guard await canSpeak(language: language) else { return nil }
+        await rest()
         return try? await voice.sound(for: text, language: language, speaker: speaker)
     }
 

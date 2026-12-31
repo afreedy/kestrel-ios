@@ -381,6 +381,25 @@ import Testing
         #expect(later?.first?.words == "Ready")
     }
 
+    /// Preparing takes two seconds of processor time, so a launch does it only for a new copy of the app.
+    @Test func aCopyOfTheAppIsPreparedOnce() async throws {
+        let name = "kestrel-prepare-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        func launch(_ copy: String) async throws {
+            let precise = PreciseText { _, _ in reads.withLock { $0 += 1 }; return [] }
+            precise.prepare(defaults: defaults, copy: copy)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        try await launch("one")
+        #expect(reads.withLock { $0 } == 2)
+        try await launch("one")
+        #expect(reads.withLock { $0 } == 2)
+        try await launch("two")
+        #expect(reads.withLock { $0 } == 4)
+    }
+
     @Test func stalledPreciseReadAfterWarmupDoesNotBlockTheNextAction() async throws {
         let gate = DispatchSemaphore(value: 0), hang = OSAllocatedUnfairLock(initialState: false)
         let precise = PreciseText(limit: 0.1) { _, _ in
