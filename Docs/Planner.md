@@ -52,7 +52,7 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 - A step that was sent is never sent again. If its check fails, the model is told it was sent but not confirmed.
 - A request has no fixed number of steps. It ends when at least twelve answers in a row and a minute changed nothing, when there is no picture for 20 seconds, or after 400 answers.
 - “Done” needs a check that came true or a screen that changed. An answer needs a picture from after the last step.
-- iPhone, iPad and Mac each remember up to 100 completed workflows, including workflows in third-party apps. When the request matches, Kestrel can replay a verified route that starts by opening a named app and uses checked navigation or explicit switch states. Other workflows give the planner the previous UI steps to adapt to the current screen and request. Saved steps omit coordinates, typed text, URLs and final replies. Two consecutive replay failures retire the automatic route and retain the steps as planner context.
+- iPhone, iPad and Mac each remember up to 100 completed workflows, including workflows in third-party apps. When the request matches, Kestrel can replay a verified route that starts by opening a named app and uses checked navigation or explicit switch states. For anything else, the planner gets [learned skills](#learned-skills) as hints. Saved steps omit coordinates, typed text, URLs and final replies. Two consecutive replay failures retire the automatic route and retain the steps as planner context.
 
 ## Services
 
@@ -115,7 +115,39 @@ How it works:
 - Each iPhone and iPad keeps a copy. If the Mac is asleep it still knows what it knew, and delivers anything new when the Mac is back. The Mac has to be reachable for another device to hear about it.
 - Turning it off on the computer stops every device from reading or saving. The file stays, so turning it on again brings everything back.
 
-Windows doesn’t have shared memory yet.
+On Windows, Kestrel can use shared memory too.
+
+## Learned skills
+
+Kestrel gets better at your devices and apps as you use it. A skill is a goal, what is true about it everywhere, and the way to do it on iPhone, iPad, Mac or Windows. What one kind of device learns helps the others with the goal, but each kind has to prove its own steps.
+
+```mermaid
+flowchart LR
+  T[Task ends] --> S[Steps that worked are saved at once]
+  T --> Q[Review waits on disk]
+  Q --> M[Your AI writes a lesson, or says there is none]
+  S --> C[(Main copy on the computer)]
+  M --> C
+  C --> D[Every connected device keeps a copy]
+```
+
+- **Every task that did something is written down.** Code saves the steps of a successful task without asking a model. Then the AI you chose reviews the task in the background and has to give a lesson or say there is none. If it can't answer, the review stays queued and is tried again. This is one extra AI call for each task that acts. The planner can also save a lesson midway with a `learn` step.
+- **Quick commands.** After three clean runs on one kind of device, Kestrel does the task without asking the AI, including requests that differ only in a name or a few words. Each step is still checked. A failure makes it a hint again. Sending, buying or deleting this way needs the recipient or text to be visible on the screen first.
+- **Learn an app.** Say “learn this app” and Kestrel looks around it. While it does, it doesn't type, change switches, buy or send.
+- **What isn't saved.** Passwords, codes and long numbers. Text seen on a screen can't become an instruction. Skills can include names and words from your requests.
+- **Updates.** On Mac, a new version of an app turns its commands back into hints until they work again. iPhone, iPad and Windows only notice a new version of the system.
+
+The computer's copy is a small database, `skills.db`. Each device works from its own local copy, so nothing waits for the network, and what it learns offline is sent later. **Forget** removes a skill everywhere. To see skills or stop sharing them, open **Settings → Learned skills**.
+
+**Join a Windows PC to a Mac.** On the Mac, turn on **iPhone & iPad**, choose **Show code**, then **Copy link**. On the PC, open **Settings → Learned skills** and choose **Paste link**.
+
+**Use the same skills from Claude Code or Codex.** Run this with the path to your copy:
+
+```sh
+claude mcp add kestrel-skills -- node /path/to/Bridge/skills-mcp.mjs
+```
+
+It adds `find_skills`, `save_skill` and `report_skill`. Kestrel asks those agents to report back, but can't make them.
 
 ## Navigation memory
 
@@ -125,7 +157,7 @@ With Shared memory on, iPhone and iPad exchange learned moves and exact routes t
 
 ## What is shared
 
-Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. Remembered routes stay on your devices.
+Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. It gets the learned skills that fit your request, and after a task, the steps to review. Remembered routes stay on your devices.
 
 ## Checks
 
