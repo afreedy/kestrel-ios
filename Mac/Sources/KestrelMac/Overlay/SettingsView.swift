@@ -28,6 +28,9 @@ struct SettingsView: View {
     @State private var memoryEnabled: Bool
     @State private var updatingMemory = false
     @State private var memoryNotice = ""
+    @State private var handoffEnabled: Bool
+    @State private var updatingHandoff = false
+    @State private var handoffNotice = ""
 
     init(
         hotKeyManager: HotKeyManager,
@@ -42,6 +45,7 @@ struct SettingsView: View {
         self.desk = desk
         self.memoryHost = memoryHost
         _memoryEnabled = State(initialValue: memoryHost?.sharedMemoryEnabled == true)
+        _handoffEnabled = State(initialValue: memoryHost?.handoffEnabled == true)
         _accounts = State(initialValue: desk.saved())
         self.onShortcutChanged = onShortcutChanged
         self.onOpenPermissions = onOpenPermissions
@@ -209,6 +213,35 @@ struct SettingsView: View {
                     }
                     .disabled(updatingMemory)
                     if let desk = memoryHost.desk { settingsCard(title: "Learned skills") { SkillsCard(brain: memoryHost, desk: desk) } }
+                    settingsCard(title: "Device handoff") {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Continue tasks across Mac, iPhone & iPad")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(MacFlightPalette.ink)
+                                Text("Off by default. Lets you hand tasks back and forth between this Mac and a paired iPhone or iPad.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(MacFlightPalette.detail)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Toggle("Device handoff", isOn: Binding(get: { handoffEnabled }, set: { enable in
+                                changeHandoff(memoryHost) { try await memoryHost.setHandoff(enable) }
+                            }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .tint(MacFlightPalette.good)
+                            .accessibilityIdentifier("handoff.enabled")
+                        }
+                        if !handoffNotice.isEmpty {
+                            Text(handoffNotice)
+                                .font(.system(size: 12))
+                                .foregroundStyle(MacFlightPalette.detail)
+                                .padding(.top, 8)
+                                .accessibilityIdentifier("handoff.status")
+                        }
+                    }
+                    .disabled(updatingHandoff)
                 }
 
                 settingsCard(title: "Voice & startup") {
@@ -333,6 +366,20 @@ struct SettingsView: View {
             }
             memoryEnabled = brain.sharedMemoryEnabled
             updatingMemory = false
+        }
+    }
+
+    private func changeHandoff(_ brain: MacBrain, work: @escaping @MainActor () async throws -> Void) {
+        updatingHandoff = true
+        handoffNotice = ""
+        Task {
+            do { try await work() }
+            catch {
+                handoffNotice = error is MacBrainFault ? brain.explain(error)
+                    : "Couldn’t turn on device handoff. If an older bridge is running, update it or quit it and try again."
+            }
+            handoffEnabled = brain.handoffEnabled
+            updatingHandoff = false
         }
     }
 

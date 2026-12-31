@@ -352,7 +352,8 @@ enum MacLink {
                     }
                     return
                 } catch {
-                    if attempt == 0 && reused && !(error is CancellationError) {
+                    // Only a broken connection is closed. A slow answer says nothing about the other streams on it.
+                    if attempt == 0, reused, !Task.isCancelled, (error as? ProviderFault)?.kind == .unreachable {
                         mux.close()
                         continue
                     }
@@ -366,14 +367,26 @@ enum MacLink {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
-                    let memory = ["memory", "skills", "pair"].contains(kind)
-                    let accounts = memory ? [:] : MacAccounts.saved.chosen
+                    let control = ["memory", "skills", "pair", "handoff", "handoff-watch", "handoff-reply"].contains(kind)
+                    let accounts = control ? [:] : MacAccounts.saved.chosen
+                    let firstTimeout: Double = switch kind {
+                    case "memory", "skills", "pair", "handoff-reply": 5
+                    case "handoff": 12
+                    case "handoff-watch": 10
+                    default: 75
+                    }
+                    let nextTimeout: Double = switch kind {
+                    case "memory", "skills", "pair", "handoff-reply": 5
+                    case "handoff": 12
+                    case "handoff-watch": 45
+                    default: 40
+                    }
                     for attempt in 0..<2 {
                         let (mux, reused) = try await acquire(pair)
                         try Task.checkCancellation()
                         var received = 0
                         do {
-                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, accounts: accounts, rules: nil, firstTimeout: memory ? 5 : 75, nextTimeout: memory ? 5 : 40)
+                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, accounts: accounts, rules: nil, firstTimeout: firstTimeout, nextTimeout: nextTimeout)
                             for try await answer in stream {
                                 received += 1
                                 lastWay.withLock { $0 = mux.way }
@@ -383,6 +396,8 @@ enum MacLink {
                                     return
                                 }
                             }
+                            // A stream nobody waits for any more just ends. The connection is fine, and others are using it.
+                            try Task.checkCancellation()
                             throw ProviderFault(kind: .unreachable, code: "mac-cut")
                         } catch {
                             let retryable = attempt == 0 && reused && received == 0 && !(error is CancellationError) && {

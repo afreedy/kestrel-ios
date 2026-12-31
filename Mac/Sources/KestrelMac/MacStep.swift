@@ -32,14 +32,14 @@ struct MacStep: Equatable, Sendable {
         /// A skill for every device, as the line it was written in.
         case learn(String)
         // These end a request.
-        case ask(String), answer(String), done(String), ignore, hangUp(String)
+        case ask(String), answer(String), done(String), ignore, hangUp(String), handoff(TaskHandoff.Draft)
     }
     var act: Act
     var check: Check?
     var line = ""
     var replay = false
 
-    var ends: Bool { switch act { case .ask, .answer, .done, .ignore, .hangUp: true; default: false } }
+    var ends: Bool { switch act { case .ask, .answer, .done, .ignore, .hangUp, .handoff: true; default: false } }
     var acts: Bool { switch act { case .open, .url, .click, .set, .type, .keys, .menu, .scroll, .drag: true; default: false } }
 
     var draws: Bool {
@@ -171,6 +171,29 @@ struct MacStep: Equatable, Sendable {
         case "done": act = .done(String((words("text") ?? "").prefix(4000)))
         case "ignore": act = .ignore
         case "hangup": act = .hangUp(words("heard") ?? "")
+        case "handoff":
+            guard let target = TaskHandoff.Target.parse(words("target"), default: .phone) else {
+                throw Refused(why: "handoff target must be phone, ipad, mac or windows.")
+            }
+            func list(_ key: String) -> [String] {
+                (body[key] as? [String] ?? []).compactMap {
+                    let clean = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return clean.isEmpty ? nil : String(clean.prefix(320))
+                }.prefix(20).map { $0 }
+            }
+            let summary = words("summary") ?? words("goal")
+            let goal = words("goal") ?? summary
+            guard let summary, let goal else { throw Refused(why: "handoff needs summary or goal.") }
+            act = .handoff(TaskHandoff.Draft(
+                target: target,
+                summary: String(summary.prefix(280)),
+                goal: String(goal.prefix(500)),
+                done: list("done"),
+                left: list("left"),
+                unsure: list("unsure"),
+                details: list("details"),
+                caveat: words("caveat").map { String($0.prefix(360)) }
+            ))
         default: throw Refused(why: "There is no such step.")
         }
         var check: Check?
@@ -213,6 +236,7 @@ struct MacStep: Equatable, Sendable {
         case .remember: return "Remember that"
         case .forget: return "Forget that"
         case .learn: return "Learn that"
+        case .handoff(let draft): return "Hand off to \(draft.target.displayName)"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
         }
     }

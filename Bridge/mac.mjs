@@ -21,6 +21,7 @@ import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
 import { SkillStore } from './skills.mjs';
 import { Peer } from './peer.mjs';
+import { handoffBroker } from './handoff.mjs';
 import { pairedDevices } from './devices.mjs';
 import { awayAddress } from './away.mjs';
 import { signIns } from './signin.mjs';
@@ -43,7 +44,7 @@ let planned = 0;
  * `away` gives the internet address the phone is told, an empty one once it is off, or nothing. `outside` is for the door
  * that faces it. `reach` turns that address on and off.
  */
-export function serve(key, engines, { log = () => {}, used = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, skills, devices, link, reach, sign, ready } = {}) {
+export function serve(key, engines, { log = () => {}, used = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, handoff, skills, devices, link, reach, sign, ready } = {}) {
   const unknown = new Set(), resting = new Map();
   let busy = 0;
   const server = createServer(socket => {
@@ -194,6 +195,29 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
     const keep = ask.keep === true;
     // Removed, or a code that was used or ran out.
     if (who.kind === 'gone' || (who.kind === 'code') !== (ask.kind === 'pair')) { say({ error: 'key' }); return false; }
+    // Local desktop app subscribes to incoming device handoffs without occupying an inference slot.
+    if (ask.kind === 'handoff-watch') {
+      if (outside || who.kind !== 'main' || !handoff) { say({ error: 'service' }); return keep; }
+      let finishWatch;
+      const done = new Promise(go => { finishWatch = go; });
+      const cleanup = handoff.watch(event => say({ text: JSON.stringify(event) }), signal, finishWatch);
+      const onAbort = () => finishWatch();
+      signal.addEventListener('abort', onAbort, { once: true });
+      say({ text: JSON.stringify({ event: 'ready', enabled: handoff.enabled() }) });
+      const heartbeat = setInterval(() => {
+        if (!signal.aborted) say({ text: JSON.stringify({ event: 'ping' }) });
+      }, 20_000);
+      heartbeat.unref?.();
+      try {
+        await done;
+        if (!signal.aborted) say({ done: true });
+      } finally {
+        clearInterval(heartbeat);
+        signal.removeEventListener('abort', onAbort);
+        cleanup();
+      }
+      return keep && !signal.aborted;
+    }
     if (busy >= most) { say({ error: 'busy' }); return keep; }
     busy++;
     const start = Date.now();
@@ -228,6 +252,29 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
       } else if (ask.kind === 'skills') {
         if (!skills) throw new Error('service');
         say({ text: skills.exchange(ask.messages?.[0]?.text) });
+      } else if (ask.kind === 'handoff') {
+        if (!handoff) throw new Error('service');
+        const body = JSON.parse(ask.messages?.[0]?.text || '{}');
+        const fromMain = !outside && who.kind === 'main';
+        if (body.op === 'status') {
+          say({ text: JSON.stringify(handoff.status()) });
+        } else if (body.op === 'send') {
+          const result = await handoff.send(body.handoff, { fromDeviceId: who.id ?? who.kind, fromMain, token: body.token, signal });
+          if (!signal.aborted) say({ text: JSON.stringify(result) });
+        } else if (body.op === 'pending') {
+          say({ text: JSON.stringify(handoff.pending({ target: body.target })) });
+        } else if (body.op === 'claim') {
+          say({ text: JSON.stringify(handoff.claim({ id: body.id, target: body.target, token: body.token })) });
+        } else if (body.op === 'cancel') {
+          say({ text: JSON.stringify(handoff.cancel({ id: body.id, target: body.target })) });
+        } else {
+          throw new Error('service');
+        }
+      } else if (ask.kind === 'handoff-reply') {
+        // Only the Kestrel app on this computer may accept or refuse an incoming handoff.
+        if (outside || who.kind !== 'main' || !handoff) throw new Error('service');
+        const body = JSON.parse(ask.messages?.[0]?.text || '{}');
+        say({ text: JSON.stringify(handoff.reply(body)) });
       } else if (ask.kind === 'accounts') {
         const all = await Promise.all(Object.entries(engines).map(async ([name, engine]) => (await engine.accounts?.(true).catch(() => []) ?? []).map(a => ({ maker: name, service: makers[name] ?? name, id: a.id, name: a.name, email: a.email, plan: a.plan }))));
         say({ accounts: all.flat() });
@@ -252,6 +299,7 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
         const [name, ...model] = String(ask.model).split(':'), engine = Object.hasOwn(engines, name) ? engines[name] : null;
         if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !Array.isArray(ask.messages) || !ask.messages.length || !(ask.session == null || (typeof ask.session === 'string' && /^[\w-]{1,64}$/.test(ask.session)))) throw new Error('model');
         planned = Date.now(); used();
+        if (who.kind !== 'main') handoff?.deviceActive(who.id ?? who.kind);
         for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model: model.join(':'), effort: ask.effort, account: account(name), session: ask.session }, signal)) {
           if (signal.aborted) break;
           first ||= Date.now() - start;
@@ -338,8 +386,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const used = () => { if (app) tell({ used: true }); };
   // The door that faces the internet. The same `door`, so a question used at one can't be used again at the other.
   let outer, server;
+  const handoff = handoffBroker(folder, { hasDevices: () => devices.list().length > 0, log: line => log(`handoff: ${line}`) });
   const openOuter = (at = 0) => outer ??= new Promise((go, no) => {
-    const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, skills, devices, ready });
+    const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, handoff, skills, devices, ready });
     facing.on('error', error => { outer = undefined; no(error); });
     facing.listen(at, '127.0.0.1', () => go(facing.address().port));
   });
@@ -354,7 +403,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (!at) throw new Error('network');
     return `mobiledive://mac?h=${encodeURIComponent(at)}&p=${port}&k=${devices.code().key}&i=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
   };
-  server = serve(key, engines, { log, used, away: () => reach.told(), door, memory, skills, devices, link, reach, sign, ready });
+  server = serve(key, engines, { log, used, away: () => reach.told(), door, memory, handoff, skills, devices, link, reach, sign, ready });
   if (fixed) {
     const at = Number(process.env.AWAY_PORT || port + 1);
     openOuter(at).catch(error => { console.error(`Away port ${at}: ${error.message}`); process.exit(1); });

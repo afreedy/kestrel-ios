@@ -25,7 +25,44 @@ import Foundation
     private let notes: SharedMemory
     /// What Kestrel learned to do, here or on another device.
     private let skills: SkillDesk
-    init(book: ProviderBook = .saved, notes: SharedMemory = .phone, skills: SkillDesk = .phone) { line = ModelLine(book); self.notes = notes; self.skills = skills }
+    private let sendHandoff: @Sendable (TaskHandoff) async -> HandoffResponse
+    private let claimHandoff: @Sendable (String?) async -> TaskHandoff?
+    private static let liveHandoff: @Sendable (TaskHandoff) async -> HandoffResponse = { package in
+        guard let pair = MacPair.saved else {
+            return HandoffResponse(ok: false, reason: "unpaired", id: package.id)
+        }
+        do {
+            return try await HandoffClient.send(package, through: pair)
+        } catch {
+            let reason = (error as? ProviderFault)?.code == "mac-slow" ? "timeout" : "unreachable"
+            return HandoffResponse(ok: false, reason: reason, id: package.id)
+        }
+    }
+    private static let liveClaimHandoff: @Sendable (String?) async -> TaskHandoff? = { id in
+        guard let pair = MacPair.saved else { return nil }
+        let target: TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone, token = UUID().uuidString
+        // Going Home can cut the connection just then. The token gets the same answer again, so a
+        // claim that did arrive isn't lost with its reply.
+        for attempt in 0..<3 {
+            do { return try await HandoffClient.claim(id: id, target: target, token: token, through: pair).handoff }
+            catch { if id == nil || Task.isCancelled { return nil } }
+            try? await Task.sleep(for: .milliseconds(250 * (attempt + 1)))
+        }
+        return nil
+    }
+    init(
+        book: ProviderBook = .saved,
+        notes: SharedMemory = .phone,
+        skills: SkillDesk = .phone,
+        sendHandoff: @escaping @Sendable (TaskHandoff) async -> HandoffResponse = PlanCall.liveHandoff,
+        claimHandoff: @escaping @Sendable (String?) async -> TaskHandoff? = PlanCall.liveClaimHandoff
+    ) {
+        line = ModelLine(book)
+        self.notes = notes
+        self.skills = skills
+        self.sendHandoff = sendHandoff
+        self.claimHandoff = claimHandoff
+    }
 
     var valid: (() -> Bool)?
     var clear: (() -> Bool)?
@@ -65,6 +102,7 @@ import Foundation
             for _ in 0..<20 {
                 guard let self, active else { return }
                 let known = await names?() ?? []
+                if !known.isEmpty { installed = known }
                 if !known.isEmpty { ears.expect(known + (await PeopleNames.all())); return }
                 await pause(1)
             }
@@ -93,9 +131,22 @@ import Foundation
         // Where the time goes, for the report: the steps here and the model below.
         counters["stepMS", default: 0] += Int((now - start) * 1000)
         counters["steps", default: 0] += 1
+        recordStep(step, outcome)
         note(Self.kind(step.act) + (step.check == nil ? "" : "+check") + (outcome.fine ? "" : " failed"), since: start)
         if told != nil { dive.end(fine: outcome.fine) }
         return outcome
+    }
+
+    private func recordStep(_ step: PlanStep, _ outcome: PlanExecutor.Outcome) {
+        guard step.acts, let label = step.told else { return }
+        let status: TaskHandoff.StepStatus = switch outcome {
+        case .did, .already: .done
+        case .held: .notDone
+        case .unsure: .unsure
+        }
+        let detail = outcome.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        recentSteps.append(.init(action: label, status: status, note: detail.isEmpty ? nil : detail))
+        if recentSteps.count > 30 { recentSteps.removeFirst(recentSteps.count - 30) }
     }
 
     private var capture: PhoneCapture?
@@ -116,7 +167,16 @@ import Foundation
 
     /// Said, planned and done, in words. Only the newest picture is ever sent.
     private(set) var history = [ModelTurn.Message]()
+    /// Deterministic step log and verbatim requests kept for task handoff.
+    private var recentSteps = [TaskHandoff.StepRecord]()
+    private var sessionRequests = [String]()
+    private var selectedHandoffID: String?
+    /// The handoff this call picked up. It goes along when the task moves again.
+    private var inherited: TaskHandoff?
+    /// What the apps here are called, once known.
+    private var installed = [String]()
     private var memory = RouteMemory.load()
+    private var hasContext: Bool { !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty || inherited != nil }
     private var work: Task<Void, Never>?
     private var workedAt = 0.0, ignored = false
     /// A task that was told to wait can be forgotten like any other call.
@@ -126,6 +186,29 @@ import Foundation
     private(set) var timings = [String]()
 
     // MARK: Line
+
+    func prepareHandoff(_ handoff: TaskHandoff) {
+        selectedHandoffID = handoff.id
+    }
+
+    func prepareHandoff(id: String) {
+        selectedHandoffID = id
+    }
+
+    func continueHandoff(_ handoff: TaskHandoff) {
+        // Opening Kestrel again for the same task mustn't start it over.
+        guard active, inherited?.id != handoff.id else { return }
+        // The owner may have started talking first. That belongs to the task, and is no reason to drop it.
+        let since = sessionRequests + job.filter { !sessionRequests.contains($0) }
+        inherited = handoff
+        let label = handoff.summary.isEmpty ? handoff.goal : handoff.summary
+        onHeard?("From \(handoff.sourceDevice): \(label)")
+        spoken.removeAll()
+        ends.moved()
+        quietAt = now
+        tell(handoff.pickupAnnouncement)
+        begin(handoff.goal, promptOverride: handoff.continuationPrompt(installed: installed, since: since), canActLocally: false)
+    }
 
     /// Pre-warms on-device speech recognition and (when allowed) the chosen
     /// model/Mac bridge while the owner is dismissing the sharing panel.
@@ -163,6 +246,21 @@ import Foundation
                     }
                     capture.setCaptureActive(false)
                     try await onConnected?()
+                    if earlier == nil {
+                        let requestedID = selectedHandoffID
+                        selectedHandoffID = nil
+                        Task { @MainActor [weak self] in
+                            guard let self, self.active else { return }
+                            if requestedID != nil { Task { [weak self] in if let known = await self?.names?(), !known.isEmpty { self?.installed = known } } }
+                            if let claimed = await self.claimHandoff(requestedID) {
+                                guard self.active else { return }
+                                self.continueHandoff(claimed)
+                            } else if requestedID != nil {
+                                guard self.active, self.work == nil else { return }
+                                self.tell("I couldn’t get that task from your Mac. It may have expired.")
+                            }
+                        }
+                    }
                 }
                 learnNames(ears)
                 for try await heard in words {
@@ -200,9 +298,19 @@ import Foundation
         fastReading = nil
         cachedControls = nil
         cachedPhoto = nil
+        recentSteps.removeAll()
+        sessionRequests.removeAll()
+        selectedHandoffID = nil
+        inherited = nil
         line.close()
     }
-    func resume(after previous: any PhoneCall) { history = (previous as? PlanCall)?.history ?? [] }
+    func resume(after previous: any PhoneCall) {
+        let prior = previous as? PlanCall
+        history = prior?.history ?? []
+        recentSteps = prior?.recentSteps ?? []
+        sessionRequests = prior?.sessionRequests ?? []
+        inherited = prior?.inherited
+    }
 
     // MARK: From FlightLive
 
@@ -476,6 +584,10 @@ import Foundation
             early?.cancel(); early = nil
             return
         }
+        if TaskHandoff.directTarget(for: words) == .mac, hasContext {
+            early?.cancel(); early = nil
+            return
+        }
         if work == nil, instantEnabled {
             if PhoneMove.instant(words) != nil || repeatScroll.contains(RouteMemory.key(words)) {
                 early?.cancel(); early = nil
@@ -547,10 +659,11 @@ import Foundation
     }
     /// The request being worked on, and what was heard since it began.
     private var job = [String]()
-    private func begin(_ words: String, canActLocally: Bool = true) {
+    private func begin(_ words: String, promptOverride: String? = nil, canActLocally: Bool = true) {
         epoch &+= 1
         work?.cancel()
-        let before = work, ahead = ahead, unfinished = work == nil ? [] : job, waiting = dive.paused
+        if promptOverride != nil { early?.cancel(); early = nil }
+        let before = work, ahead = promptOverride == nil ? ahead : nil, unfinished = work == nil ? [] : job, waiting = dive.paused
         heldUntil = 0
         wakeUnheldWaiters()
         capture?.setCaptureActive(true)
@@ -565,7 +678,7 @@ import Foundation
             if !alive, unfinished.isEmpty { dive = DiveLog(asked: words) }
             guard await outside(after: 0) else { return blind() }
             await follow()
-            await serve(words, ahead: ahead, during: unfinished, waiting: waiting, canActLocally: canActLocally)
+            await serve(words, promptOverride: promptOverride, ahead: ahead, during: unfinished, waiting: waiting, canActLocally: canActLocally)
             guard !Task.isCancelled else { return }
             if ignored { dive = DiveLog() } else { workedAt = now; dive.over = true }
             work = nil
@@ -665,10 +778,35 @@ import Foundation
         history = ModelTurn.shortened(history, keeping: nil)
     }
 
-    private func serve(_ words: String, ahead: (app: String, done: Task<Bool, Never>)?, during unfinished: [String], waiting: Bool, canActLocally: Bool) async {
+    private func serve(_ words: String, promptOverride: String? = nil, ahead: (app: String, done: Task<Bool, Never>)?, during unfinished: [String], waiting: Bool, canActLocally: Bool) async {
         // Someone talking in the room mustn't end a request that is under way.
         var during = unfinished
         if during.isEmpty { dive = DiveLog(asked: words) }
+        if promptOverride == nil,
+           let spoken = TaskHandoff.spoken(words),
+           spoken.target == .mac,
+           hasContext {
+            early?.cancel(); early = nil
+            let draft = TaskHandoff.directDraft(
+                target: .mac,
+                requests: sessionRequests + during,
+                history: history,
+                recordedSteps: recentSteps,
+                unfinished: during,
+                extra: spoken.extra,
+                inherited: inherited
+            )
+            if await executeHandoff(draft, words: words, during: during) || during.isEmpty { return }
+            // It stays here, so what it was in the middle of goes on.
+            guard active, !Task.isCancelled else { return }
+            await serve(during.last ?? words, promptOverride: PlanPrompt.carryOn(during), ahead: nil, during: during, waiting: false, canActLocally: false)
+            return
+        }
+        // A task from another device brings its own requests along.
+        if promptOverride == nil, sessionRequests.last != words {
+            sessionRequests.append(words)
+            if sessionRequests.count > 12 { sessionRequests.remove(at: 1) }
+        }
         let hands = PlanExecutor(self), started = quietAt > 0 ? quietAt : now
         var all: Trace = []
         var navigator = NavigationMemory.Cursor()
@@ -697,10 +835,12 @@ import Foundation
         if instant, standalone, route == nil,
            let gesture = scroll.map(PhoneMove.scrollGesture) ?? PhoneMove.instant(words) {
             early?.cancel(); early = nil
+            let step = PlanStep(act: { if case .open(let app) = gesture { .open(app) } else { .move([gesture]) } }())
             if await perform(gesture) {
                 dive = DiveLog(asked: words)
-                dive.start(PlanStep(act: { if case .open(let app) = gesture { .open(app) } else { .move([gesture]) } }()).told ?? words)
+                dive.start(step.told ?? words)
                 dive.end(fine: true)
+                recordStep(step, .did(""))
                 counters["instant", default: 0] += 1
                 lastScroll = scroll.map { ($0.way, view, now) }
                 rememberLocal(words)
@@ -708,6 +848,7 @@ import Foundation
                 return
             }
             if inputUnconfirmed {
+                recordStep(step, .unsure("The input may have been sent."))
                 tell("The input may have been sent. Check the screen before repeating it.")
                 return
             }
@@ -721,6 +862,7 @@ import Foundation
            let direct = PlanExecutor.directStep(words) {
             hands.saw(frame)
             if let outcome = await hands.tryDirect(direct) {
+                recordStep(direct, outcome)
                 if case .unsure = outcome {
                     all.append((direct, outcome))
                 } else if outcome.fine {
@@ -738,7 +880,7 @@ import Foundation
         lastScroll = nil
         var opened: String?
         if let ahead, await ahead.done.value { opened = ahead.app; dive.start("Open \(ahead.app)"); dive.end(fine: true) }
-        var text = PlanPrompt.asked(words, opened: opened, during: during), kept = false, answered = false
+        var text = promptOverride ?? PlanPrompt.asked(words, opened: opened, during: during), kept = false, answered = false
         if !all.isEmpty { text += "\n" + PlanPrompt.report(all) + " Verify the result before trying that action again." }
         defer {
             // The owner said something else. What was sent before still counts.
@@ -751,13 +893,22 @@ import Foundation
             if request == nil { request = history.last }
         }
 
+        var notesApplied = route != nil
+        var notesTask: Task<Void, Never>?
         if route == nil {
             shareRoutes()
-            await notes.refresh()
-            if during.isEmpty {
-                let edges = navigationHints(words)
-                counters["navigationHints", default: 0] += edges.count
-                text += NavigationMemory.context(edges)
+            if promptOverride != nil {
+                // Overlap shared memory refresh with the first handoff screenshot.
+                notesTask = Task { await self.notes.refresh() }
+            } else {
+                await notes.refresh()
+                if during.isEmpty {
+                    let edges = navigationHints(words)
+                    counters["navigationHints", default: 0] += edges.count
+                    text += NavigationMemory.context(edges)
+                }
+                text += notes.news(after: history)
+                notesApplied = true
             }
             if learns {
                 skills.sync()
@@ -767,8 +918,8 @@ import Foundation
                 counters["skillHints", default: 0] += found.given.count
             }
             if let study { text += SkillDesk.studying(study) }
-            text += notes.news(after: history)
         }
+        defer { notesTask?.cancel() }
         if let route {
             guard await outside(after: Self.look), !Task.isCancelled else { return blind() }
             counters["recalled", default: 0] += 1
@@ -810,7 +961,7 @@ import Foundation
         if checkingLocalCommands { return }
         #endif
         var strikes = 0, steps = 0, headway = Headway(at: now), blanks = Blanks(), screens = Screens()
-        var ready = opened == nil && all.isEmpty ? await takeEarly(words) : nil
+        var ready = promptOverride == nil && opened == nil && all.isEmpty ? await takeEarly(words) : nil
         early?.cancel(); early = nil
         while !Task.isCancelled {
             if await waited() { headway.rested(at: now) }
@@ -822,7 +973,8 @@ import Foundation
             ready = nil
             var image: (full: CGImage, small: Data)?
             if given == nil {
-                if !(now - changedAt >= 0.085 && seenAt >= changedAt) {
+                let skipInitialSettle = promptOverride != nil && !kept
+                if !skipInitialSettle, !(now - changedAt >= 0.085 && seenAt >= changedAt) {
                     // Encode during the remaining settle interval. Only reuse it
                     // if the same screen is still current when the wait ends.
                     let revision = changedAt, token = epoch
@@ -834,6 +986,11 @@ import Foundation
                 guard alive, !Task.isCancelled else { continue }
                 if image == nil { image = await picture() }
                 if image == nil { headway.blind(at: now); await waitFrame(until: now + 0.08); continue }
+                if let notesTask, !notesApplied {
+                    await notesTask.value
+                    notesApplied = true
+                    text += notes.news(after: history)
+                }
             }
             headway.sees()
             hands.saw(given?.image ?? image?.full)
@@ -1019,6 +1176,10 @@ import Foundation
                     if PhoneMove.farewell(quoted, heard: words), ends.mayHangUp() { answered = true; onHangup?(); return }
                     text = "The owner didn't ask to end the call. The screen now:"
                     continue
+                case .handoff(let draft):
+                    answered = true
+                    await executeHandoff(draft, words: words, during: during)
+                    return
                 default: break
                 }
             }
@@ -1031,6 +1192,50 @@ import Foundation
                 if !more.text.isEmpty { text = more.text.dropFirst() + "\n" + text }
             }
         }
+    }
+
+    /// The words on the screen, for the device taking over. A handoff doesn't wait long for them.
+    private func screenWords() async -> [String] {
+        guard alive else { return [] }
+        let read = Task { await text(fast: true).map(\.words) }
+        // Whichever is first. A task group would wait for the reading even after its time is up.
+        let (first, came) = AsyncStream<[String]>.makeStream()
+        Task { came.yield(await read.value); came.finish() }
+        let late = Task { try? await Task.sleep(for: .milliseconds(250)); came.yield([]); came.finish() }
+        defer { late.cancel() }
+        for await words in first { return words }
+        return []
+    }
+
+    /// Whether another device has the task now.
+    @discardableResult private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async -> Bool {
+        let title = "Hand off to \(draft.target.displayName)"
+        dive.start(title)
+        let package = TaskHandoff.build(
+            from: draft,
+            sourceDevice: DeviceForm.name,
+            sourceApp: foregroundBundle?(),
+            requests: sessionRequests + during + [words],
+            history: history,
+            recordedSteps: recentSteps,
+            screen: await screenWords(),
+            inherited: inherited
+        )
+        let result = await sendHandoff(package)
+        guard active, !Task.isCancelled else { return result.ok }
+        dive.end(fine: result.ok)
+        if result.ok {
+            counters["handoff", default: 0] += 1
+            recentSteps.removeAll()
+            sessionRequests.removeAll()
+            tell(result.userMessage(for: draft.target))
+            await pause(SpeechChoice.aloud ? 1.4 : 0.25)
+            guard active, !Task.isCancelled else { return true }
+            onHangup?()
+        } else {
+            tell(result.userMessage(for: draft.target))
+        }
+        return result.ok
     }
     /// The last thing it did was checked, or at least changed the screen.
     private func proven(_ trace: Trace) -> Bool {
@@ -1056,7 +1261,7 @@ import Foundation
         switch act {
         case .open: "open"; case .tap: "tap"; case .set: "set"; case .hold: "hold"; case .type: "type"; case .move: "move"; case .wait: "wait"
         case .all: "all"; case .look: "look"; case .say: "say"; case .remember: "remember"; case .forget: "forget"; case .learn: "learn"; case .ask: "ask"; case .answer: "answer"
-        case .done: "done"; case .ignore: "ignore"; case .hangUp: "hangup"
+        case .done: "done"; case .ignore: "ignore"; case .hangUp: "hangup"; case .handoff: "handoff"
         }
     }
     private func note(_ what: String, since: Double) {

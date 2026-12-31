@@ -166,16 +166,25 @@ export class Codex {
   refill(model, rules) {
     if (this.closed || !model) return;
     const key = JSON.stringify([model, rules]);
-    this.spares = this.spares.filter(s => {
-      if (s.key === key) return true;
-      s.promise.then(id => this.unsubscribe(id)).catch(() => {});
-      return false;
-    });
-    while (this.spares.length < POOL) {
+    const active = [];
+    const others = [];
+    let secondaryKey = null;
+    for (const s of this.spares) {
+      if (s.key === key) {
+        active.push(s);
+      } else if (secondaryKey === null || s.key === secondaryKey) {
+        if (others.length < 1) { secondaryKey = s.key; others.push(s); }
+        else s.promise.then(id => this.unsubscribe(id)).catch(() => {});
+      } else {
+        s.promise.then(id => this.unsubscribe(id)).catch(() => {});
+      }
+    }
+    while (active.length < POOL) {
       const promise = this.newThread(model, rules);
       promise.catch(() => {});
-      this.spares.push({ key, promise });
+      active.push({ key, promise });
     }
+    this.spares = [...active, ...others];
   }
   /** Pre-boot app-server and keep two spare threads ready for zero-latency turn/start. */
   warm({ rules = '', model } = {}) {
@@ -188,8 +197,8 @@ export class Codex {
     let chosen = null;
     const kept = [];
     for (const s of this.spares) {
-      if (s.key !== key) { s.promise.then(id => this.unsubscribe(id)).catch(() => {}); continue; }
-      if (!chosen) chosen = s; else kept.push(s);
+      if (s.key === key && !chosen) chosen = s;
+      else kept.push(s);
     }
     this.spares = kept;
     this.refill(model, rules);

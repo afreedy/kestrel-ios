@@ -96,6 +96,33 @@ import Foundation
 
     var foregroundBundle: String? { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
 
+    var handoffContextDetails: [String] {
+        var details = [String]()
+        guard let app = NSWorkspace.shared.frontmostApplication else { return details }
+        if let name = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            details.append("Mac app: \(name)")
+        }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        var focusedWin: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
+           let winRef = focusedWin {
+            let win = winRef as! AXUIElement
+            var titleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
+               let title = (titleRef as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty {
+                details.append("Mac window: \(String(title.prefix(200)))")
+            }
+            var docRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXDocumentAttribute as CFString, &docRef) == .success,
+               let doc = (docRef as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !doc.isEmpty {
+                details.append("Document: \(String(doc.prefix(260)))")
+            }
+        }
+        return details
+    }
+
     func runLocal(_ command: MacCommand) async -> MacOutcome {
         switch command {
         case .repeatScroll: return .held("There is no recent scroll here.")
@@ -281,7 +308,7 @@ import Foundation
                 return .held("Look failed: \(error.localizedDescription)")
             }
 
-        case .say, .remember, .forget, .learn, .ask, .answer, .done, .ignore, .hangUp:
+        case .say, .remember, .forget, .learn, .ask, .answer, .done, .ignore, .hangUp, .handoff:
             break
         }
 

@@ -83,6 +83,176 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         }
     }
 
+    @MainActor static func handoffBridgeClient() async throws {
+        let env = ProcessInfo.processInfo.environment, act = CommandLine.arguments[2], words = CommandLine.arguments[3]
+        let pair = try MacPair(env["KESTREL_TEST_PAIR"]!)
+        switch act {
+        case "send":
+            let draft = TaskHandoff.Draft(
+                target: .mac,
+                summary: words,
+                goal: words,
+                done: ["Opened Safari on iPhone"],
+                left: ["Complete checkout on Mac"],
+                details: ["URL: https://example.com/flight"]
+            )
+            let pkg = TaskHandoff.build(
+                from: draft,
+                sourceDevice: "iPhone",
+                requests: [words],
+                history: [.init(owner: true, "The owner says: \(words)\nThe screen now:")],
+                recordedSteps: [.init(action: "Tap Continue", status: .unsure, note: "SENT, NOT CONFIRMED")]
+            )
+            let res = try await HandoffClient.send(pkg, through: pair)
+            if res.ok {
+                print("\(res.status ?? "claimed"):\(res.target ?? "")")
+            } else {
+                print("err:\(res.reason ?? "unknown")")
+                exit(1)
+            }
+        case "pending":
+            let target = TaskHandoff.Target.parse(words, default: .phone) ?? .phone
+            let res = try await HandoffClient.pending(for: target, through: pair)
+            if res.ok, let handoff = res.handoff {
+                print("pending:\(handoff.goal)")
+            } else {
+                print("none")
+            }
+        case "claim":
+            let target = TaskHandoff.Target.parse(words, default: .phone) ?? .phone
+            let res = try await HandoffClient.claim(target: target, through: pair)
+            if res.ok, let handoff = res.handoff {
+                print("claimed:\(handoff.goal)")
+            } else {
+                print(res.reason ?? "none")
+            }
+        default:
+            exit(2)
+        }
+    }
+
+    static func handoffChecks() throws {
+        let step = try PlanStep.read(#"{"do":"handoff","target":"mac","summary":"Finish booking SQ638","goal":"Open SQ638 and fill passenger form","done":["Found SQ638"],"left":["Fill passenger form"],"unsure":[],"details":["URL: https://example.com/sq638"],"caveat":"Unsaved note on iPhone"}"#)
+        check(step.ends && !step.acts, "handoff ends a plan without tapping the phone")
+        check(step.told == "Hand off to Mac", "handoff has a clear label")
+        guard case .handoff(let draft) = step.act else { check(false, "expected handoff step"); return }
+        check(draft.target == .mac && draft.details == ["URL: https://example.com/sq638"], "handoff preserves draft details")
+        check(refused(#"{"do":"handoff"}"#) != nil, "handoff needs summary or goal")
+        check(refused(#"{"do":"handoff","target":"toaster","summary":"x"}"#) != nil, "invalid handoff target is refused")
+        check(PlanPrompt.rules().contains("\"do\":\"handoff\""), "PlanPrompt teaches the handoff step")
+        check(TaskHandoff.macRules.contains("\"target\":\"phone\""), "macRules teaches Mac -> phone/iPad handoff")
+        check(TaskHandoff.Target.parse(nil, default: .phone) == .phone, "Target.parse supports custom fallback")
+
+        let pkg = TaskHandoff.build(
+            from: draft,
+            sourceDevice: "iPhone",
+            sourceApp: "com.apple.mobilesafari",
+            requests: ["Find the 9:40 flight", "Continue on my Mac"],
+            history: [
+                .init(owner: true, "The owner says: Find the 9:40 flight\nToday is Thursday. Saved facts about the owner:\n[1] Secret\nThe screen now:", image: Data([0xff, 0xd8])),
+                .init(owner: false, #"{"do":"done","text":"Found SQ638."}"#),
+            ],
+            recordedSteps: [
+                .init(action: "Open Safari", status: .done),
+                .init(action: "Tap Send", status: .unsure, note: "SENT, NOT CONFIRMED"),
+            ]
+        )
+        check(pkg.unsure.contains { $0.contains("Tap Send") }, "deterministic unsure steps are always surfaced")
+        check(pkg.conversation.count == 2 && !pkg.conversation[0].text.contains("Saved facts"), "history strips memory and screen boilerplate")
+        let prompt = pkg.continuationPrompt()
+        check(prompt.contains("HANDOFF FROM IPHONE") && prompt.contains("UNCERTAIN STEPS") && prompt.contains("Tap Send"), "continuation prompt flags uncertain steps")
+        check(HandoffResponse(ok: false, reason: "disabled").userMessage.contains("off on your Mac"), "clear disabled message")
+        check(HandoffResponse(ok: false, reason: "locked").userMessage.contains("locked"), "clear locked message")
+
+        let macToPhone = TaskHandoff.build(
+            from: TaskHandoff.Draft(target: .phone, summary: "Message Alex about dinner", goal: "Open Messages and text Alex 7:30"),
+            sourceDevice: "Mac",
+            requests: ["Check calendar", "Continue on my phone"],
+            history: [.init(owner: false, #"{"do":"url","url":"https://example.com"}"#)],
+            recordedSteps: [.init(action: "Click Send", status: .unsure, note: "not confirmed")]
+        )
+        let phonePrompt = macToPhone.continuationPrompt()
+        check(phonePrompt.contains("HANDOFF FROM MAC") && phonePrompt.contains("verify on this iPhone"), "Mac -> iPhone continuation prompt targets iPhone")
+        check(macToPhone.conversation.first?.text == "open https://example.com", "Mac url step preserved in text history")
+        check(HandoffResponse(ok: true, status: "launched", target: "iPhone").userMessage(for: .phone) == "Opening Kestrel on your iPhone.", "launched message confirms automatic open")
+        check(HandoffResponse(ok: true, status: "queued_locked", target: "phone").userMessage(for: .phone).contains("locked"), "queued_locked message explains unlock")
+        check(HandoffResponse(ok: true, status: "queued", target: "phone").userMessage(for: .phone).contains("Ready on your iPhone"), "queued message names iPhone")
+        check(HandoffResponse(ok: true, status: "queued", target: "ipad").userMessage(for: .ipad).contains("Ready on your iPad"), "queued message names iPad")
+        check(HandoffResponse(ok: false, reason: "no_devices").userMessage(for: .phone).contains("No iPhone or iPad is paired"), "no_devices message explains pairing")
+        check(HandoffResponse(ok: false, reason: "disabled").userMessage(for: .phone).contains("Turn on Device handoff in Kestrel Settings first"), "Mac disabled message is local")
+
+        // Zero-LLM direct handoff matching
+        check(TaskHandoff.directTarget(for: "Continue on my Mac") == .mac, "direct match continue on Mac")
+        check(TaskHandoff.directTarget(for: "Hey Kestrel, finish this on my iPhone please") == .phone, "direct match finish on iPhone")
+        check(TaskHandoff.directTarget(for: "Actually switch to my iPad instead") == .ipad, "direct match switch to iPad")
+        for (said, target, extra) in [
+            ("Can you hand this off to my Mac for me?", .mac, nil), ("Let's continue this on my iPad.", .ipad, nil), ("Could you move this over to my i pad please?", .ipad, nil),
+            ("I want to keep working on this on my MacBook Pro", .mac, nil), ("OK, carry on with this on my i phone", .phone, nil), ("Hand this over to my iPhone 17", nil, nil),
+            ("Continue on my Mac and fill in my details", .mac, "fill in my details"), ("Finish this on my iPhone, then text Alex I'm late please", .phone, "text Alex I'm late"),
+            ("Should I finish this on my Mac?", nil, nil), ("Continue on my Mac but not yet", nil, nil), ("Send this to my iPad and iPhone", nil, nil),
+        ] as [(String, TaskHandoff.Target?, String?)] {
+            check(TaskHandoff.spoken(said) == target.map { .init(target: $0, extra: extra) }, "heard \(said)")
+        }
+        check(TaskHandoff.mayLeave(for: "can you continue this on my iPad") == .ipad && TaskHandoff.mayLeave(for: "what's on my calendar") == nil, "a handoff is expected early")
+        check(TaskHandoff.directTarget(for: "Open Safari on my Mac") == nil, "new action falls back to planner")
+        check(TaskHandoff.directTarget(for: "Continue") == nil, "bare continue stays steering")
+
+        let directDraft = TaskHandoff.directDraft(
+            target: .mac,
+            requests: ["Find the 9:40 flight to Tokyo"],
+            history: [],
+            recordedSteps: [.init(action: "Open Safari", status: .done), .init(action: "Tap Book", status: .unsure, note: "not confirmed")],
+            details: ["URL: https://example.com"]
+        )
+        try movedTwice()
+        check(directDraft.target == .mac && directDraft.goal == "Find the 9:40 flight to Tokyo" && directDraft.done == ["Open Safari"] && directDraft.unsure.count == 1, "directDraft summarizes active context")
+    }
+
+    /// iPhone to Mac and on to the iPad: nothing said or done on the first may be missing on the last.
+    static func movedTwice() throws {
+        func said(_ words: String) -> ModelTurn.Message { .init(owner: true, "The owner says: \(words)\nToday is Friday. Saved facts\nThe screen now:") }
+        var history = [said("Find me a flight to Tokyo on Friday"), .init(owner: false, #"{"do":"open","app":"Safari"}"# + "\n" + #"{"do":"look"}"#)]
+        // A long task: its reports are Kestrel's, and mustn't crowd out or pass for the owner's words.
+        for page in 1...10 { history += [.init(owner: true, "What happened:\n1. Tap \(page): ok\nThe screen now. Plan what is left:"), .init(owner: false, #"{"do":"tap","on":"More"}"#)] }
+        history += [.init(owner: false, #"{"do":"ask","text":"The 9:40 or the 14:05?"}"#), said("the second one"), .init(owner: false, #"{"do":"ask","text":"Which seat?"}"#)]
+        let phoneAsked = ["Find me a flight to Tokyo on Friday", "the second one"]
+        let first = TaskHandoff.build(
+            from: TaskHandoff.directDraft(target: .mac, requests: phoneAsked, history: history, recordedSteps: [.init(action: "Tap Hold fare", status: .unsure)]),
+            sourceDevice: "iPhone", requests: phoneAsked + ["Continue on my Mac"], history: history,
+            recordedSteps: [.init(action: "Tap Hold fare", status: .unsure)],
+            screen: ["SQ634 14:05", "Password", "hunter2", "482913", "4111 1111 1111 1111", "Economy from $612"])
+        check(first.goal == "Find me a flight to Tokyo on Friday; then: the second one", "a short answer keeps what it was about")
+        check(first.requests == phoneAsked, "the handoff phrase isn't a request")
+        check(first.conversation.map(\.text) == ["Find me a flight to Tokyo on Friday", "The 9:40 or the 14:05?", "the second one", "Which seat?"], "only what was really said travels")
+        check(first.left.first?.contains("Which seat?") == true, "an open question is still open")
+        check(first.screen == ["SQ634 14:05", "Economy from $612"], "screen text leaves secrets behind")
+
+        let macHistory: [ModelTurn.Message] = [.init(owner: true, first.continuationPrompt() + "\nThe screen now:"), .init(owner: false, #"{"do":"done","text":"Seat 12A is picked."}"#)]
+        let second = TaskHandoff.build(
+            from: TaskHandoff.directDraft(target: .ipad, requests: [], history: macHistory, recordedSteps: [.init(action: "Click 12A", status: .done)],
+                                          details: ["Mac app: Google Chrome", "Document: https://www.youtube.com/watch?v=1", "Mail: https://mail.google.com/mail/u/0"], extra: "text Alex the time", inherited: first),
+            sourceDevice: "Mac", requests: ["Continue on my iPad and text Alex the time"], history: macHistory,
+            recordedSteps: [.init(action: "Click 12A", status: .done)], inherited: first)
+        let prompt = second.continuationPrompt(installed: ["YouTube", "Gmail", "Safari"], since: ["hurry up"])
+        check(second.requests == phoneAsked + ["text Alex the time"], "requests add up over devices")
+        for kept in ["Find me a flight to Tokyo", "the second one", "Which seat?", "Seat 12A is picked.", "On iPhone: Tap Hold fare", "Click 12A", "text Alex the time", "hurry up"] { check(prompt.contains(kept), "still known on the third device: \(kept)") }
+        check(!second.conversation.contains { $0.text.contains("HANDOFF FROM") }, "a pickup isn't something the owner said")
+        check(prompt.contains("Here that is: Gmail, YouTube.") && !prompt.contains("or web page"), "the iPad opens apps, not the Mac's websites")
+        check(second.nativeApps(installed: ["Gmail"]) == ["Gmail"], "and only the ones it has")
+        check(TaskHandoff.build(from: .init(target: .phone, summary: "Watch", goal: "Watch https://netflix.com"), sourceDevice: "Mac", requests: [], history: [], recordedSteps: []).nativeApps() == ["Netflix"], "x.com isn't in netflix.com")
+
+        let long = String(repeating: "航班", count: 400)
+        let huge = TaskHandoff.build(
+            from: .init(target: .mac, summary: long, goal: long, done: (0..<20).map { "\($0)" + long }, details: (0..<20).map { "\($0)" + long }),
+            sourceDevice: "iPhone", requests: (0..<30).map { "\($0)" + long }, history: (0..<30).map { .init(owner: true, "The owner says: \($0)" + long) },
+            recordedSteps: (0..<30).map { .init(action: "\($0)" + long, status: .done, note: long) }, screen: (0..<90).map { "\($0)" + long })
+        check(try JSONEncoder().encode(huge).count <= 32_768, "a long task is trimmed to what the bridge takes")
+        check(huge.requests?.last?.hasPrefix("29") == true, "and keeps the newest request")
+
+        let filler = (0..<70).map { ModelTurn.Message(owner: $0 % 2 == 0, "turn \($0)") }
+        check(ModelTurn.shortened(macHistory + filler, keeping: nil).first?.text.hasPrefix("HANDOFF FROM IPHONE") == true, "a long call doesn't forget where it came from")
+    }
+
     /// Stands in for the Mac.
     @MainActor final class Shelf {
         var facts = [MemoryFact](), on = true, awake = true, paired = true
@@ -171,12 +341,14 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
     }
     static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--memory" { return try await device() }
+        if CommandLine.arguments.dropFirst().first == "--handoff" { return try await handoffBridgeClient() }
         format()
         finder()
         await executor()
         await sharedMemory()
         try sharedRoutes()
         try navigation()
+        try handoffChecks()
         try await memory(); try await directReceipt()
         try services()
         try signIn()

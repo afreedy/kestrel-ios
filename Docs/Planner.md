@@ -155,6 +155,28 @@ Kestrel learns individual moves in Clock and Settings, such as which control ope
 
 With Shared memory on, iPhone and iPad exchange learned moves and exact routes through the bridge on your computer. Mac navigation stays on the Mac. Only known app controls and page labels enter the navigation map. A move that fails twice is hidden on that device until it succeeds there again.
 
+## Device handoff (early POC)
+
+Move an active task back and forth between your paired iPhone or iPad and your Mac without repeating yourself:
+
+- **iPhone or iPad → Mac:** Say “continue on my Mac”, “finish this on my Mac” or “do this on my Mac” during a call. Kestrel packages the task, hands it to Kestrel on your Mac, and starts there as soon as the Mac confirms receipt.
+- **Mac → iPhone or iPad:** Say “continue on my phone”, “finish this on my iPhone” or “hand this off to my iPad” during a Mac call. Kestrel queues the task on your Mac’s bridge, stops on the Mac, and automatically opens Kestrel on your paired unlocked iPhone or iPad when reachable over Wi-Fi or USB (`devicectl`). As soon as Kestrel opens on the phone or iPad, it auto-starts the call, shares the screen, claims the task, and carries on without tapping a banner. If the device is locked or away, the task waits for up to 10 minutes and auto-starts as soon as you open Kestrel there (or press Talk / Action button / Control Center).
+
+1. On your Mac, open Kestrel’s **Settings** and turn on **Device handoff**. It is off by default because a paired phone or iPad can start actions on your Mac once it is on.
+2. Pair your iPhone or iPad under **iPhone & iPad** if you haven’t already. It works on the same Wi-Fi and away from home when **Use it away from home** is on.
+3. For **iPhone/iPad → Mac**, keep Kestrel open on your Mac, with the Mac awake and unlocked. For **Mac → iPhone/iPad**, open Kestrel on the target device within 10 minutes to claim it.
+
+How it works:
+
+- **Moves the task, not the screen.** The source device sends everything you asked for, what Kestrel answered, completed, remaining and uncertain steps, useful details (links, names, dates, choices) and up to 36 lines of the text on its screen. Screenshots stay behind, and lines that look like passwords, codes or card numbers are left out. The receiving device takes its own fresh screenshot.
+- **Keeps its history.** A task that moves again, such as iPhone → Mac → iPad, brings along what was asked and done on every device before.
+- **Uses the apps there.** On an iPhone or iPad, Kestrel opens the app for what was in the Mac’s browser (YouTube, Gmail, Maps) and uses Safari only when no app fits or you asked for the web page.
+- **Moves without a model turn.** During a task, “can you move this to my iPad?” or “continue on my Mac and fill in my details” goes at once, and whatever you added becomes the newest request.
+- **One active device at a time.** On iPhone/iPad → Mac, ownership moves only after the Mac confirms it claimed the task; if the Mac is locked, busy, missing permissions, closed, or unreachable, Kestrel stays on your phone, tells you why and goes on with what it was doing. On Mac → iPhone/iPad, the Mac queues the package and stops listening while the target device claims it atomically once screen sharing begins.
+- **Ephemeral and single-use.** Handoff packages live in memory only, expire after 10 minutes, and can only be claimed once. If the connection breaks before an answer arrives, the same attempt can ask for it again for a minute.
+
+This early proof of concept covers **iPhone/iPad ↔ Mac**. Windows handoff is planned next.
+
 ## What is shared
 
 Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. It gets the learned skills that fit your request, and after a task, the steps to review. Remembered routes stay on your devices.

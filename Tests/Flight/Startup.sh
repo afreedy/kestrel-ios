@@ -201,6 +201,7 @@ struct FlightScene {let valid:Bool;var pid:Int32?;var reason:String?}
     func tick(_ id:UUID){ticks+=1}
     func audit(_ s:String){knownPhase=s;trace.append(s)}
     func present(_ id:UUID){trace.append("present");watchdog?.cancel()}
+    func prewarmPlanner(){}
     func askFirst(_ id:UUID,path:FlightPath){preconditionFailure("only Control Center asks first")}
     func finish(_ problem:FlightFault?,code:String){fault=problem;audit(code);watchdog?.cancel()}
     func stop(){finish(nil,code:"stop")}

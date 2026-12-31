@@ -38,6 +38,12 @@ import AVFAudio
     @Published private(set) var readyForLogin=false
     @Published private(set) var needsPairing=false
     @Published private(set) var installedHere=false
+    @Published private(set) var handoffOffer:HandoffOffer?
+    private var pendingOfferHandoff:TaskHandoff?
+    private var pendingStartHandoffID:String?
+    private var activeHandoffStartID:String?
+    private var autoStartedHandoffIDs=Set<String>()
+    private var handoffCheck:Task<Void,Never>?
     private var preparing=false
     /// What happens by itself once the last try has closed.
     private enum Follow {case retry, prepare, start}
@@ -111,6 +117,7 @@ import AVFAudio
     func use(_ next:Brain){
         guard phase == .idle,!signingIn,next != brain else {return}
         Brain.chosen=next;brain=next;signedIn=connected;lastAnswer=nil;dive=DiveLog();dismissError()
+        checkHandoff()
     }
     private func dial()->any PhoneCall {
         switch brain {
@@ -118,6 +125,11 @@ import AVFAudio
         case .skydive:PhoneSession()
         case .mix:RouterCall(setup:.saved)
         }
+    }
+    private func prewarmPlanner(){
+        guard brain == .plan else {return}
+        Task { await LocalEars.prewarm() }
+        ModelLine(ProviderBook.saved).prewarm(rules: PlanPrompt.rules(folds: false, device: DeviceForm.name))
     }
     private var knownPhase="idle"
     init(){
@@ -142,7 +154,122 @@ import AVFAudio
         if phase == .live {voice.begin(systemSpeech:capture?.systemSpeech ?? false)}
         guard phase == .idle,!signingIn else {return}
         account.restoreIfNeeded();signedIn=connected
+        checkHandoff()
         if let fault,fault.awaitsReturn,!(fault == .panelOpen && tries>2) {again(fault)}
+    }
+
+    private var canAutoStartHandoff:Bool {
+        phase == .idle && !signingIn && brain == .plan && signedIn && PairStore.present && !needsPairing &&
+            supportStep == .idle && UserDefaults.standard.bool(forKey:"flight.completedSetup") &&
+            AVAudioApplication.shared.recordPermission != .denied &&
+            app.applicationState == .active && app.isProtectedDataAvailable
+    }
+
+    /// Checks whether a paired Mac queued a task handoff for this iPhone or iPad.
+    /// Auto-starts immediately on the first arrival so pickup needs zero banner taps;
+    /// falls back to the banner only if an earlier auto-start failed or setup isn't ready.
+    func checkHandoff(autoStart:Bool = true, expectedID:String? = nil){
+        handoffCheck?.cancel()
+        guard phase == .idle,!signingIn,brain == .plan,let pair = MacPair.saved else {
+            handoffOffer=nil
+            pendingOfferHandoff=nil
+            return
+        }
+        let target:TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone
+        handoffCheck = Task { @MainActor [weak self] in
+            let response = try? await HandoffClient.pending(for: target, through: pair)
+            guard !Task.isCancelled,let self,self.phase == .idle,self.brain == .plan else {return}
+            if response?.ok == true,let handoff = response?.handoff {
+                if let expectedID,!expectedID.isEmpty,handoff.id != expectedID {
+                    return
+                }
+                if autoStart,self.canAutoStartHandoff,!self.autoStartedHandoffIDs.contains(handoff.id) {
+                    self.autoStartedHandoffIDs.insert(handoff.id)
+                    self.pendingOfferHandoff = nil
+                    self.handoffOffer = nil
+                    self.pendingStartHandoffID = handoff.id
+                    self.activeHandoffStartID = handoff.id
+                    self.start()
+                    if self.phase == .idle {
+                        self.pendingStartHandoffID = nil
+                        self.activeHandoffStartID = nil
+                    }
+                    return
+                }
+                let summary = handoff.summary.isEmpty ? handoff.goal : handoff.summary
+                self.pendingOfferHandoff = handoff
+                self.handoffOffer = HandoffOffer(id: handoff.id, sourceDevice: handoff.sourceDevice, summary: summary)
+            } else {
+                self.pendingOfferHandoff = nil
+                self.handoffOffer = nil
+            }
+        }
+    }
+
+    /// Triggered by `mobiledive://handoff?id=...` when the Mac wakes Kestrel remotely.
+    /// Claims directly if a call is already live; otherwise starts immediately without
+    /// waiting on a separate `pending` network roundtrip first.
+    func pickUpHandoff(id:String? = nil){
+        if phase == .live,let plan = session as? PlanCall,let pair = MacPair.saved {
+            let target:TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone
+            Task { @MainActor [weak self,weak plan] in
+                guard let self,let plan,self.phase == .live else {return}
+                guard let res = try? await HandoffClient.claim(id: id, target: target, through: pair),
+                      res.ok,let handoff = res.handoff,self.phase == .live else {return}
+                plan.continueHandoff(handoff)
+            }
+            return
+        }
+        if let id,!id.isEmpty {
+            if canAutoStartHandoff {
+                handoffCheck?.cancel()
+                autoStartedHandoffIDs.insert(id)
+                pendingOfferHandoff = nil
+                handoffOffer = nil
+                pendingStartHandoffID = id
+                activeHandoffStartID = id
+                start()
+                if phase == .idle {
+                    pendingStartHandoffID = nil
+                    activeHandoffStartID = nil
+                }
+                return
+            }
+            autoStartedHandoffIDs.remove(id)
+        }
+        checkHandoff(autoStart: true, expectedID: id)
+    }
+
+    /// Starts a normal owner-approved call and claims the waiting Mac handoff once connected.
+    func acceptHandoff(){
+        guard let handoff = pendingOfferHandoff else {return}
+        handoffCheck?.cancel()
+        autoStartedHandoffIDs.insert(handoff.id)
+        pendingStartHandoffID = handoff.id
+        activeHandoffStartID = handoff.id
+        pendingOfferHandoff = nil
+        handoffOffer = nil
+        start()
+        if phase == .idle {
+            pendingStartHandoffID = nil
+            activeHandoffStartID = nil
+        }
+    }
+
+    /// Dismisses the queued Mac handoff on this device and cancels it on the bridge.
+    func dismissHandoff(){
+        handoffCheck?.cancel()
+        let id = handoffOffer?.id ?? pendingOfferHandoff?.id
+        pendingOfferHandoff = nil
+        handoffOffer = nil
+        guard let id else {return}
+        cancelQueuedHandoff(id: id)
+    }
+
+    private func cancelQueuedHandoff(id:String){
+        guard let pair = MacPair.saved else {return}
+        let target:TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone
+        Task { _ = try? await HandoffClient.cancel(id: id, target: target, through: pair) }
     }
     /// The phone locked. iOS closes its controls and the screen with it.
     func locked(){
@@ -316,9 +443,14 @@ import AVFAudio
         call=Task{
             do {
                 if !test {
+                    // Overlap speech recognition + planner bridge/pool warmup with local route setup.
+                    prewarmPlanner()
+                    let wasActive = app.applicationState == .active
                     await SessionNotices.requestIfNeeded()
                     try check(id)
-                    try await waitActive(id,limit:8)
+                    if !wasActive || app.applicationState != .active {
+                        try await waitActive(id,limit:8)
+                    }
                 }
                 let data=try PairStore.read()
                 // The owner's own VPN may be the only way to the download, and
@@ -329,7 +461,9 @@ import AVFAudio
                 try await route.start(service:FlightPort.remembered() ?? FlightPort.usual)
                 try check(id)
                 path.mark("route-up")
-                try await waitActive(id,limit:6)
+                if app.applicationState != .active {
+                    try await waitActive(id,limit:6)
+                }
                 try await openLocal(data,id:id,connector:opener,path:path,files:files)
                 try check(id)
                 guard app.applicationState == .active else {throw CancellationError()}
@@ -630,6 +764,11 @@ import AVFAudio
         sound.use(service.voice)
         let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.adapts ? $0:nil},adapts:DeviceForm.pad){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
+        handoffOffer=nil;pendingOfferHandoff=nil
+        if let pendingID = pendingStartHandoffID {
+            pendingStartHandoffID = nil
+            (service as? PlanCall)?.prepareHandoff(id: pendingID)
+        }
         (service as? PlanCall)?.prewarm(folds:driver?.pose?.folds == true,network:!fromControl)
         if fromControl {
             screen.onPicker={ [weak self,weak service] in
@@ -874,6 +1013,7 @@ import AVFAudio
         pid=top;outside=top;revision=1;changed=boundary;lastContext=now;started=now;lineUp=now
         askedAt=now;renewedAt=now
         phase = .live;status=""
+        activeHandoffStartID=nil
         activity.connected()
         session.changeView(revision,after:boundary)
         session.arm()
@@ -1151,7 +1291,13 @@ import AVFAudio
     private var quietLimit:Double {QuietLimit.seconds(brain)}
     /// Hold the task still, or let it go on. The button in the Dynamic Island.
     func holdOrGoOn(){(session as? PlanCall)?.holdOrGoOn()}
-    func stop(){follow=nil;tries=9;finish(nil,code:"stopped")}
+    func stop(){
+        if let handoffID = activeHandoffStartID {
+            activeHandoffStartID = nil
+            cancelQueuedHandoff(id: handoffID)
+        }
+        follow=nil;tries=9;finish(nil,code:"stopped")
+    }
     private func finish(_ reason:FlightFault?,code:String){
         guard phase != .idle && phase != .stopping else {return}
         let grace=app.beginBackgroundTask(withName:"Close local control")
@@ -1160,6 +1306,8 @@ import AVFAudio
         frontWatch=nil
         sharing?.cancel();early?.cancel()
         sharing=nil;early=nil
+        pendingStartHandoffID=nil
+        activeHandoffStartID=nil
         if !checking {
             let message = code=="quiet" ? "Nothing was asked for \(Int(quietLimit/60)) minutes, so Kestrel stopped sharing your screen." : reason?.message
             notices.finish(message)
@@ -1362,7 +1510,7 @@ extension FlightLive {
                     let sent=await hands.issue(.tap(Double(spot.x),Double(spot.y)),before:self.now+1.5)
                     if !said {said=true;self.link?.mark("share-pressed",note:"\(sent)")}
                 } else if !said {unread+=1}
-                try? await Task.sleep(for:.milliseconds(120))
+                try? await Task.sleep(for:.milliseconds(60))
             }
         }
     }
