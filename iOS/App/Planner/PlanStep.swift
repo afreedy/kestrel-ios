@@ -38,6 +38,8 @@ struct PlanStep: Equatable, Sendable {
         case look
         case say(String)
         case remember(String), forget(String)
+        /// A skill for every device, as the line it was written in.
+        case learn(String)
         // These end a request.
         case ask(String), answer(String), done(String), ignore, hangUp(String)
     }
@@ -146,6 +148,9 @@ struct PlanStep: Equatable, Sendable {
         case "forget":
             guard let id = words("id") else { throw Refused(why: "Give the id of the saved fact, or all.") }
             act = .forget(id)
+        case "learn":
+            guard words("goal") != nil, words("how") != nil else { throw Refused(why: "learn needs a goal and how.") }
+            act = .learn(line)
         case "ask": act = .ask(try told())
         case "answer": act = .answer(try told())
         case "done": act = .done(String((words("text") ?? "").prefix(2048)))
@@ -233,6 +238,7 @@ extension PlanStep {
         case .all(let sweep): return "Turn \(sweep.on ? "on" : "off") every \(sweep.only ?? "switch")"
         case .remember: return "Remember that"
         case .forget: return "Forget that"
+        case .learn: return "Learn that"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
         }
     }

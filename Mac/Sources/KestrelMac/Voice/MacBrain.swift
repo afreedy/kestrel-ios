@@ -148,6 +148,22 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         try await SharedMemory.ask(ask, through: ensureBridge())
     }
 
+    /// Sends what was learned here to the main copy, which this Mac keeps, and brings back the rest.
+    func skills(_ words: String) async throws -> String {
+        let turn = ModelTurn(rules: "", messages: [.init(owner: true, words)])
+        for try await answer in MacLink.ask(try await ensureBridge(), kind: "skills", turn, model: "", effort: nil) { if case .text(let json) = answer { return json } }
+        throw ProviderFault(kind: .service, code: "skills")
+    }
+    /// What was learned here, for Settings.
+    @MainActor var desk: SkillDesk?
+    private var skillSetting: URL { keyFile.deletingLastPathComponent().appendingPathComponent("skill-sync") }
+    /// On unless it was turned off. The bridge reads the same file.
+    var skillSyncEnabled: Bool { (try? String(contentsOf: skillSetting, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) != "off" }
+    func setSkillSync(_ enabled: Bool) throws {
+        try FileManager.default.createDirectory(at: skillSetting.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data((enabled ? "on" : "off").utf8).write(to: skillSetting, options: .atomic)
+    }
+
     private var memorySetting: URL {
         keyFile.deletingLastPathComponent().appendingPathComponent("shared-memory")
     }

@@ -33,7 +33,11 @@ enum PlanPrompt {
         Add "expect" to any step opening a page or changing state: "expect":"Appearance" (text only on next page), {"gone":"Cancel"}, {"on":"Dark"} (switch or selected option), {"off":"Wi-Fi"} (switch). Use sure text in the phone's language; without it, the plan proceeds once the screen settles.
         Steps run automatically until the first failure/surprise, then you get a report and new picture. Plan only what's left; never repeat a sent step.
 
+        \(device == "iPad" ? DeviceHabits.iPad : DeviceHabits.iPhone)
+
         \(SharedMemory.rules)
+
+        \(SkillDesk.rules)
 
         WORKFLOW MEMORY
         For a reusable workflow that opens a named app and only navigates or sets reversible preferences, put "replay":true on the open and each safe action (taps, waits, or explicit switch states). Use an "expect" label unique to the page reached by each open, tap, click, or menu choice. Do not mark steps that depend on a selected document, account, website, or other changing context. Never mark actions that commit a transaction, send, share, delete, or change private data. Mark each checked navigation step through an app's stable controls even when the rest of the task is different. On a new request you may get verified navigation between app pages. Use those labels and checks when they fit, starting from the actual screen.

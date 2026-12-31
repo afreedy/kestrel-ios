@@ -227,6 +227,8 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         let state = CallState()
         let isAsk = options.askText != nil
         let brain = MacBrain(hostMemory: !isAsk)
+        let skills = SkillDesk(platform: "mac", file: URL.applicationSupportDirectory.appending(path: "Kestrel/skills.json"), version: MacApps.version) { try await brain.skills($0) }
+        if !options.demo { brain.desk = skills }
         let core = options.demo
             ? AppCore(
                 state: state,
@@ -242,11 +244,11 @@ public final class AppCore: NSObject, NSApplicationDelegate {
                     PreciseText.shared.warm()
                     if isAsk {
                         // Spoken replies stay off in `--ask` without modifying the owner's `speak` default.
-                        return MacCall(body: MacBody(), state: state, brain: brain, voice: SilentVoice())
+                        return MacCall(body: MacBody(), state: state, brain: brain, voice: SilentVoice(), skills: skills)
                     }
                     VoiceStore.shared.hush()
                     VoiceStore.shared.warm()
-                    return MacCall(body: MacBody(), state: state, brain: brain, voice: MacVoice(neural: VoiceStore.shared))
+                    return MacCall(body: MacBody(), state: state, brain: brain, voice: MacVoice(neural: VoiceStore.shared), skills: skills)
                 },
                 models: { await brain.models() },
                 accounts: .live(brain),

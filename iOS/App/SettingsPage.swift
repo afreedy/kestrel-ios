@@ -58,6 +58,10 @@ struct SettingsPage: View {
                         FlightRow(title: "Shared memory", note: "Remember facts across your devices") { RowArrow() }
                     }
                     .buttonStyle(RowButton()).accessibilityIdentifier("settings.memory")
+                    NavigationLink { SkillsPage() } label: {
+                        FlightRow(title: "Learned skills", note: "What Kestrel worked out by itself") { RowArrow() }
+                    }
+                    .buttonStyle(RowButton()).accessibilityIdentifier("settings.skills")
                 }
                 Status(title: LocalizedStringKey(brain.account), state: signedIn ? "Connected" : "Connect", good: signedIn,
                     id: "account") { go(canSignIn ? .signIn : paired ? .guide : .pair) }

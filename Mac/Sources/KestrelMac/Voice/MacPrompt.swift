@@ -49,9 +49,12 @@ enum MacPrompt {
         - Prefer "keys" and "menu" over hunting for small toolbar buttons or nested menus.
         - In browsers, use "url" to go straight to known sites, or "keys":"cmd+t" (new tab) and "keys":"cmd+l" (address bar) then "type" with "submit":true.
         - Use "open" to switch apps instead of clicking the Dock.
+        \(DeviceHabits.mac)
         - Use "at" only for the current picture; on unseen screens omit "at" and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
 
         \(SharedMemory.rules)
+
+        \(SkillDesk.rules)
 
         WORKFLOW MEMORY
         For a reusable workflow that opens a named app and only navigates or sets reversible preferences, put "replay":true on the open and each safe action (left clicks, menu choices, waits, or explicit checkbox or switch states). Use an "expect" label unique to the page reached by each open, tap, click, or menu choice. Do not mark steps that depend on a selected document, account, website, or other changing context. Never mark actions that commit a transaction, send, share, delete, or change private data. Mark each checked navigation step through an app's stable controls even when the rest of the task is different. On a new request you may get verified navigation between app pages. Use those labels and checks when they fit, starting from the actual screen.

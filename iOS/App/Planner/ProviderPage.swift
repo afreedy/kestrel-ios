@@ -266,6 +266,53 @@ struct MacMemoryPage: View {
     }
 }
 
+/// What Kestrel learned to do, with a way to forget any of it.
+struct SkillsPage: View {
+    @State private var skills = SkillDesk.phone.skills
+    @State private var note = SkillDesk.phone.summary
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(skills) { skill in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(skill.shown)
+                        Text(skill.about).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                .onDelete { places in
+                    for id in places.map({ skills[$0].id }) { SkillDesk.phone.forget(id) }
+                    skills = SkillDesk.phone.skills
+                }
+                if skills.isEmpty { Text("Nothing yet. Skills appear here after your first task.").foregroundStyle(.secondary) }
+            } footer: { Text("\(note) Swipe left to forget one on all your devices.") }
+            .accessibilityIdentifier("skills.list")
+            Section {
+                Text(shared)
+            } footer: { Text("Say “learn” and an app’s name in a call, and Kestrel looks around in it.") }
+        }
+        .scrollContentBackground(.hidden).background { FlightPalette.paper.ignoresSafeArea() }
+        .navigationTitle("Learned skills").navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+    private var shared: String {
+        switch SkillDesk.phone.state {
+        case .on: "Shared with your other devices through your computer."
+        case .off: "Sharing is off. Turn it on in Kestrel Settings on your computer."
+        case .unpaired: "Pair a computer to share these with your other devices."
+        case .unreachable, .unknown: "Your computer can’t be reached. New skills are kept here and shared later."
+        }
+    }
+    private func load() async {
+        SkillDesk.phone.sync()
+        await SkillDesk.phone.synced()
+        skills = SkillDesk.phone.skills
+        note = SkillDesk.phone.summary
+    }
+}
+
 /// Opened by a link or a scanned code. Anyone can make one, and whoever answers it
 /// gets pictures of the screen, so nothing is saved before the owner agrees.
 struct ComputerLinkPage: View {

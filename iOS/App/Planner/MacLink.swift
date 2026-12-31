@@ -366,7 +366,7 @@ enum MacLink {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
-                    let memory = kind == "memory" || kind == "pair"
+                    let memory = ["memory", "skills", "pair"].contains(kind)
                     let accounts = memory ? [:] : MacAccounts.saved.chosen
                     for attempt in 0..<2 {
                         let (mux, reused) = try await acquire(pair)

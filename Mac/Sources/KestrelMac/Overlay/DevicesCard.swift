@@ -37,7 +37,7 @@ struct DevicesCard: View {
                 copy("Copy prompt", Self.agentPrompt)
             }
             line
-            row("2. Connect it", link == nil ? "Shows a code to scan with the iPhone or iPad. It works once." : "Point the camera at this, then open it in Kestrel. It works once, for a few minutes.") {
+            row("2. Connect it", link == nil ? "Shows a code to scan with the iPhone or iPad. It works once." : "Point the camera at this, then open it in Kestrel. It works once, for a few minutes. For a Windows PC, copy the link and paste it in Kestrel’s Settings there.") {
                 HStack(spacing: 8) {
                     Button(link == nil ? "Show code" : "Hide code") {
                         if link != nil { link = nil } else { run { link = try await brain.pairingLink() } }

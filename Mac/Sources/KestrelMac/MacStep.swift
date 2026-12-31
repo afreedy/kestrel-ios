@@ -29,6 +29,8 @@ struct MacStep: Equatable, Sendable {
         case draw(MacDrawing), clearDrawings
         case say(String)
         case remember(String), forget(String)
+        /// A skill for every device, as the line it was written in.
+        case learn(String)
         // These end a request.
         case ask(String), answer(String), done(String), ignore, hangUp(String)
     }
@@ -161,6 +163,9 @@ struct MacStep: Equatable, Sendable {
         case "forget":
             guard let id = words("id") else { throw Refused(why: "Give the id of the saved fact, or all.") }
             act = .forget(id)
+        case "learn":
+            guard words("goal") != nil, words("how") != nil else { throw Refused(why: "learn needs a goal and how.") }
+            act = .learn(line)
         case "ask": act = .ask(try told())
         case "answer": act = .answer(try told())
         case "done": act = .done(String((words("text") ?? "").prefix(4000)))
@@ -207,6 +212,7 @@ struct MacStep: Equatable, Sendable {
         case .clearDrawings: return "Clear drawings"
         case .remember: return "Remember that"
         case .forget: return "Forget that"
+        case .learn: return "Learn that"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
         }
     }

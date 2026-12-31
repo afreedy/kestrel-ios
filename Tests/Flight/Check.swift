@@ -216,6 +216,18 @@ import XCTest
         XCTAssertTrue(button(app, "account.codex").label.contains("Work"))
         capture(app, "accounts")
     }
+    func testLearnedSkillsCanBeForgotten() {
+        let app = open("--test-paired", "--test-signed-in")
+        button(app, "flight.settings").tap()
+        button(app, "settings.skills").tap()
+        let orders = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'see my orders'")).firstMatch
+        XCTAssertTrue(orders.waitForExistence(timeout: 5))
+        capture(app, "skills")
+        orders.swipeLeft()
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(orders.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'close a sheet'")).firstMatch.exists)
+    }
     func testSharedMemoryReusesMacConnection() {
         let app = open("--test-paired", "--test-signed-in")
         button(app, "flight.settings").tap()
