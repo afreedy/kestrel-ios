@@ -23,7 +23,7 @@ enum MacMemoryFault: Error {
     case off
 }
 
-/// Talks to the local bridge over 127.0.0.1:8765 using the sealed MacLink channel.
+/// Talks to the local bridge using the sealed MacLink channel.
 /// Starts `node Bridge/mac.mjs --app` only when nothing answers on the port, and
 /// stops only a child process that this instance started. The app keeps that child
 /// for a while after a call, so the next one doesn't start it and sign in again.
@@ -36,6 +36,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     private let defaults: UserDefaults
     private let port: UInt16
+    private var ownedPort: UInt16?
     private let keyFile: URL
     private let bridgeScriptOverride: URL?
     private let nodeOverride: URL?
@@ -380,21 +381,40 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
             while old.isRunning, ProcessInfo.processInfo.systemUptime < limit { try await Task.sleep(for: .milliseconds(20)) }
             lock.withLock { if leaving === old { leaving = nil } }
         }
-        if await Self.portAnswers(port) {
-            return try readPair()
+        if let running = lock.withLock({ child?.isRunning == true ? ownedPort : nil }),
+           await Self.portAnswers(running) {
+            return try readPair(port: running)
         }
-        try startOwnedBridge()
+        var selected = port
+        if await Self.portAnswers(port) {
+            // A different assistant can own 8765. Check the bridge's sealed greeting
+            // before reusing that listener. Explicit custom ports remain pinned.
+            if port != Self.defaultPort { return try readPair(port: port) }
+            if let pair = try? readPair(port: port), await Self.portAnswers(port, greeting: pair.greeting) {
+                return pair
+            }
+            selected = 18765
+            if await Self.portAnswers(selected) {
+                guard let pair = try? readPair(port: selected),
+                      await Self.portAnswers(selected, greeting: pair.greeting) else {
+                    throw MacBrainFault.startFailed
+                }
+                return pair
+            }
+        }
+        try Task.checkCancellation()
+        try startOwnedBridge(port: selected)
         let deadline = ProcessInfo.processInfo.systemUptime + 6.0
         while ProcessInfo.processInfo.systemUptime < deadline {
             try Task.checkCancellation()
-            if await Self.portAnswers(port), let pair = try? readPair() {
+            if await Self.portAnswers(selected), let pair = try? readPair(port: selected) {
                 return pair
             }
             let alive = lock.withLock { child?.isRunning ?? false }
             if !alive {
                 stopOwnedChild()
                 // Another bridge might have raced us onto the port.
-                if await Self.portAnswers(port) { return try readPair() }
+                if let pair = try? readPair(port: selected), await Self.portAnswers(selected, greeting: pair.greeting) { return pair }
                 throw MacBrainFault.startFailed
             }
             try await Task.sleep(for: .milliseconds(10))
@@ -403,7 +423,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         throw ProviderFault(kind: .unreachable, code: "mac")
     }
 
-    private func readPair() throws -> MacPair {
+    private func readPair(port: UInt16) throws -> MacPair {
         guard let data = try? Data(contentsOf: keyFile),
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let rawKey = json["key"] as? String,
@@ -419,7 +439,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
     }
 
-    private func startOwnedBridge() throws {
+    private func startOwnedBridge(port: UInt16) throws {
         guard !lock.withLock({ closed }) else { throw CancellationError() }
         guard let script = bridgeScriptOverride ?? Self.findBridgeScript() else {
             throw MacBrainFault.noBridge
@@ -465,6 +485,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
         let shouldTerminate = lock.withLock { () -> Bool in
             if closed { return true }
+            ownedPort = port
             child = process
             self.lifeline = lifeline
             return false
@@ -482,7 +503,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
                 if let order { try? input.write(contentsOf: order + Data([10])) }
             }
         }
-        Self.log.info("started owned bridge on port \(self.port, privacy: .public)")
+        Self.log.info("started owned bridge on port \(port, privacy: .public)")
     }
 
     private func stopOwnedChild() {
@@ -606,7 +627,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     /// Fast loopback TCP probe so we never disturb an already-running bridge.
-    static func portAnswers(_ port: UInt16) async -> Bool {
+    static func portAnswers(_ port: UInt16, greeting: Data? = nil) async -> Bool {
         await Task.detached(priority: .userInitiated) {
             let fd = socket(AF_INET, SOCK_STREAM, 0)
             guard fd >= 0 else { return false }
@@ -623,14 +644,34 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
                     Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            if res == 0 { return true }
-            guard errno == EINPROGRESS else { return false }
+            guard res == 0 || errno == EINPROGRESS else { return false }
             var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
             guard Darwin.poll(&pfd, 1, 250) > 0, (pfd.revents & Int16(POLLOUT)) != 0 else { return false }
             var soErr: Int32 = 0
             var len = socklen_t(MemoryLayout<Int32>.size)
             guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 else { return false }
-            return soErr == 0
+            guard soErr == 0 else { return false }
+            guard let greeting else { return true }
+            // The bridge speaks first. Never send a request to identify a listener.
+            let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+            var bytes = [UInt8](repeating: 0, count: 2048)
+            var used = 0
+            while used < bytes.count {
+                let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                guard remaining > 0 else { return false }
+                pfd.events = Int16(POLLIN)
+                guard Darwin.poll(&pfd, 1, Int32(remaining * 1000)) > 0 else { return false }
+                let count = bytes.withUnsafeMutableBytes { buffer in
+                    recv(fd, buffer.baseAddress!.advanced(by: used), buffer.count - used, 0)
+                }
+                guard count > 0 else { return false }
+                used += count
+                if let end = bytes.prefix(used).firstIndex(of: 10) {
+                    let line = String(decoding: bytes[..<end], as: UTF8.self)
+                    return (try? MacSeal.open(line, key: greeting, about: "here")) != nil
+                }
+            }
+            return false
         }.value
     }
 
