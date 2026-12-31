@@ -31,7 +31,7 @@
 - **Listens while it works.** Say “wait”, “continue” or “stop” at any time.
 - **Learns your routines** on iPhone, iPad and Mac. It can replay an exact request, and reuse steps it has checked in Clock and Settings.
 - **Remembers what you tell it**, on all your devices, once you turn on [Shared memory](Docs/Planner.md#shared-memory) on the computer.
-- **Draws on your screen** on Mac and Windows. Ask it to circle a button or sketch a cat. This is on `main` and comes with the release after alpha 7.
+- **Draws on your screen** on Mac and Windows. Ask it to circle a button or sketch a cat. Available in alpha 8 and later.
 - **Stays up to date.** Mac and Windows update themselves. iPhone and iPad tell you when there is a new version.
 
 Try “Play a cooking video on YouTube”, “Make a checklist for the beach” or “Draw a house”.
