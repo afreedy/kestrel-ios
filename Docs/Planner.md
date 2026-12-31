@@ -123,6 +123,22 @@ Kestrel learns individual moves in Clock and Settings, such as which control ope
 
 With Shared memory on, iPhone and iPad exchange learned moves and exact routes through the bridge on your computer. Mac navigation stays on the Mac. Only known app controls and page labels enter the navigation map. A move that fails twice is hidden on that device until it succeeds there again.
 
+## Device handoff (early POC)
+
+Say “continue on my Mac”, “finish this on my Mac” or “do this on my Mac” during a call on your iPhone or iPad, and Kestrel packages the task, hands it to Kestrel on your Mac, and carries on there without making you repeat yourself.
+
+1. On your Mac, open Kestrel’s **Settings** and turn on **Device handoff**. It is off by default because a paired phone or iPad can start actions on your Mac once it is on.
+2. Pair your iPhone or iPad under **iPhone & iPad** if you haven’t already. It works on the same Wi-Fi and away from home when **Use it away from home** is on.
+3. Keep Kestrel open on your Mac, with the Mac awake and unlocked.
+
+How it works:
+
+- **Moves the task, not the screen.** The iPhone sends your request, recent conversation as text, completed steps, remaining steps, any uncertain steps and useful visible details (links, names, dates, choices). Screenshots and passwords stay behind; the Mac takes its own fresh screenshot.
+- **One active device at a time.** Ownership moves only after Kestrel on the Mac confirms it received and claimed the task. If the Mac is locked, busy, missing permissions, closed, or unreachable, nothing is lost and Kestrel stays on your phone and tells you why.
+- **Ephemeral and single-use.** Handoff packages live in memory only, expire after 10 minutes, and can only be claimed once.
+
+This early proof of concept covers **iPhone/iPad → Mac** only. Mac → iPhone/iPad and Windows handoff are planned next.
+
 ## What is shared
 
 Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. Remembered routes stay on your devices.

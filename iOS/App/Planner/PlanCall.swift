@@ -23,7 +23,23 @@ import Foundation
     private let line: ModelLine
     /// What the owner told Kestrel, here or on another device.
     private let notes: SharedMemory
-    init(book: ProviderBook = .saved, notes: SharedMemory = .phone) { line = ModelLine(book); self.notes = notes }
+    private let sendHandoff: @Sendable (TaskHandoff) async -> HandoffResponse
+    private static let liveHandoff: @Sendable (TaskHandoff) async -> HandoffResponse = { package in
+        guard let pair = MacPair.saved else {
+            return HandoffResponse(ok: false, reason: "unpaired", id: package.id)
+        }
+        do {
+            return try await HandoffClient.send(package, through: pair)
+        } catch {
+            let reason = (error as? ProviderFault)?.code == "mac-slow" ? "timeout" : "unreachable"
+            return HandoffResponse(ok: false, reason: reason, id: package.id)
+        }
+    }
+    init(book: ProviderBook = .saved, notes: SharedMemory = .phone, sendHandoff: @escaping @Sendable (TaskHandoff) async -> HandoffResponse = PlanCall.liveHandoff) {
+        line = ModelLine(book)
+        self.notes = notes
+        self.sendHandoff = sendHandoff
+    }
 
     var valid: (() -> Bool)?
     var clear: (() -> Bool)?
@@ -90,9 +106,22 @@ import Foundation
         // Where the time goes, for the report: the steps here and the model below.
         counters["stepMS", default: 0] += Int((now - start) * 1000)
         counters["steps", default: 0] += 1
+        recordStep(step, outcome)
         note(Self.kind(step.act) + (step.check == nil ? "" : "+check") + (outcome.fine ? "" : " failed"), since: start)
         if told != nil { dive.end(fine: outcome.fine) }
         return outcome
+    }
+
+    private func recordStep(_ step: PlanStep, _ outcome: PlanExecutor.Outcome) {
+        guard step.acts, let label = step.told else { return }
+        let status: TaskHandoff.StepStatus = switch outcome {
+        case .did, .already: .done
+        case .held: .notDone
+        case .unsure: .unsure
+        }
+        let detail = outcome.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        recentSteps.append(.init(action: label, status: status, note: detail.isEmpty ? nil : detail))
+        if recentSteps.count > 30 { recentSteps.removeFirst(recentSteps.count - 30) }
     }
 
     private var capture: PhoneCapture?
@@ -113,6 +142,9 @@ import Foundation
 
     /// Said, planned and done, in words. Only the newest picture is ever sent.
     private(set) var history = [ModelTurn.Message]()
+    /// Deterministic step log and verbatim requests kept for task handoff.
+    private var recentSteps = [TaskHandoff.StepRecord]()
+    private var sessionRequests = [String]()
     private var memory = RouteMemory.load()
     private var work: Task<Void, Never>?
     private var workedAt = 0.0, ignored = false
@@ -197,9 +229,16 @@ import Foundation
         fastReading = nil
         cachedControls = nil
         cachedPhoto = nil
+        recentSteps.removeAll()
+        sessionRequests.removeAll()
         line.close()
     }
-    func resume(after previous: any PhoneCall) { history = (previous as? PlanCall)?.history ?? [] }
+    func resume(after previous: any PhoneCall) {
+        let prior = previous as? PlanCall
+        history = prior?.history ?? []
+        recentSteps = prior?.recentSteps ?? []
+        sessionRequests = prior?.sessionRequests ?? []
+    }
 
     // MARK: From FlightLive
 
@@ -651,6 +690,10 @@ import Foundation
         // Someone talking in the room mustn't end a request that is under way.
         var during = unfinished
         if during.isEmpty { dive = DiveLog(asked: words) }
+        if sessionRequests.last != words {
+            sessionRequests.append(words)
+            if sessionRequests.count > 6 { sessionRequests.removeFirst(sessionRequests.count - 6) }
+        }
         let hands = PlanExecutor(self), started = quietAt > 0 ? quietAt : now
         var all: Trace = []
         var navigator = NavigationMemory.Cursor()
@@ -665,10 +708,12 @@ import Foundation
         if instant, standalone, route == nil,
            let gesture = scroll.map(PhoneMove.scrollGesture) ?? PhoneMove.instant(words) {
             early?.cancel(); early = nil
+            let step = PlanStep(act: { if case .open(let app) = gesture { .open(app) } else { .move([gesture]) } }())
             if await perform(gesture) {
                 dive = DiveLog(asked: words)
-                dive.start(PlanStep(act: { if case .open(let app) = gesture { .open(app) } else { .move([gesture]) } }()).told ?? words)
+                dive.start(step.told ?? words)
                 dive.end(fine: true)
+                recordStep(step, .did(""))
                 counters["instant", default: 0] += 1
                 lastScroll = scroll.map { ($0.way, view, now) }
                 rememberLocal(words)
@@ -676,6 +721,7 @@ import Foundation
                 return
             }
             if inputUnconfirmed {
+                recordStep(step, .unsure("The input may have been sent."))
                 tell("The input may have been sent. Check the screen before repeating it.")
                 return
             }
@@ -689,6 +735,7 @@ import Foundation
            let direct = PlanExecutor.directStep(words) {
             hands.saw(frame)
             if let outcome = await hands.tryDirect(direct) {
+                recordStep(direct, outcome)
                 if case .unsure = outcome {
                     all.append((direct, outcome))
                 } else if outcome.fine {
@@ -962,6 +1009,34 @@ import Foundation
                     if PhoneMove.farewell(quoted, heard: words), ends.mayHangUp() { answered = true; onHangup?(); return }
                     text = "The owner didn't ask to end the call. The screen now:"
                     continue
+                case .handoff(let draft):
+                    let title = last.step.told ?? "Hand off to \(draft.target.displayName)"
+                    dive.start(title)
+                    let requests = Array((sessionRequests + during + [words]).suffix(6))
+                    let package = TaskHandoff.build(
+                        from: draft,
+                        sourceDevice: DeviceForm.name,
+                        sourceApp: foregroundBundle?(),
+                        requests: requests,
+                        history: history,
+                        recordedSteps: recentSteps
+                    )
+                    let result = await sendHandoff(package)
+                    guard active, !Task.isCancelled else { return }
+                    dive.end(fine: result.ok)
+                    answered = true
+                    if result.ok {
+                        counters["handoff", default: 0] += 1
+                        recentSteps.removeAll()
+                        sessionRequests.removeAll()
+                        tell(result.userMessage)
+                        await pause(SpeechChoice.aloud ? 1.4 : 0.25)
+                        guard active, !Task.isCancelled else { return }
+                        onHangup?()
+                    } else {
+                        tell(result.userMessage)
+                    }
+                    return
                 default: break
                 }
             }
@@ -993,7 +1068,7 @@ import Foundation
         switch act {
         case .open: "open"; case .tap: "tap"; case .set: "set"; case .hold: "hold"; case .type: "type"; case .move: "move"; case .wait: "wait"
         case .all: "all"; case .look: "look"; case .say: "say"; case .remember: "remember"; case .forget: "forget"; case .ask: "ask"; case .answer: "answer"
-        case .done: "done"; case .ignore: "ignore"; case .hangUp: "hangup"
+        case .done: "done"; case .ignore: "ignore"; case .hangUp: "hangup"; case .handoff: "handoff"
         }
     }
     private func note(_ what: String, since: Double) {

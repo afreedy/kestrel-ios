@@ -39,7 +39,7 @@ struct PlanStep: Equatable, Sendable {
         case say(String)
         case remember(String), forget(String)
         // These end a request.
-        case ask(String), answer(String), done(String), ignore, hangUp(String)
+        case ask(String), answer(String), done(String), ignore, hangUp(String), handoff(TaskHandoff.Draft)
     }
     var act: Act
     var check: Check?
@@ -48,7 +48,7 @@ struct PlanStep: Equatable, Sendable {
     var replay = false
 
     var ends: Bool {
-        switch act { case .ask, .answer, .done, .ignore, .hangUp: true; default: false }
+        switch act { case .ask, .answer, .done, .ignore, .hangUp, .handoff: true; default: false }
     }
     /// Whether it can touch the phone.
     var acts: Bool {
@@ -151,6 +151,29 @@ struct PlanStep: Equatable, Sendable {
         case "done": act = .done(String((words("text") ?? "").prefix(2048)))
         case "ignore": act = .ignore
         case "hangup": act = .hangUp(words("heard") ?? "")
+        case "handoff":
+            guard let target = TaskHandoff.Target.parse(words("target")) else {
+                throw Refused(why: "handoff target must be mac, phone, ipad or windows.")
+            }
+            func list(_ key: String) -> [String] {
+                (body[key] as? [String] ?? []).compactMap {
+                    let clean = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return clean.isEmpty ? nil : String(clean.prefix(320))
+                }.prefix(20).map { $0 }
+            }
+            let summary = words("summary") ?? words("goal")
+            let goal = words("goal") ?? summary
+            guard let summary, let goal else { throw Refused(why: "handoff needs summary or goal.") }
+            act = .handoff(TaskHandoff.Draft(
+                target: target,
+                summary: String(summary.prefix(280)),
+                goal: String(goal.prefix(500)),
+                done: list("done"),
+                left: list("left"),
+                unsure: list("unsure"),
+                details: list("details"),
+                caveat: words("caveat").map { String($0.prefix(360)) }
+            ))
         default: throw Refused(why: "There is no such step.")
         }
         func told() throws -> String {
@@ -233,6 +256,7 @@ extension PlanStep {
         case .all(let sweep): return "Turn \(sweep.on ? "on" : "off") every \(sweep.only ?? "switch")"
         case .remember: return "Remember that"
         case .forget: return "Forget that"
+        case .handoff(let draft): return "Hand off to \(draft.target.displayName)"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
         }
     }

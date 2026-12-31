@@ -37,6 +37,8 @@ Open **Settings** in Kestrel and turn on **iPhone & iPad**.
 
 **Remove** next to a device cuts it off and leaves the others alone. The Mac has to be awake with Kestrel open, on the same Wi-Fi, or on any network once you turn on [Use it away from home](Planner.md#from-anywhere).
 
+To let a paired iPhone or iPad hand a task over to this Mac (“continue on my Mac”), also turn on **Device handoff** in Settings. It stays off by default, and Kestrel only picks up while the Mac is unlocked and not already in a call. See [Device handoff](Planner.md#device-handoff-early-poc).
+
 ## Build it
 
 You need an Apple Silicon Mac on macOS 26 or later, Xcode, [Node.js](https://nodejs.org) and an AI to sign in to.

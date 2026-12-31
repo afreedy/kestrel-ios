@@ -366,14 +366,26 @@ enum MacLink {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
-                    let memory = kind == "memory" || kind == "pair"
-                    let accounts = memory ? [:] : MacAccounts.saved.chosen
+                    let control = ["memory", "pair", "handoff", "handoff-watch", "handoff-reply"].contains(kind)
+                    let accounts = control ? [:] : MacAccounts.saved.chosen
+                    let firstTimeout: Double = switch kind {
+                    case "memory", "pair", "handoff-reply": 5
+                    case "handoff": 12
+                    case "handoff-watch": 10
+                    default: 75
+                    }
+                    let nextTimeout: Double = switch kind {
+                    case "memory", "pair", "handoff-reply": 5
+                    case "handoff": 12
+                    case "handoff-watch": 45
+                    default: 40
+                    }
                     for attempt in 0..<2 {
                         let (mux, reused) = try await acquire(pair)
                         try Task.checkCancellation()
                         var received = 0
                         do {
-                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, accounts: accounts, rules: nil, firstTimeout: memory ? 5 : 75, nextTimeout: memory ? 5 : 40)
+                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, accounts: accounts, rules: nil, firstTimeout: firstTimeout, nextTimeout: nextTimeout)
                             for try await answer in stream {
                                 received += 1
                                 lastWay.withLock { $0 = mux.way }

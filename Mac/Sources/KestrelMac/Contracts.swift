@@ -69,9 +69,16 @@ enum MacPointing: Equatable, Sendable { case move, press, drag, type }
     func hangUp()
     /// Typed instead of said.
     func say(_ text: String)
+    /// Picks up a task handed off from another paired device.
+    func continueHandoff(_ handoff: TaskHandoff)
     func pause()
     func resume()
     var muted: Bool { get set }
+}
+extension MacCallControl {
+    func continueHandoff(_ handoff: TaskHandoff) {
+        say(handoff.continuationPrompt())
+    }
 }
 
 /// What the overlay shows. Voice/ writes it, Overlay/ only reads it.

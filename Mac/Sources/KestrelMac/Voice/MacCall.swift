@@ -25,6 +25,7 @@ import os
     private var earsRefused = false
     private var callEpoch: UInt64 = 0
     private var pendingTyped: String?
+    private var pendingHandoff: TaskHandoff?
     private var heldUntil = 0.0
     private var held: Bool { paused || now < heldUntil }
     private var unheldWaiters = [(id: UInt64, cont: CheckedContinuation<Void, Never>)]()
@@ -163,7 +164,10 @@ import os
             self.ears.expect(known)
         }
 
-        if let queued = pendingTyped {
+        if let queued = pendingHandoff {
+            pendingHandoff = nil
+            continueHandoff(queued)
+        } else if let queued = pendingTyped {
             pendingTyped = nil
             say(queued)
         }
@@ -204,6 +208,7 @@ import os
         earsRefused = false
         callEpoch &+= 1
         pendingTyped = nil
+        pendingHandoff = nil
         heldUntil = 0
         wakeUnheldWaiters()
         warmTask?.cancel(); warmTask = nil
@@ -242,6 +247,20 @@ import os
         let canActLocally = !ends.waiting
         ends.moved()
         begin(words, canActLocally: canActLocally)
+    }
+
+    func continueHandoff(_ handoff: TaskHandoff) {
+        if !active {
+            if state.phase == .starting { pendingHandoff = handoff }
+            return
+        }
+        let label = handoff.summary.isEmpty ? handoff.goal : handoff.summary
+        state.heard = "From \(handoff.sourceDevice): \(label)"
+        voice.stop()
+        spoken.removeAll()
+        ends.moved()
+        tell(handoff.pickupAnnouncement)
+        begin(handoff.goal, promptOverride: handoff.continuationPrompt(), canActLocally: false)
     }
 
     func pause() {
@@ -537,7 +556,7 @@ import os
     private static let dropped = ModelTurn.Message(owner: false, #"{"do":"say","text":"I stopped there, because the owner said something new."}"#)
     private typealias Trace = [(step: MacStep, outcome: MacOutcome)]
 
-    private func begin(_ words: String, canActLocally: Bool) {
+    private func begin(_ words: String, promptOverride: String? = nil, canActLocally: Bool) {
         work?.cancel()
         let before = work
         let unfinished = work == nil ? [] : job
@@ -553,7 +572,7 @@ import os
             guard !Task.isCancelled, let self, self.active else { return }
             self.paused = false
             self.body.clearDrawings()
-            await self.serve(words, during: unfinished, wasPaused: wasPaused, canActLocally: canActLocally)
+            await self.serve(words, promptOverride: promptOverride, during: unfinished, wasPaused: wasPaused, canActLocally: canActLocally)
             guard !Task.isCancelled else { return }
             self.work = nil
             self.job.removeAll()
@@ -601,11 +620,11 @@ import os
         history = ModelTurn.shortened(history, keeping: nil)
     }
 
-    private func serve(_ words: String, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
-        let guidance = MacDrawing.guidanceOnly(words)
-        let requestedShape = MacDrawing.requestedShape(words)
+    private func serve(_ words: String, promptOverride: String? = nil, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
+        let guidance = promptOverride == nil && MacDrawing.guidanceOnly(words)
+        let requestedShape = promptOverride == nil ? MacDrawing.requestedShape(words) : nil
         // Explicit drawing commands work even as a follow-up or interruption.
-        if body.acceptsLocalCommands, let draw = MacDrawing.direct(words) {
+        if promptOverride == nil, body.acceptsLocalCommands, let draw = MacDrawing.direct(words) {
             early?.cancel(); early = nil
             state.phase = .acting
             state.step = draw.told ?? ""
@@ -622,7 +641,7 @@ import os
             lookEpoch &+= 1
         }
         var during = guidance ? [] : unfinished
-        var text = MacPrompt.asked(words, during: during)
+        var text = promptOverride ?? MacPrompt.asked(words, during: during)
         var completed = Trace()
         var navigator = NavigationMemory.Cursor()
         let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
@@ -1040,6 +1059,7 @@ import os
         earsRefused = false
         callEpoch &+= 1
         pendingTyped = nil
+        pendingHandoff = nil
         wakeUnheldWaiters()
         warmTask?.cancel(); warmTask = nil
         earsTask?.cancel(); earsTask = nil

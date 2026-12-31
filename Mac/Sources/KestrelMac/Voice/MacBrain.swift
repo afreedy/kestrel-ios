@@ -23,6 +23,10 @@ enum MacMemoryFault: Error {
     case off
 }
 
+enum MacHandoffFault: Error {
+    case off
+}
+
 /// Talks to the local bridge using the sealed MacLink channel.
 /// Starts `node Bridge/mac.mjs --app` only when nothing answers on the port, and
 /// stops only a child process that this instance started. The app keeps that child
@@ -54,6 +58,14 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     private var closed = false
     /// Ends the kept bridge once nothing has used it for `idleLife`.
     private var idle: (id: UUID, task: Task<Void, Never>)?
+    private var handoffWatchTask: Task<Void, Never>?
+    private var canAcceptHandoffHandler: (@MainActor (TaskHandoff) -> HandoffDecision)?
+    private var onClaimedHandoffHandler: (@MainActor (TaskHandoff) -> Void)?
+
+    enum HandoffDecision: Equatable, Sendable {
+        case accept(target: String)
+        case reject(reason: String)
+    }
 
     init(
         defaults: UserDefaults = .standard,
@@ -76,6 +88,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     deinit {
         idle?.task.cancel()
+        handoffWatchTask?.cancel()
         stopOwnedChild()
     }
 
@@ -195,13 +208,134 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         }
     }
 
+    private var handoffSetting: URL {
+        keyFile.deletingLastPathComponent().appendingPathComponent("handoff")
+    }
+
+    /// Whether paired iPhones and iPads may hand a task over to this Mac. Off by default.
+    var handoffEnabled: Bool {
+        (try? String(contentsOf: handoffSetting, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) == "on"
+    }
+
+    func setHandoff(_ enabled: Bool) async throws {
+        let folder = handoffSetting.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if !enabled {
+            try Data("off".utf8).write(to: handoffSetting, options: .atomic)
+            stopHandoffWatcher()
+            if !stays { rest() }
+            return
+        }
+        lock.withLock { closed = false }
+        try Data("on".utf8).write(to: handoffSetting, options: .atomic)
+        do {
+            let pair = try await ensureBridge()
+            guard try await HandoffClient.status(through: pair).enabled else { throw MacHandoffFault.off }
+            startHandoffWatcher()
+        } catch {
+            try? Data("off".utf8).write(to: handoffSetting, options: .atomic)
+            stopHandoffWatcher()
+            throw error
+        }
+    }
+
+    func setHandoffHandlers(
+        canAccept: (@MainActor (TaskHandoff) -> HandoffDecision)?,
+        onClaimed: (@MainActor (TaskHandoff) -> Void)?
+    ) {
+        lock.withLock {
+            canAcceptHandoffHandler = canAccept
+            onClaimedHandoffHandler = onClaimed
+        }
+    }
+
+    func handoffStatus() async throws -> HandoffStatus {
+        try await HandoffClient.status(through: ensureBridge())
+    }
+
+    func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse {
+        try await HandoffClient.send(handoff, through: ensureBridge())
+    }
+
     /// Something other than a call needs the bridge.
-    private var stays: Bool { sharedMemoryEnabled || phonesEnabled }
+    private var stays: Bool { sharedMemoryEnabled || phonesEnabled || handoffEnabled }
 
     func startHost() async {
         guard stays else { return }
-        do { _ = try await ensureBridge() }
-        catch { Self.log.notice("bridge host failed: \(self.faultCode(error), privacy: .public)") }
+        do {
+            _ = try await ensureBridge()
+            if handoffEnabled { startHandoffWatcher() }
+        } catch {
+            Self.log.notice("bridge host failed: \(self.faultCode(error), privacy: .public)")
+        }
+    }
+
+    func startHandoffWatcher() {
+        let task = Task { [weak self] in
+            var backoff = 1.0
+            while !Task.isCancelled {
+                guard let self, self.handoffEnabled, !self.lock.withLock({ self.closed }) else { return }
+                do {
+                    let pair = try await self.ensureBridge()
+                    for try await event in HandoffClient.watch(through: pair) {
+                        guard !Task.isCancelled else { return }
+                        if event.event == "ready" {
+                            backoff = 1.0
+                        } else if event.event == "incoming", let handoff = event.handoff {
+                            Task { [weak self] in
+                                await self?.handleIncomingHandoff(handoff, pair: pair)
+                            }
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    Self.log.notice("handoff watch interrupted: \(self.faultCode(error), privacy: .public)")
+                }
+                guard !Task.isCancelled, self.handoffEnabled, !self.lock.withLock({ self.closed }) else { return }
+                try? await Task.sleep(for: .seconds(backoff))
+                backoff = min(backoff * 2, 5.0)
+            }
+        }
+        let previous: Task<Void, Never>? = lock.withLock {
+            let old = handoffWatchTask
+            handoffWatchTask = task
+            return old
+        }
+        previous?.cancel()
+    }
+
+    func stopHandoffWatcher() {
+        let previous: Task<Void, Never>? = lock.withLock {
+            let old = handoffWatchTask
+            handoffWatchTask = nil
+            return old
+        }
+        previous?.cancel()
+    }
+
+    private func handleIncomingHandoff(_ handoff: TaskHandoff, pair: MacPair) async {
+        guard handoffEnabled else {
+            _ = try? await HandoffClient.reply(id: handoff.id, accept: false, reason: "disabled", through: pair)
+            return
+        }
+        let (canAccept, onClaimed) = lock.withLock { (canAcceptHandoffHandler, onClaimedHandoffHandler) }
+        let decision: HandoffDecision = await MainActor.run {
+            canAccept?(handoff) ?? .reject(reason: "unavailable")
+        }
+        switch decision {
+        case .accept(let target):
+            do {
+                let confirmed = try await HandoffClient.reply(id: handoff.id, accept: true, target: target, through: pair)
+                if confirmed.ok {
+                    await MainActor.run { onClaimed?(handoff) }
+                }
+            } catch {
+                Self.log.notice("handoff ack failed: \(self.faultCode(error), privacy: .public)")
+            }
+        case .reject(let reason):
+            _ = try? await HandoffClient.reply(id: handoff.id, accept: false, reason: reason, through: pair)
+        }
     }
 
     /// An iPhone or iPad with a key of its own.
@@ -314,14 +448,17 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func shutdown() {
-        let pending = lock.withLock { () -> Task<MacPair, Error>? in
+        let (pending, watcher) = lock.withLock { () -> (Task<MacPair, Error>?, Task<Void, Never>?) in
             closed = true
             idle?.task.cancel()
             idle = nil
             let t = ensureTask
             ensureTask = nil
-            return t
+            let w = handoffWatchTask
+            handoffWatchTask = nil
+            return (t, w)
         }
+        watcher?.cancel()
         pending?.cancel()
         MacLink.closeIdle()
         stopOwnedChild()

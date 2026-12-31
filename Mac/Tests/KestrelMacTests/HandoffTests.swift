@@ -1,0 +1,322 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import KestrelMac
+
+@MainActor private final class HandoffFakeBody: MacBodyControl {
+    var onPoint: ((CGPoint, MacPointing) -> Void)?
+    var ran = [MacStep]()
+    var acceptsLocalCommands = true
+
+    static func makeLook(app: String = "Finder", window: String? = "Desktop") -> MacLook {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: nil, width: 120, height: 80, bitsPerComponent: 8, bytesPerRow: 120 * 4, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(red: 0.25, green: 0.35, blue: 0.45, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+        return MacLook(image: ctx.makeImage()!, items: [], display: CGRect(x: 0, y: 0, width: 1440, height: 900), app: app, window: window, focus: nil)
+    }
+
+    func look() async throws -> MacLook { Self.makeLook() }
+    func run(_ step: MacStep) async -> MacOutcome {
+        ran.append(step)
+        return .did("ok")
+    }
+}
+
+private final class HandoffFakeBrain: MacBrainServing, @unchecked Sendable {
+    private let lock = NSLock()
+    var turns = [ModelTurn]()
+    var handler: ((ModelTurn, Int) -> AsyncThrowingStream<String, Error>)?
+
+    func warm(rules: String) async {}
+
+    func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error> {
+        let (index, fn) = lock.withLock { () -> (Int, ((ModelTurn, Int) -> AsyncThrowingStream<String, Error>)?) in
+            let idx = turns.count
+            turns.append(turn)
+            return (idx, handler)
+        }
+        if let fn { return fn(turn, index) }
+        return AsyncThrowingStream { feed in
+            feed.yield(#"{"do":"open","app":"Safari"}"# + "\n")
+            feed.yield(#"{"do":"done","text":"Opened Safari and continued your flight search."}"# + "\n")
+            feed.finish()
+        }
+    }
+
+    func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply { .init(on: true, facts: []) }
+    func models() async -> [ModelChoice] { [] }
+    func explain(_ error: Error) -> String { MacBrain.explainFault(error) }
+    func close() {}
+}
+
+private final class HandoffFakeEars: MacEarsListening, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _muted = false
+    private var _onLevel: (@Sendable (Double) -> Void)?
+    private var feed: AsyncThrowingStream<MacHeard, Error>.Continuation?
+    var muted: Bool {
+        get { lock.withLock { _muted } }
+        set { lock.withLock { _muted = newValue } }
+    }
+    var onLevel: (@Sendable (Double) -> Void)? {
+        get { lock.withLock { _onLevel } }
+        set { lock.withLock { _onLevel = newValue } }
+    }
+    var lastLoud = 0.0
+    func prewarm() async {}
+    func open() async throws -> AsyncThrowingStream<MacHeard, Error> {
+        AsyncThrowingStream { cont in lock.withLock { self.feed = cont } }
+    }
+    func expect(_ names: [String]) {}
+    func pushReference(_ samples: [Float], sampleRate: Double) {}
+    func clearReference() {}
+    func close() {
+        let cont = lock.withLock { () -> AsyncThrowingStream<MacHeard, Error>.Continuation? in
+            defer { feed = nil }
+            return feed
+        }
+        cont?.finish()
+    }
+}
+
+@MainActor private final class HandoffFakeVoice: MacVoiceSpeaking {
+    var enabled = true
+    var isSpeaking = false
+    var onSpeakingChange: ((Bool) -> Void)?
+    var spoken = [String]()
+    func say(_ text: String) {
+        guard enabled else { return }
+        spoken.append(text)
+    }
+    func stop() {}
+}
+
+@MainActor private func waitFor(timeout: Double = 10, _ predicate: @escaping @MainActor () -> Bool) async -> Bool {
+    let deadline = ProcessInfo.processInfo.systemUptime + timeout
+    while ProcessInfo.processInfo.systemUptime < deadline {
+        if predicate() { return true }
+        try? await Task.sleep(for: .milliseconds(15))
+    }
+    return predicate()
+}
+
+private func unusedLocalPort() throws -> UInt16 {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    try #require(fd >= 0)
+    defer { Darwin.close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = 0
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let bound = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    try #require(bound == 0)
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            Darwin.getsockname(fd, $0, &len)
+        }
+    }
+    return UInt16(bigEndian: addr.sin_port)
+}
+
+@Suite @MainActor struct HandoffTests {
+    private func sampleHandoff() -> TaskHandoff {
+        let draft = TaskHandoff.Draft(
+            target: .mac,
+            summary: "Find the 9:40 Singapore Airlines flight and fill in the booking form.",
+            goal: "Open SQ638 booking and fill in passenger details",
+            done: ["Searched SIN to NRT for Friday"],
+            left: ["Open the booking page on Mac", "Fill in passenger details"],
+            unsure: [],
+            details: ["URL: https://example.com/sq638", "Flight: SQ638 09:40"],
+            caveat: "Unsaved note on iPhone did not transfer."
+        )
+        return TaskHandoff.build(
+            from: draft,
+            sourceDevice: "iPhone",
+            sourceApp: "com.apple.mobilesafari",
+            requests: ["Find the 9:40 flight to Tokyo", "Continue on my Mac and fill in my details"],
+            history: [
+                .init(owner: true, "The owner says: Find the 9:40 flight to Tokyo\nToday is Thursday. Saved facts about the owner, replacing any earlier list:\n[1] Secret\nThe screen now:", image: Data([1, 2, 3])),
+                .init(owner: false, #"{"do":"done","text":"Found SQ638 at 09:40."}"#),
+            ],
+            recordedSteps: [
+                .init(action: "Open Safari", status: .done),
+                .init(action: "Tap Continue", status: .unsure, note: "SENT, NOT CONFIRMED"),
+            ]
+        )
+    }
+
+    @Test func taskHandoffMergesUncertainStepsAndStripsBoilerplate() {
+        let handoff = sampleHandoff()
+        #expect(handoff.version == 1)
+        #expect(handoff.target == .mac)
+        #expect(handoff.expiresAt == handoff.createdAt + TaskHandoff.defaultTTLSeconds)
+        #expect(handoff.unsure.contains { $0.contains("Tap Continue") })
+        #expect(handoff.conversation.count == 2)
+        #expect(!handoff.conversation[0].text.contains("Saved facts"))
+        #expect(!handoff.conversation[0].text.contains("The screen now"))
+        #expect(handoff.conversation[0].text == "Find the 9:40 flight to Tokyo")
+
+        let prompt = handoff.continuationPrompt()
+        #expect(prompt.contains("HANDOFF FROM IPHONE"))
+        #expect(prompt.contains("UNCERTAIN STEPS"))
+        #expect(prompt.contains("Tap Continue"))
+        #expect(prompt.contains("https://example.com/sq638"))
+        #expect(prompt.contains("Unsaved note on iPhone did not transfer."))
+    }
+
+    @Test func macCallContinuesHandoffWithFreshScreenAndWithoutPollutingRecipes() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-handoff-call-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let recipeFile = tempDir.appendingPathComponent("routes.json")
+
+        let state = CallState()
+        let brain = HandoffFakeBrain()
+        let body = HandoffFakeBody()
+        let voice = HandoffFakeVoice()
+        let call = MacCall(body: body, state: state, brain: brain, ears: HandoffFakeEars(), voice: voice, recipeFile: recipeFile)
+        await call.start()
+        defer { call.hangUp() }
+
+        let handoff = sampleHandoff()
+        call.continueHandoff(handoff)
+
+        #expect(await waitFor(timeout: 3) { !body.ran.isEmpty && state.reply.contains("Opened Safari") })
+        #expect(voice.spoken.first?.contains("Picking up from your iPhone") == true)
+        #expect(state.heard.contains("From iPhone:"))
+        #expect(brain.turns.count == 1)
+        let sent = try #require(brain.turns.first?.messages.last)
+        #expect(sent.image != nil, "Mac must take its own fresh screenshot")
+        #expect(sent.text.contains("HANDOFF FROM IPHONE"))
+        #expect(sent.text.contains("UNCERTAIN STEPS"))
+        #expect(sent.text.contains("Tap Continue"))
+        #expect(!FileManager.default.fileExists(atPath: recipeFile.path), "Handoff prompts must not pollute RouteMemory")
+    }
+
+    @Test func macCallAcceptsQueuedHandoffWhileStarting() async {
+        let state = CallState()
+        let brain = HandoffFakeBrain()
+        let body = HandoffFakeBody()
+        let voice = HandoffFakeVoice()
+        let call = MacCall(body: body, state: state, brain: brain, ears: HandoffFakeEars(), voice: voice)
+
+        state.phase = .starting
+        call.continueHandoff(sampleHandoff())
+        await call.start()
+        defer { call.hangUp() }
+
+        #expect(await waitFor(timeout: 3) { !body.ran.isEmpty && state.reply.contains("Opened Safari") })
+    }
+
+    @Test func appCoreRefusesHandoffWhenLockedBusyOrMissingPermissions() {
+        let handoff = sampleHandoff()
+        let state = CallState()
+
+        var locked = true
+        var permitted = true
+        let core = AppCore(
+            state: state,
+            makeCall: { FakeCall(state: $0, pinnedPhase: "listening") },
+            isScreenLocked: { locked },
+            hasHandoffPermissions: { permitted }
+        )
+
+        #expect(core.evaluateIncomingHandoff(handoff) == .reject(reason: "locked"))
+
+        locked = false
+        permitted = false
+        #expect(core.evaluateIncomingHandoff(handoff) == .reject(reason: "permissions"))
+
+        permitted = true
+        state.phase = .acting
+        #expect(core.evaluateIncomingHandoff(handoff) == .reject(reason: "busy"))
+
+        state.phase = .idle
+        if case .accept(let target) = core.evaluateIncomingHandoff(handoff) {
+            #expect(!target.isEmpty)
+        } else {
+            Issue.record("Expected AppCore to accept handoff when unlocked, idle, and permitted")
+        }
+    }
+
+    @Test func macBrainEndToEndPhoneToMacClaimAndRejectOverRealBridge() async throws {
+        let port = try unusedLocalPort()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-handoff-e2e-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let keyFile = tempDir.appendingPathComponent("bridge.json")
+        let brain = MacBrain(port: port, keyFile: keyFile, hostMemory: true, idleLife: 60)
+        defer { brain.shutdown() }
+
+        // 1. Off by default.
+        #expect(brain.handoffEnabled == false)
+
+        // Pair a simulated iPhone through the real bridge.
+        try await brain.setPhones(true)
+        let pairingLink = try await brain.pairingLink()
+        let phonePair = try await MacPair(pairingLink).traded(id: "iphone-test-1", name: "Test iPhone")
+
+        // 2. While handoff is off, paired phone gets reason == "disabled".
+        let offRes = try await HandoffClient.send(sampleHandoff(), through: phonePair)
+        #expect(offRes.ok == false)
+        #expect(offRes.reason == "disabled")
+
+        // 3. Turn handoff on and wire acceptance handlers.
+        var decision: MacBrain.HandoffDecision = .accept(target: "Lab Mac")
+        var claimed = [TaskHandoff]()
+        brain.setHandoffHandlers(
+            canAccept: { _ in decision },
+            onClaimed: { handoff in claimed.append(handoff) }
+        )
+        try await brain.setHandoff(true)
+        #expect(brain.handoffEnabled == true)
+
+        // Wait until the bridge sees the Mac watcher connected.
+        var watcherReady = false
+        for _ in 0..<50 {
+            if (try? await brain.handoffStatus().watcherReady) == true {
+                watcherReady = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        #expect(watcherReady, "MacBrain handoff watcher should connect to the bridge")
+
+        // 4. Send handoff from the paired iPhone -> Mac claims it atomically.
+        let incoming = sampleHandoff()
+        let okRes = try await HandoffClient.send(incoming, through: phonePair)
+        #expect(okRes.ok == true)
+        #expect(okRes.status == "claimed")
+        #expect(okRes.target == "Lab Mac")
+        #expect(await waitFor(timeout: 2) { claimed.count == 1 })
+        #expect(claimed.first?.id == incoming.id)
+
+        // 5. Replaying the same handoff id is refused (single-use).
+        let replayRes = try await HandoffClient.send(incoming, through: phonePair)
+        #expect(replayRes.ok == false)
+        #expect(replayRes.reason == "consumed")
+
+        // 6. Locked rejection notifies phone and does NOT invoke onClaimed.
+        decision = .reject(reason: "locked")
+        let lockedRes = try await HandoffClient.send(sampleHandoff(), through: phonePair)
+        #expect(lockedRes.ok == false)
+        #expect(lockedRes.reason == "locked")
+        #expect(claimed.count == 1)
+
+        // 7. Turning handoff off stops accepting further handoffs.
+        try await brain.setHandoff(false)
+        #expect(brain.handoffEnabled == false)
+        let afterOff = try await HandoffClient.send(sampleHandoff(), through: phonePair)
+        #expect(afterOff.ok == false)
+        #expect(afterOff.reason == "disabled")
+    }
+}

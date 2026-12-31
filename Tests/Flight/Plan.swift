@@ -83,6 +83,66 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         }
     }
 
+    @MainActor static func handoffBridgeClient() async throws {
+        let env = ProcessInfo.processInfo.environment, act = CommandLine.arguments[2], words = CommandLine.arguments[3]
+        let pair = try MacPair(env["KESTREL_TEST_PAIR"]!)
+        guard act == "send" else { exit(2) }
+        let draft = TaskHandoff.Draft(
+            target: .mac,
+            summary: words,
+            goal: words,
+            done: ["Opened Safari on iPhone"],
+            left: ["Complete checkout on Mac"],
+            details: ["URL: https://example.com/flight"]
+        )
+        let pkg = TaskHandoff.build(
+            from: draft,
+            sourceDevice: "iPhone",
+            requests: [words],
+            history: [.init(owner: true, "The owner says: \(words)\nThe screen now:")],
+            recordedSteps: [.init(action: "Tap Continue", status: .unsure, note: "SENT, NOT CONFIRMED")]
+        )
+        let res = try await HandoffClient.send(pkg, through: pair)
+        if res.ok {
+            print("\(res.status ?? "claimed"):\(res.target ?? "")")
+        } else {
+            print("err:\(res.reason ?? "unknown")")
+            exit(1)
+        }
+    }
+
+    static func handoffChecks() throws {
+        let step = try PlanStep.read(#"{"do":"handoff","target":"mac","summary":"Finish booking SQ638","goal":"Open SQ638 and fill passenger form","done":["Found SQ638"],"left":["Fill passenger form"],"unsure":[],"details":["URL: https://example.com/sq638"],"caveat":"Unsaved note on iPhone"}"#)
+        check(step.ends && !step.acts, "handoff ends a plan without tapping the phone")
+        check(step.told == "Hand off to Mac", "handoff has a clear label")
+        guard case .handoff(let draft) = step.act else { check(false, "expected handoff step"); return }
+        check(draft.target == .mac && draft.details == ["URL: https://example.com/sq638"], "handoff preserves draft details")
+        check(refused(#"{"do":"handoff"}"#) != nil, "handoff needs summary or goal")
+        check(refused(#"{"do":"handoff","target":"toaster","summary":"x"}"#) != nil, "invalid handoff target is refused")
+        check(PlanPrompt.rules().contains("\"do\":\"handoff\""), "PlanPrompt teaches the handoff step")
+
+        let pkg = TaskHandoff.build(
+            from: draft,
+            sourceDevice: "iPhone",
+            sourceApp: "com.apple.mobilesafari",
+            requests: ["Find the 9:40 flight", "Continue on my Mac"],
+            history: [
+                .init(owner: true, "The owner says: Find the 9:40 flight\nToday is Thursday. Saved facts about the owner:\n[1] Secret\nThe screen now:", image: Data([0xff, 0xd8])),
+                .init(owner: false, #"{"do":"done","text":"Found SQ638."}"#),
+            ],
+            recordedSteps: [
+                .init(action: "Open Safari", status: .done),
+                .init(action: "Tap Send", status: .unsure, note: "SENT, NOT CONFIRMED"),
+            ]
+        )
+        check(pkg.unsure.contains { $0.contains("Tap Send") }, "deterministic unsure steps are always surfaced")
+        check(pkg.conversation.count == 2 && !pkg.conversation[0].text.contains("Saved facts"), "history strips memory and screen boilerplate")
+        let prompt = pkg.continuationPrompt()
+        check(prompt.contains("HANDOFF FROM IPHONE") && prompt.contains("UNCERTAIN STEPS") && prompt.contains("Tap Send"), "continuation prompt flags uncertain steps")
+        check(HandoffResponse(ok: false, reason: "disabled").userMessage.contains("off on your Mac"), "clear disabled message")
+        check(HandoffResponse(ok: false, reason: "locked").userMessage.contains("locked"), "clear locked message")
+    }
+
     /// Stands in for the Mac.
     @MainActor final class Shelf {
         var facts = [MemoryFact](), on = true, awake = true, paired = true
@@ -171,12 +231,14 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
     }
     static func main() async throws {
         if CommandLine.arguments.dropFirst().first == "--memory" { return try await device() }
+        if CommandLine.arguments.dropFirst().first == "--handoff" { return try await handoffBridgeClient() }
         format()
         finder()
         await executor()
         await sharedMemory()
         try sharedRoutes()
         try navigation()
+        try handoffChecks()
         try await memory(); try await directReceipt()
         try services()
         try signIn()

@@ -1,4 +1,6 @@
 import AppKit
+import ApplicationServices
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -178,6 +180,8 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private let memoryHost: MacBrain?
     private let defaults: UserDefaults
     private let showInCapturesOverride: Bool
+    private let isScreenLocked: @MainActor () -> Bool
+    private let hasHandoffPermissions: @MainActor () -> Bool
 
     private var activeCall: (any MacCallControl)?
     private var startTask: Task<Void, Never>?
@@ -209,7 +213,9 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         accounts: AccountDesk? = nil,
         memoryHost: MacBrain? = nil,
         defaults: UserDefaults = .standard,
-        showInCapturesOverride: Bool = false
+        showInCapturesOverride: Bool = false,
+        isScreenLocked: @escaping @MainActor () -> Bool = AppCore.systemScreenLocked,
+        hasHandoffPermissions: @escaping @MainActor () -> Bool = AppCore.systemHandoffPermissions
     ) {
         self.state = state ?? CallState()
         self.makeCall = makeCall
@@ -218,6 +224,8 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         self.memoryHost = memoryHost
         self.defaults = defaults
         self.showInCapturesOverride = showInCapturesOverride
+        self.isScreenLocked = isScreenLocked
+        self.hasHandoffPermissions = hasHandoffPermissions
         super.init()
     }
 
@@ -274,7 +282,17 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         startObservingState()
         if !demoMode { MacBrain.warmPath(); PreciseText.shared.prepare() }
         if !demoMode, askPrompt == nil {
-            if let memoryHost { Task { await memoryHost.startHost() } }
+            if let memoryHost {
+                memoryHost.setHandoffHandlers(
+                    canAccept: { [weak self] handoff in
+                        self?.evaluateIncomingHandoff(handoff) ?? .reject(reason: "unavailable")
+                    },
+                    onClaimed: { [weak self] handoff in
+                        self?.acceptHandoff(handoff)
+                    }
+                )
+                Task { await memoryHost.startHost() }
+            }
             VoiceStore.shared.inCall = { [weak self] in self?.state.live ?? false }
             // Its files are there before the first call then.
             Task.detached(priority: .utility) { _ = await SecondHearing.locale(for: .current) }
@@ -583,6 +601,31 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             guard let self, self.state.live else { return }
             self.activeCall?.say(trimmed)
         }
+    }
+
+    func evaluateIncomingHandoff(_ handoff: TaskHandoff) -> MacBrain.HandoffDecision {
+        if let memoryHost, !memoryHost.handoffEnabled { return .reject(reason: "disabled") }
+        guard !isScreenLocked() else { return .reject(reason: "locked") }
+        guard !state.live && activeCall == nil else { return .reject(reason: "busy") }
+        guard hasHandoffPermissions() else { return .reject(reason: "permissions") }
+        let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .accept(target: name?.isEmpty == false ? name! : "your Mac")
+    }
+
+    func acceptHandoff(_ handoff: TaskHandoff) {
+        startCall(muted: false)
+        activeCall?.continueHandoff(handoff)
+    }
+
+    static func systemScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool { return locked }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? NSNumber { return locked.boolValue }
+        return false
+    }
+
+    static func systemHandoffPermissions() -> Bool {
+        AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
     }
 
     func openSettings() {
