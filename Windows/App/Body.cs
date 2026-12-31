@@ -4,12 +4,19 @@ namespace Kestrel;
 /// <summary>Eyes and hands of Kestrel for Windows.</summary>
 sealed class Body : IBody
 {
+    readonly DrawingOverlay overlay = new();
+    // Speculative and final captures can finish in either order. Bind ink to the
+    // exact frame the planner received, without retaining old screen images.
+    sealed record Scene(Front Front, Box Bounds, Box[] Secrets);
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<Frame, Scene> scenes = new();
+    public void ClearDrawings() => overlay.Clear();
+
     public Action<Spot, Pointing>? OnPoint { get; set; }
     /// <summary>Lets the overlay get out of the way of a click.</summary>
     public Action<Spot>? BeforeClick;
 
     sealed record Front(nint Window, uint Process, string App, string Title, Screen.Display Display);
-    sealed record Aim(Spot Fraction, Spot Global, string? Label, Controls.Node? Node, Front Front);
+    sealed record Aim(Spot Fraction, Spot Global, string? Label, Controls.Node? Node, Front Front, Box? Region = null);
     sealed record Seen(Frame Image, Screen.Display Display, List<Controls.Node> Nodes);
     Seen? last;
 
@@ -41,10 +48,12 @@ sealed class Body : IBody
     public async Task<Look> LookAsync(CancellationToken stop)
     {
         var front = Now(); var d = front.Display.Bounds;
+        var bounds = Native.Bounds(front.Window);
         var nodes = Controls.Walk(Around(front), d, 700, stop); var focus = Controls.Focused(front.Process, d);
         var image = await Task.Run(() => Screen.Capture(d), stop);
         var read = await Task.Run(() => Screen.Read(image), stop);
         var found = await nodes ?? [];
+        scenes.Add(image, new(front, bounds, [.. found.Where(n => n.Secret).Select(n => n.Item.Box)]));
         last = new(image, front.Display, found);
         var at = await focus;
         return new(image, Finder.Merge(found.Select(n => n.Item), read), d, front.App, front.Title, at.Known ? at.Label ?? at.Role : null, Apps.Siblings(front.Window));
@@ -54,6 +63,8 @@ sealed class Body : IBody
 
     public async Task<Outcome> RunAsync(Step step, CancellationToken stop)
     {
+        if (step.Act is Act.Clear) { ClearDrawings(); return Outcome.Did("Cleared."); }
+        if (step.Acts) ClearDrawings();
         // Off the call's own thread, so listening and the overlay never wait for a step.
         return await Task.Run(async () =>
         {
@@ -75,6 +86,7 @@ sealed class Body : IBody
         Outcome did;
         switch (step.Act)
         {
+            case Act.Draw a: return await Draw(a, stop);
             case Act.Open a: did = await Apps.Open(a.App, stop); break;
             case Act.Url a: did = await Apps.OpenUrl(a.Address, stop); break;
             case Act.Click a: did = await Click(a, check, stop); break;
@@ -201,11 +213,45 @@ sealed class Body : IBody
         return Outcome.Did($"Chose {path[^1]}.");
     }
 
+    async Task<Outcome> Draw(Act.Draw draw, CancellationToken stop)
+    {
+        var ink = draw.Ink;
+        var front = Now();
+        var bounds = Native.Bounds(front.Window);
+        if (ink.On is { } target)
+        {
+            var aim = await Find(target, stop, marking: true);
+            if (aim.Front != front || aim.Region is null || aim.Node?.Secret == true)
+                return Outcome.Held("That target moved or is private.");
+            ink = ink with { Area = aim.Region };
+        }
+        else
+        {
+            if (draw.Source is not { } source || !scenes.TryGetValue(source, out var seen)
+                || seen.Front != front || bounds != seen.Bounds)
+                return Outcome.Held("The window changed. Look again.");
+            if (ink.Area != null || ink.Points != null)
+            {
+                var at = ink.Area?.Middle ?? ink.Points![^1];
+                if (Patch.Change(source, Screen.Capture(front.Display.Bounds), at) is not <= 34)
+                    return Outcome.Held("The screen changed there. Look again.");
+            }
+            if (seen.Secrets.Any(secret => ink.Intersects(secret))) return Outcome.Held("That field is private.");
+        }
+        return await overlay.Dispatcher.InvokeAsync(() =>
+        {
+            stop.ThrowIfCancellationRequested();
+            if (Apps.Front() != front.Window || Native.Bounds(front.Window) != bounds || Screen.Of(front.Window) != front.Display)
+                return Outcome.Held("The window moved. Look again.");
+            return overlay.Add(ink, front.Display, front.Window) ? Outcome.Did("Drawn.") : Outcome.Held("Couldn't display ink.");
+        });
+    }
+
     // MARK: Finding
 
     static Controls.Node? Under(ScreenItem item, List<Controls.Node> nodes) => nodes.FirstOrDefault(n => ReferenceEquals(n.Item, item)) ?? nodes.Where(n => n.Item.Control && n.Item.Box.Grow(0.005).Has(item.Middle)).MinBy(n => n.Item.Box.W * n.Item.Box.H);
 
-    async Task<Aim> Find(Target target, CancellationToken stop, bool toggles = false, bool fields = false)
+    async Task<Aim> Find(Target target, CancellationToken stop, bool toggles = false, bool fields = false, bool marking = false)
     {
         var front = Now(); var d = front.Display.Bounds;
         if (target.Words is not { } words)
@@ -219,12 +265,17 @@ sealed class Body : IBody
         }
         var nodes = await Controls.Walk(Around(front), d, 600, stop) ?? [];
         var controls = nodes.Select(n => n.Item).ToList();
-        Aim of(ScreenItem item) => new(item.Middle, Global(item.Middle, d), item.Words, Under(item, nodes), front);
+        Aim of(ScreenItem item)
+        {
+            if (marking && nodes.Any(n => n.Secret && n.Item.Box.Shared(item.Box) != null))
+                throw new Refused("That field is private.");
+            return new(item.Middle, Global(item.Middle, d), item.Words, Under(item, nodes), front, item.Box);
+        }
         // A switch rather than the row it is in, and a field rather than its label.
         foreach (var some in new[] { toggles ? nodes.Where(n => n.Item.On is not null) : null, fields ? nodes.Where(n => n.Type is Controls.Edit or Controls.ComboBox or Controls.Document) : null })
             if (some is not null && Finder.Find(words, some.Select(n => n.Item), target.Spot).One is { } right) return of(right);
         var found = Finder.Find(words, controls, target.Spot);
-        if (found.One is { Control: true } sure) return of(sure);
+        if (found.One is { } sure && (sure.Control || marking)) return of(sure);
 
         var image = await Task.Run(() => Screen.Capture(d), stop);
         foreach (var closely in new[] { false, true })

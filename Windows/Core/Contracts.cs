@@ -53,6 +53,7 @@ public enum Pointing { Move, Press, Drag, Type }
 /// <summary>Eyes and hands.</summary>
 public interface IBody
 {
+    void ClearDrawings();
     Task<Look> LookAsync(CancellationToken stop);
     /// <summary>Runs one step and its check. Stops quickly when cancelled.</summary>
     Task<Outcome> RunAsync(Step step, CancellationToken stop);

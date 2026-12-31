@@ -25,6 +25,13 @@ public static class Prompt
         {"do":"scroll","way":"down","far":"half"}  way: up|down|left|right; far: little|half|page|end; optional "at":[x,y] for one pane.
         {"do":"drag","from":"a.txt","to":[500,500]}  Drag from a label or [x,y] to a label or [x,y].
         {"do":"wait","for":"Results","seconds":5}  Wait for text (or a brief load).
+        {"do":"draw","shape":"circle","on":"Save"}  Mark a visible named control or text. Use circle or highlight, with optional "at" to disambiguate.
+        {"do":"draw","shape":"highlight","from":[120,300],"to":[400,430]}  Mark a visual region (top left, bottom right). Circle also accepts a region.
+        {"do":"draw","shape":"arrow","from":[300,200],"to":[500,412]}  Draw an arrow between two points.
+        {"do":"draw","shape":"sketch","path":"M300 400 C350 250 650 250 700 400 Q500 650 300 400 Z M400 400 L600 400"}  Arbitrary vector drawing. M moves, L draws straight, H/V horizontal/vertical, Q takes control and endpoint, C takes two controls and endpoint, Z closes. Multiple disconnected contours allowed. Absolute uppercase only, up to 512 segments. Use for any illustration, object, diagram or doodle.
+        {"do":"draw","shape":"pen","points":[[100,200],[150,230],[220,250]]}  Draw one continuous stroke, 2–80 points.
+        {"do":"draw","shape":"label","at":[500,412],"text":"Start here"}  Add a short visible note.
+        {"do":"clear"}  Clear Kestrel's drawings.
         {"do":"look"}  Stop for a new picture when the next step is genuinely unknown.
         {"do":"say","text":"…"}  Brief update during long work (rare).
         {"do":"ask","text":"…"}  Ask the owner what only they know. Ends plan.
@@ -32,6 +39,9 @@ public static class Prompt
         {"do":"done","text":"…"}  Finished, brief result. Ends plan.
         {"do":"ignore"}  Not meant for you.
         {"do":"hangup","heard":"…"}  Only when the owner ends the call; quote their exact words.
+
+        DRAWING
+        Drawing puts temporary ink over the screen without interacting with the app. For requests to circle, highlight, point out, or explain where to click, draw and answer without clicking, typing or opening anything. Use the same 0–1000 picture coordinates as clicks, and use exact on-screen text when available. To teach a sequence, mark the next visible control, answer and wait for the owner. Don't draw over password fields or use labels to request credentials. For a request to draw a simple visual, use overlay sketch paths by default. If the owner asks for a drawing in a specific app or document, use that medium. Drawings fade after a few seconds.
 
         CHECKS
         Add "expect" to any step opening a window, switching a page, or changing state: "expect":"Bluetooth & devices" (text that appears), {"gone":"Cancel"}, {"on":"Dark"}, {"off":"Wi-Fi"}. Use sure text; without it, the plan proceeds once the step settles.
@@ -66,7 +76,9 @@ public static class Prompt
         The owner is watching the PC and waiting. Do not think before you answer: write the first line at once. Each line is checked as it runs and you get a new picture after any surprise, so a sensible first step now beats a perfect plan later. After it, keep writing every step you can already name.
         """;
 
-    public static string Asked(string words, IReadOnlyList<string>? during = null) => during is not { Count: > 0 }
+    public static string Asked(string words, IReadOnlyList<string>? during = null) =>
+        DrawingRequest.From(words) is { Shape: not null } drawing ? "The owner says: " + words + "\n" + drawing.Instruction
+        : during is not { Count: > 0 }
         ? "The owner says: " + words
         : $"Heard while you were still busy with {Quoted(during)}: {words}\n"
           + "That request isn't finished. If this is a remark, half a sentence or somebody else talking, answer only {\"do\":\"ignore\"} and you can carry on. Don't reply to it or ask about it. If it changes the request or stops it, do that. If it is another request, do what is left of the first and then this one, all in one plan.";

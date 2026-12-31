@@ -98,6 +98,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         Release();
         live.Cancel(); early?.Cancel(); early = null; work?.Stop.Cancel(); work = null;
         body.OnPoint = null; ears.OnLevel = null; ears.Close(); voice.OnSpeakingChange = null; voice.Stop(); brain.Close();
+        body.ClearDrawings();
         spoken.Clear(); job = []; prewarmed = null;
         state.Step = ""; state.Level = 0; state.Pointer = null;
     }
@@ -239,6 +240,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         var plain = Plain(words);
         if (!active || plain.Length == 0 || early?.Words == plain || Steering.Read(words) is not null) return;
         early?.Cancel();
+        if (DrawingRequest.From(words).Direct is not null) { early = null; return; }
         List<string> during = work is null ? [] : job; var before = history.ToList();
         if (before.Count > 0 && before[^1].Owner) before.Add(dropped);
         var stop = CancellationTokenSource.CreateLinkedTokenSource(live.Token);
@@ -287,6 +289,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
     void Begin(string words)
     {
         var before = work; before?.Stop.Cancel();
+        body.ClearDrawings();
         List<string> unfinished = before is null ? [] : job; bool wasPaused = paused;
         heldUntil = 0; Release();
         job = [.. unfinished.Append(words).TakeLast(4)];
@@ -314,6 +317,19 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         var text = Prompt.Asked(words, during); bool kept = false, answered = false; ModelTurn.Message? request = null;
         try
         {
+            var drawing = DrawingRequest.From(words);
+            bool marked = false, corrected = false;
+            if (drawing.Direct is { } direct)
+            {
+                early?.Cancel(); early = null;
+                state.Phase = Phase.Acting; state.Step = direct.Told!;
+                var began = Now;
+                var result = await body.RunAsync(direct, stop);
+                stop.ThrowIfCancellationRequested();
+                OnNote?.Invoke($"Local ink {result.Kind} in {(Now - began) * 1000:0} ms");
+                if (result.Fine) { state.Steps++; return; }
+                prewarmed = null; lookEpoch++;
+            }
             int strikes = 0, blanks = 0; var headway = new Headway(Now); var trail = new Trail(); List<string> lastSteps = [];
             var ready = await TakeEarly(words);
             early?.Cancel(); early = null;
@@ -352,6 +368,22 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                         Step step;
                         try { step = Step.Read(raw); }
                         catch (Refused e) { trace.Add((new(new Act.LookAgain(), null, raw), Outcome.Held(e.Message))); break; }
+                        if (drawing.Guidance && (step.Acts || step.Act is Act.Remember or Act.Forget))
+                        {
+                            trace.Add((step, Outcome.Held("Only draw or explain. Leave the app untouched.")));
+                            break;
+                        }
+                        if (step.Act is Act.Draw draw)
+                        {
+                            if (!marked && drawing.Shape is "circle" or "highlight" &&
+                                (draw.Ink.Area is null || draw.Ink.Shape != drawing.Shape))
+                            {
+                                trace.Add((step, Outcome.Held(drawing.Instruction)));
+                                break;
+                            }
+                            step = step with { Act = draw with { Source = picture } };
+                        }
+                        if (step.Act is Act.Say && drawing.Shape != null && !marked) continue;
                         if (step.Act is Act.Say say) { Tell(say.Text); trace.Add((step, Outcome.Did(""))); continue; }
                         if (step.Ends || step.Act is Act.LookAgain) { trace.Add((step, Outcome.Did(""))); whole = true; break; }
                         // Being held never interrupts a step, only what comes after it.
@@ -366,6 +398,8 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                         };
                         OnNote?.Invoke($"{outcome.Kind} in {(Now - began) * 1000:0} ms: {raw}{(outcome.Note.Length > 0 ? "  · " + outcome.Note : "")}");
                         if (step.Acts || step.Told is not null) state.Steps++;
+                        if (outcome.Fine && step.Act is Act.Draw { Ink.Shape: not "label" }) marked = true;
+                        if (outcome.Fine && step.Act is Act.Clear) marked = false;
                         trace.Add((step, outcome));
                         if (!outcome.Fine || trace.Count >= 90) break;
                     }
@@ -390,6 +424,14 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                 if (!active) return;
                 kept = true; history.Add(new(true, plan.Text)); request ??= history[^1];
 
+                if (drawing.Shape != null && !marked && trace.LastOrDefault().Step?.Act is not Act.Ask)
+                {
+                    history.Add(new(false, wrote.Count == 0 ? """{"do":"look"}""" : string.Join("\n", wrote)));
+                    if (corrected) { answered = true; Tell("I couldn’t draw that. Can you describe it another way?", true); return; }
+                    corrected = true;
+                    text = "No ink appeared. " + trace.LastOrDefault().Outcome.Note + " " + drawing.Instruction;
+                    continue;
+                }
                 if (wrote.Count == 0)
                 {
                     var said = plan.Reader.Stray.Trim();

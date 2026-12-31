@@ -32,6 +32,7 @@
     <Using Remove="System.Drawing" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="InkCheck" />
     <ProjectReference Include="../Core/Kestrel.Core.csproj" />
     <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />

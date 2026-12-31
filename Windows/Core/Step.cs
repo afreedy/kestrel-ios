@@ -11,6 +11,8 @@ public enum Far { Little, Half, Page, End }
 
 public abstract record Act
 {
+    public sealed record Draw(Ink Ink, Frame? Source = null) : Act;
+    public sealed record Clear : Act;
     public sealed record Open(string App) : Act;
     public sealed record Url(Uri Address) : Act;
     public sealed record Click(Target On, ClickKind Kind) : Act;
@@ -78,6 +80,8 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
         Act act;
         switch (words("do"))
         {
+            case "draw": act = new Act.Draw(Ink.Read(body)); break;
+            case "clear": act = new Act.Clear(); break;
             case "open":
                 if (words("app") is not { Length: <= 120 } app || app.Contains('/') || app.Contains('\\')) throw new Refused("Give the app's name.");
                 act = new Act.Open(app); break;
@@ -137,6 +141,8 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
             static string named(string verb, Target t) => t.Words is { } w ? $"{verb} {w}" : $"{verb} here";
             return Act switch
             {
+                Act.Draw a => $"Draw {a.Ink.Shape}",
+                Act.Clear => "Clear drawings",
                 Act.Remember => "Remember that",
                 Act.Forget => "Forget that",
                 Act.Open a => $"Open {a.App}",

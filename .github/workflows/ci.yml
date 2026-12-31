@@ -96,6 +96,9 @@ jobs:
       - name: Run Windows Core tests
         run: dotnet test Windows/Tests/Kestrel.Tests.csproj --verbosity minimal
 
+      - name: Render Kestrel drawings on Windows
+        run: dotnet run --project Windows/InkCheck -c Release
+
       - name: Build the hardware check tool
         run: dotnet build Windows/Check/Check.csproj --verbosity minimal
 
