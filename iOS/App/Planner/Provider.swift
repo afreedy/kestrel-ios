@@ -6,7 +6,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
     case chatGPT
     /// Claude Code, Codex or Antigravity on the owner's Mac, signed in there as usual.
     case mac
-    case openAI, claude, gemini, openRouter
+    case openAI, claude, gemini, openRouter, openCodeGo
     /// Any address that speaks the same language as OpenAI's chat completions.
     case compatible
 
@@ -18,6 +18,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
         case .claude: "Claude API"
         case .gemini: "Gemini API"
         case .openRouter: "OpenRouter"
+        case .openCodeGo: "OpenCode Go"
         case .compatible: "Other server"
         }
     }
@@ -25,7 +26,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
         switch self {
         case .chatGPT: "Uses your ChatGPT subscription"
         case .mac: "Claude, Codex or Antigravity, signed in on your Mac or PC"
-        case .openAI, .claude, .gemini, .openRouter: "Your own API key"
+        case .openAI, .claude, .gemini, .openRouter, .openCodeGo: "Your own API key"
         case .compatible: "Ollama, LM Studio or anything similar"
         }
     }
@@ -37,6 +38,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
         case .claude: "Anthropic"
         case .gemini: "Google"
         case .openRouter: "OpenRouter"
+        case .openCodeGo: "OpenCode"
         case .compatible: "The server you chose"
         }
     }
@@ -46,6 +48,8 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
         case .claude: "https://api.anthropic.com/v1"
         case .gemini: "https://generativelanguage.googleapis.com/v1beta"
         case .openRouter: "https://openrouter.ai/api/v1"
+        // Go keys only work on Go's address, not the pay-as-you-go Console one.
+        case .openCodeGo: "https://opencode.ai/inference/go/openai/v1"
         case .compatible, .mac: ""
         }
     }
@@ -59,6 +63,7 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
         case .claude: "claude-sonnet-5-6"
         case .gemini: "gemini-3.6-flash"
         case .openRouter: "anthropic/claude-sonnet-5.6"
+        case .openCodeGo: "deepseek-v4.1-flash"
         }
     }
     var needsAddress: Bool { self == .compatible }
@@ -72,7 +77,7 @@ struct ProviderSetup: Codable, Equatable, Sendable {
     init(_ kind: ProviderKind) {
         model = kind.model
         base = kind.base
-        effort = switch kind { case .openAI, .chatGPT: "none"; case .claude, .openRouter, .mac: "low"; case .gemini: "minimal"; case .compatible: nil }
+        effort = switch kind { case .openAI, .chatGPT: "none"; case .claude, .openRouter, .openCodeGo, .mac: "low"; case .gemini: "minimal"; case .compatible: nil }
     }
 }
 
@@ -250,7 +255,7 @@ enum ProviderWire {
             }]
             if let effort = setup.effort { fields["generationConfig"] = ["thinkingConfig": ["thinkingLevel": effort]] }
             body = fields
-        case .openRouter, .compatible:
+        case .openRouter, .compatible, .openCodeGo:
             path = "/chat/completions"
             let lowerModel = setup.model.lowercased()
             let anthropicCache = kind == .openRouter && (lowerModel.contains("anthropic/") || lowerModel.contains("claude"))
@@ -275,7 +280,7 @@ enum ProviderWire {
             body = fields
         case .mac: throw ProviderFault(kind: .request, code: "no-address")
         }
-        var request = try address(kind, setup, key: key, path)
+        var request = try address(kind, setup, key: key, path, session: turn.session)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // Deterministic sorted JSON keys preserve byte-identical automatic prefix caching.
@@ -285,7 +290,7 @@ enum ProviderWire {
     /// The models a key can use.
     static func list(_ kind: ProviderKind, _ setup: ProviderSetup, key: String) throws -> URLRequest { try address(kind, setup, key: key, kind == .gemini ? "/models?pageSize=200" : kind == .claude ? "/models?limit=100" : "/models") }
 
-    private static func address(_ kind: ProviderKind, _ setup: ProviderSetup, key: String, _ path: String) throws -> URLRequest {
+    private static func address(_ kind: ProviderKind, _ setup: ProviderSetup, key: String, _ path: String, session: String? = nil) throws -> URLRequest {
         // A key only ever goes to its own service. Only "Other server" has a free address.
         var base = kind.needsAddress ? setup.base.trimmingCharacters(in: .whitespacesAndNewlines) : kind.base
         while base.hasSuffix("/") { base.removeLast() }
@@ -299,6 +304,14 @@ enum ProviderWire {
         default: if !key.isEmpty { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
         }
         if kind == .openRouter { request.setValue("Kestrel", forHTTPHeaderField: "X-Title") }
+        if kind == .openCodeGo {
+            // Go pins each conversation to the node holding its prompt cache and refuses requests without a stable session ID.
+            let stable = session?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let id = stable.isEmpty ? UUID().uuidString : stable
+            request.setValue(id.hasPrefix("ses_") ? id : "ses_" + id, forHTTPHeaderField: "x-opencode-session")
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+            request.setValue("Kestrel/" + version, forHTTPHeaderField: "User-Agent")
+        }
         return request
     }
     /// Pictures of the screen don't cross the internet in the clear.
@@ -341,8 +354,8 @@ enum ProviderWire {
             // Thoughts are not the answer.
             let text = parts.filter { $0["thought"] as? Bool != true }.compactMap { $0["text"] as? String }.joined()
             return text.isEmpty ? nil : .text(text)
-        case .openRouter, .compatible:
-            if let error = event["error"] as? [String: Any] { throw fault(error["code"] as? Int ?? 500, code: nil) }
+        case .openRouter, .compatible, .openCodeGo:
+            if let error = event["error"] as? [String: Any] { throw fault(error["code"] as? Int ?? 500, code: error["type"] as? String) }
             let delta = ((event["choices"] as? [[String: Any]])?.first?["delta"]) as? [String: Any]
             guard let text = delta?["content"] as? String, !text.isEmpty else { return nil }
             return .text(text)
@@ -357,7 +370,7 @@ enum ProviderWire {
     static func fault(_ status: Int, code: String?) -> ProviderFault {
         let name = String((code ?? "").filter { $0.isLetter || $0.isNumber || $0 == "_" }.prefix(60))
         let kind: ProviderFault.Kind = switch name {
-        case "subscription_sharing_usage_limit_exceeded", "insufficient_quota", "billing_error", "usage_limit_reached": .allowance
+        case "subscription_sharing_usage_limit_exceeded", "insufficient_quota", "billing_error", "usage_limit_reached", "GoUsageLimitError", "FreeUsageLimitError": .allowance
         case "subscription_sharing_invalid_user", "subscription_sharing_user_not_eligible", "chatpass_v2_scope_not_authorized", "invalid_api_key", "authentication_error", "permission_error", "UNAUTHENTICATED", "PERMISSION_DENIED": .key
         case "subscription_sharing_usage_unavailable", "overloaded_error", "rate_limit_error", "rate_limit_exceeded", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "server_is_overloaded": .busy
         case "model_not_found", "not_found_error", "NOT_FOUND": .model
@@ -374,20 +387,34 @@ enum ProviderWire {
         return ProviderFault(kind: kind, code: name.isEmpty ? "HTTP \(status)" : name)
     }
 
-    /// Names and identifiers out of a list of models.
-    static func models(_ kind: ProviderKind, _ data: Data) -> [(id: String, name: String)] {
+    /// Names, identifiers and, where the service says, how hard each model can think.
+    static func choices(_ kind: ProviderKind, _ data: Data) -> [ModelChoice] {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
+        let plain = ["none", "low", "medium", "high"]
         switch kind {
         case .chatGPT:
             return (json["models"] as? [[String: Any]] ?? []).filter { $0["visibility"] as? String == "list" }
-                .compactMap { item in (item["slug"] as? String).map { ($0, item["display_name"] as? String ?? $0) } }
+                .compactMap { item in (item["slug"] as? String).map { ModelChoice(id: $0, name: item["display_name"] as? String ?? $0, efforts: plain) } }
         case .gemini:
             return (json["models"] as? [[String: Any]] ?? []).filter { ($0["supportedGenerationMethods"] as? [String])?.contains("generateContent") ?? true }
-                .compactMap { item in (item["name"] as? String).map { (String($0.trimmingPrefix("models/")), item["displayName"] as? String ?? $0) } }
+                .compactMap { item in (item["name"] as? String).map { ModelChoice(id: String($0.trimmingPrefix("models/")), name: item["displayName"] as? String ?? $0, efforts: ["minimal", "low", "medium", "high"]) } }
+        case .openCodeGo:
+            // Kestrel plans from pictures of the screen, so text-only, embedding and decision models don't fit.
+            return (json["data"] as? [[String: Any]] ?? []).compactMap { item -> ModelChoice? in
+                guard let id = item["id"] as? String else { return nil }
+                if let type = item["type"] as? String, type != "chat" { return nil }
+                if let input = (item["modalities"] as? [String: Any])?["input"] as? [String], !input.contains(where: { $0.hasPrefix("image") }) { return nil }
+                let efforts = (((item["capabilities"] as? [String: Any])?["reasoning"] as? [String: Any])?["effort"] as? [String]) ?? []
+                return ModelChoice(id: id, name: item["name"] as? String ?? id, efforts: efforts)
+            }
         default:
             return (json["data"] as? [[String: Any]] ?? []).compactMap { item in
-                (item["id"] as? String).map { ($0, item["display_name"] as? String ?? item["name"] as? String ?? $0) }
+                (item["id"] as? String).map { ModelChoice(id: $0, name: item["display_name"] as? String ?? item["name"] as? String ?? $0, efforts: plain) }
             }
         }
+    }
+    /// Names and identifiers out of a list of models.
+    static func models(_ kind: ProviderKind, _ data: Data) -> [(id: String, name: String)] {
+        choices(kind, data).map { (id: $0.id, name: $0.name) }
     }
 }

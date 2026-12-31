@@ -102,7 +102,7 @@ On a Mac or PC, you sign in to Claude Code, Codex or Antigravity inside Kestrel,
 | --- | --- | --- |
 | Your computer | The accounts signed in to Kestrel there. Nothing to sign in to on the device | Kestrel open on your Mac or PC, or the [bridge](Docs/Planner.md#the-bridge) on its own |
 | ChatGPT plan | Your subscription | Sign in from the app |
-| OpenAI, Claude, Gemini, OpenRouter | Your API account | An API key |
+| OpenAI, Claude, Gemini, OpenRouter, OpenCode Go | Your API account | An API key |
 | Other server | Your own hardware | An address that speaks OpenAI's chat completions, such as Ollama or LM Studio |
 
 The computer route is the one we've used on real devices, through a Mac and a Windows PC. Either can also be reached [from any network](Docs/Planner.md#from-anywhere).
@@ -152,4 +152,4 @@ Want to help? Start with [Contributing](CONTRIBUTING.md) and [Development](Docs/
 
 [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for third-party notices. The bird is from [American Kestrel](https://commons.wikimedia.org/wiki/File:American_Kestrel_(32312986168).jpg) by Andy Reago & Chrissy McClarren, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/), cut out and animated.
 
-An independent project, unaffiliated with Apple, OpenAI, Anthropic or Google.
+An independent project, unaffiliated with Apple, OpenAI, Anthropic, Google or OpenCode.
