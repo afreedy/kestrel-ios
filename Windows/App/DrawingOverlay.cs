@@ -31,6 +31,7 @@ sealed class DrawingOverlay : DispatcherObject
 
     public void Clear()
     {
+        if (!CheckAccess()) { Dispatcher.BeginInvoke(Clear); return; }
         watch.Stop();
         marks.Children.Clear();
         surface?.Hide();
@@ -58,7 +59,10 @@ sealed class DrawingOverlay : DispatcherObject
         {
             surface.Show();
             var d = screen.Bounds;
-            if (!Native.SetWindowPos(new WindowInteropHelper(surface).Handle, -1, (int)d.X, (int)d.Y, (int)d.W, (int)d.H, 0x0010))
+            var handle = new WindowInteropHelper(surface).Handle;
+            // Twice, because the first move may be what brings it to another display's scale.
+            if (!Native.SetWindowPos(handle, -1, (int)d.X, (int)d.Y, (int)d.W, (int)d.H, 0x0010)
+                || !Native.SetWindowPos(handle, -1, (int)d.X, (int)d.Y, (int)d.W, (int)d.H, 0x0010))
             {
                 Clear();
                 return false;
@@ -90,7 +94,14 @@ sealed class DrawingOverlay : DispatcherObject
             if (ink.Area is { } area)
             {
                 var rect = new Rect(p(new(area.X, area.Y)), p(new(area.Right, area.Bottom)));
-                if (ink.On != null) rect.Inflate(7, 6);
+                if (ink.On != null)
+                {
+                    if (ink.Shape == "circle") rect.Inflate(Math.Max(8, rect.Width * 0.22), Math.Max(8, rect.Height * 0.22));
+                    else rect.Inflate(5, 4);
+                    var inset = new Rect(3, 3, Math.Max(1, ActualWidth - 6), Math.Max(1, ActualHeight - 6));
+                    rect.Intersect(inset);
+                    if (rect.IsEmpty) return;
+                }
                 geometry = ink.Shape == "circle" ? new EllipseGeometry(rect) : new RectangleGeometry(rect, 6, 6);
             }
             else if (ink.Text is { } text)

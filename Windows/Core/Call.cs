@@ -193,7 +193,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                 break;
             case Kestrel.Steer.Stop:
                 voice.Stop(); early?.Cancel(); early = null; before.Stop.Cancel(); job = []; paused = false; Release();
-                state.Step = ""; state.Pointer = null;
+                state.Step = ""; state.Pointer = null; body.ClearDrawings();
                 var closing = new Job { Stop = new() }; work = closing;
                 closing.Task = finish();
                 async Task finish()
