@@ -185,8 +185,15 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(TaskHandoff.directTarget(for: "Continue on my Mac") == .mac, "direct match continue on Mac")
         check(TaskHandoff.directTarget(for: "Hey Kestrel, finish this on my iPhone please") == .phone, "direct match finish on iPhone")
         check(TaskHandoff.directTarget(for: "Actually switch to my iPad instead") == .ipad, "direct match switch to iPad")
-        check(TaskHandoff.directTarget(for: "Can you hand this off to my Mac for me?") == nil, "question mark falls back to planner")
-        check(TaskHandoff.directTarget(for: "Continue on my Mac and fill in my details") == nil, "extra instructions fall back to planner")
+        for (said, target, extra) in [
+            ("Can you hand this off to my Mac for me?", .mac, nil), ("Let's continue this on my iPad.", .ipad, nil), ("Could you move this over to my i pad please?", .ipad, nil),
+            ("I want to keep working on this on my MacBook Pro", .mac, nil), ("OK, carry on with this on my i phone", .phone, nil), ("Hand this over to my iPhone 17", nil, nil),
+            ("Continue on my Mac and fill in my details", .mac, "fill in my details"), ("Finish this on my iPhone, then text Alex I'm late please", .phone, "text Alex I'm late"),
+            ("Should I finish this on my Mac?", nil, nil), ("Continue on my Mac but not yet", nil, nil), ("Send this to my iPad and iPhone", nil, nil),
+        ] as [(String, TaskHandoff.Target?, String?)] {
+            check(TaskHandoff.spoken(said) == target.map { .init(target: $0, extra: extra) }, "heard \(said)")
+        }
+        check(TaskHandoff.mayLeave(for: "can you continue this on my iPad") == .ipad && TaskHandoff.mayLeave(for: "what's on my calendar") == nil, "a handoff is expected early")
         check(TaskHandoff.directTarget(for: "Open Safari on my Mac") == nil, "new action falls back to planner")
         check(TaskHandoff.directTarget(for: "Continue") == nil, "bare continue stays steering")
 
@@ -197,7 +204,53 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
             recordedSteps: [.init(action: "Open Safari", status: .done), .init(action: "Tap Book", status: .unsure, note: "not confirmed")],
             details: ["URL: https://example.com"]
         )
+        try movedTwice()
         check(directDraft.target == .mac && directDraft.goal == "Find the 9:40 flight to Tokyo" && directDraft.done == ["Open Safari"] && directDraft.unsure.count == 1, "directDraft summarizes active context")
+    }
+
+    /// iPhone to Mac and on to the iPad: nothing said or done on the first may be missing on the last.
+    static func movedTwice() throws {
+        func said(_ words: String) -> ModelTurn.Message { .init(owner: true, "The owner says: \(words)\nToday is Friday. Saved facts\nThe screen now:") }
+        var history = [said("Find me a flight to Tokyo on Friday"), .init(owner: false, #"{"do":"open","app":"Safari"}"# + "\n" + #"{"do":"look"}"#)]
+        // A long task: its reports are Kestrel's, and mustn't crowd out or pass for the owner's words.
+        for page in 1...10 { history += [.init(owner: true, "What happened:\n1. Tap \(page): ok\nThe screen now. Plan what is left:"), .init(owner: false, #"{"do":"tap","on":"More"}"#)] }
+        history += [.init(owner: false, #"{"do":"ask","text":"The 9:40 or the 14:05?"}"#), said("the second one"), .init(owner: false, #"{"do":"ask","text":"Which seat?"}"#)]
+        let phoneAsked = ["Find me a flight to Tokyo on Friday", "the second one"]
+        let first = TaskHandoff.build(
+            from: TaskHandoff.directDraft(target: .mac, requests: phoneAsked, history: history, recordedSteps: [.init(action: "Tap Hold fare", status: .unsure)]),
+            sourceDevice: "iPhone", requests: phoneAsked + ["Continue on my Mac"], history: history,
+            recordedSteps: [.init(action: "Tap Hold fare", status: .unsure)],
+            screen: ["SQ634 14:05", "Password", "hunter2", "482913", "4111 1111 1111 1111", "Economy from $612"])
+        check(first.goal == "Find me a flight to Tokyo on Friday; then: the second one", "a short answer keeps what it was about")
+        check(first.requests == phoneAsked, "the handoff phrase isn't a request")
+        check(first.conversation.map(\.text) == ["Find me a flight to Tokyo on Friday", "The 9:40 or the 14:05?", "the second one", "Which seat?"], "only what was really said travels")
+        check(first.left.first?.contains("Which seat?") == true, "an open question is still open")
+        check(first.screen == ["SQ634 14:05", "Economy from $612"], "screen text leaves secrets behind")
+
+        let macHistory: [ModelTurn.Message] = [.init(owner: true, first.continuationPrompt() + "\nThe screen now:"), .init(owner: false, #"{"do":"done","text":"Seat 12A is picked."}"#)]
+        let second = TaskHandoff.build(
+            from: TaskHandoff.directDraft(target: .ipad, requests: [], history: macHistory, recordedSteps: [.init(action: "Click 12A", status: .done)],
+                                          details: ["Mac app: Google Chrome", "Document: https://www.youtube.com/watch?v=1", "Mail: https://mail.google.com/mail/u/0"], extra: "text Alex the time", inherited: first),
+            sourceDevice: "Mac", requests: ["Continue on my iPad and text Alex the time"], history: macHistory,
+            recordedSteps: [.init(action: "Click 12A", status: .done)], inherited: first)
+        let prompt = second.continuationPrompt(installed: ["YouTube", "Gmail", "Safari"], since: ["hurry up"])
+        check(second.requests == phoneAsked + ["text Alex the time"], "requests add up over devices")
+        for kept in ["Find me a flight to Tokyo", "the second one", "Which seat?", "Seat 12A is picked.", "On iPhone: Tap Hold fare", "Click 12A", "text Alex the time", "hurry up"] { check(prompt.contains(kept), "still known on the third device: \(kept)") }
+        check(!second.conversation.contains { $0.text.contains("HANDOFF FROM") }, "a pickup isn't something the owner said")
+        check(prompt.contains("Here that is: Gmail, YouTube.") && !prompt.contains("or web page"), "the iPad opens apps, not the Mac's websites")
+        check(second.nativeApps(installed: ["Gmail"]) == ["Gmail"], "and only the ones it has")
+        check(TaskHandoff.build(from: .init(target: .phone, summary: "Watch", goal: "Watch https://netflix.com"), sourceDevice: "Mac", requests: [], history: [], recordedSteps: []).nativeApps() == ["Netflix"], "x.com isn't in netflix.com")
+
+        let long = String(repeating: "航班", count: 400)
+        let huge = TaskHandoff.build(
+            from: .init(target: .mac, summary: long, goal: long, done: (0..<20).map { "\($0)" + long }, details: (0..<20).map { "\($0)" + long }),
+            sourceDevice: "iPhone", requests: (0..<30).map { "\($0)" + long }, history: (0..<30).map { .init(owner: true, "The owner says: \($0)" + long) },
+            recordedSteps: (0..<30).map { .init(action: "\($0)" + long, status: .done, note: long) }, screen: (0..<90).map { "\($0)" + long })
+        check(try JSONEncoder().encode(huge).count <= 32_768, "a long task is trimmed to what the bridge takes")
+        check(huge.requests?.last?.hasPrefix("29") == true, "and keeps the newest request")
+
+        let filler = (0..<70).map { ModelTurn.Message(owner: $0 % 2 == 0, "turn \($0)") }
+        check(ModelTurn.shortened(macHistory + filler, keeping: nil).first?.text.hasPrefix("HANDOFF FROM IPHONE") == true, "a long call doesn't forget where it came from")
     }
 
     /// Stands in for the Mac.

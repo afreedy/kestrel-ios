@@ -12,6 +12,10 @@ const maxPayloadBytes = 32_768;
 const maxSteps = 40;
 const maxList = 25;
 const maxConversation = 16;
+/** How long a dropped watcher gets to come back before the Mac counts as closed. */
+const watcherGrace = 3_000;
+/** After this long without a device at work, its next plan is news to the Mac. */
+const quietAfter = 5 * 60_000;
 
 const isID = id => typeof id === 'string' && /^[a-z0-9-]{1,64}$/i.test(id);
 const targets = new Set(['mac', 'phone', 'ipad', 'windows']);
@@ -29,11 +33,11 @@ function cleanText(value, limit) {
   return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, limit);
 }
 
-function cleanList(value, itemLimit = 280) {
+function cleanList(value, itemLimit = 280, most = maxList) {
   if (!Array.isArray(value)) return [];
   const out = [];
   for (const item of value) {
-    if (out.length >= maxList) break;
+    if (out.length >= most) break;
     const text = cleanText(item, itemLimit);
     if (text) out.push(text);
   }
@@ -85,6 +89,8 @@ export function normalizeHandoff(raw, { now = Date.now, ttl = handoffLife } = {}
   const goal = cleanText(raw.goal, 600);
   if (!summary && !goal && !originalRequest) return null;
 
+  const requests = cleanList(raw.requests, 320);
+  const screen = cleanList(raw.screen, 160, 40);
   const conversation = cleanConversation(raw.conversation);
   if (conversation === null) return null;
 
@@ -115,6 +121,8 @@ export function normalizeHandoff(raw, { now = Date.now, ttl = handoffLife } = {}
     left: cleanList(raw.left),
     unsure: cleanList(raw.unsure),
     details: cleanList(raw.details, 400),
+    ...(requests.length ? { requests } : {}),
+    ...(screen.length ? { screen } : {}),
     ...(caveat ? { caveat } : {}),
     recordedSteps: cleanSteps(raw.recordedSteps),
     conversation,
@@ -131,6 +139,7 @@ export function handoffBroker(folder, {
   now = Date.now,
   ttl = handoffLife,
   ackTimeout = defaultAckTimeout,
+  grace = watcherGrace,
   hasDevices = () => true,
   log = () => {},
 } = {}) {
@@ -143,8 +152,20 @@ export function handoffBroker(folder, {
   const consumed = new Map();
   /** @type {Map<string, number>} id -> expiry ms (caller disconnected before destination replied) */
   const cancelled = new Map();
+  /** The answer already given to one attempt, for when its connection broke before it arrived. A retry repeats the token. */
+  const answered = new Map();
   /** @type {{ push: (event: object) => void, close: () => void } | null} */
-  let watcher = null;
+  let watcher = null, watcherLostAt = -Infinity, activeAt = -Infinity, activeBy;
+  const arrivals = new Set();
+  const told = (key, result, expiresAtMs) => { if (key) answered.set(key, { result, expiresAtMs }); return result; };
+  const attempt = (op, id, token) => isID(token) ? `${op}:${id}:${token}` : null;
+  const watcherBack = signal => new Promise(resolve => {
+    const finish = () => { clearTimeout(timer); arrivals.delete(finish); signal?.removeEventListener('abort', finish); resolve(); };
+    const timer = setTimeout(finish, grace);
+    timer.unref?.();
+    arrivals.add(finish);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
 
   const enabled = () => read(setting)?.trim() === 'on';
 
@@ -164,6 +185,9 @@ export function handoffBroker(folder, {
     }
     for (const [id, exp] of consumed) {
       if (exp <= t) consumed.delete(id);
+    }
+    for (const [key, entry] of answered) {
+      if (entry.expiresAtMs <= t) answered.delete(key);
     }
     for (const [id, exp] of cancelled) {
       if (exp <= t) cancelled.delete(id);
@@ -188,8 +212,9 @@ export function handoffBroker(folder, {
         close: () => { onReplaced(); },
       };
       watcher = current;
+      for (const arrived of [...arrivals]) arrived();
       const cleanup = () => {
-        if (watcher === current) watcher = null;
+        if (watcher === current) { watcher = null; watcherLostAt = now(); }
       };
       signal?.addEventListener('abort', cleanup, { once: true });
       return cleanup;
@@ -199,11 +224,13 @@ export function handoffBroker(folder, {
      * - target === 'mac': waits for the local Mac app to claim or reject it.
      * - target === 'phone' | 'ipad': queues in memory for pickup by that paired device (local Mac only).
      */
-    async send(rawHandoff, { fromDeviceId = 'unknown', fromMain = false, signal } = {}) {
+    async send(rawHandoff, { fromDeviceId = 'unknown', fromMain = false, token, signal } = {}) {
       prune();
       if (!enabled()) return { ok: false, reason: 'disabled' };
       const handoff = normalizeHandoff(rawHandoff, { now, ttl });
       if (!handoff) return { ok: false, reason: 'invalid' };
+      const key = attempt('send', handoff.id, token);
+      if (key && answered.has(key)) return answered.get(key).result;
       if (handoff.target === 'phone' || handoff.target === 'ipad') {
         if (!fromMain) return { ok: false, reason: 'forbidden', id: handoff.id };
         if (!hasDevices()) return { ok: false, reason: 'no_devices', id: handoff.id };
@@ -214,12 +241,14 @@ export function handoffBroker(folder, {
         const expiresAtMs = Math.min(handoff.expiresAt * 1000, now() + ttl);
         queued.set(handoff.target, { handoff, expiresAtMs });
         log(`queued ${handoff.id} -> ${handoff.target}`);
-        return { ok: true, status: 'queued', id: handoff.id, target: handoff.target };
+        return told(key, { ok: true, status: 'queued', id: handoff.id, target: handoff.target }, expiresAtMs);
       }
       if (handoff.target !== 'mac') return { ok: false, reason: 'unsupported' };
       if (consumed.has(handoff.id) || pending.has(handoff.id)) {
         return { ok: false, reason: 'consumed', id: handoff.id };
       }
+      if (!watcher && now() - watcherLostAt < 10_000) await watcherBack(signal);
+      if (signal?.aborted) return { ok: false, reason: 'cancelled', id: handoff.id };
       if (!watcher) return { ok: false, reason: 'unavailable', id: handoff.id };
 
       const expiresAtMs = Math.min(handoff.expiresAt * 1000, now() + ttl);
@@ -232,6 +261,7 @@ export function handoffBroker(folder, {
           if (entry?.timer) clearTimeout(entry.timer);
           pending.delete(handoff.id);
           signal?.removeEventListener('abort', onAbort);
+          if (result.ok) told(key, result, expiresAtMs);
           resolve(result);
         };
         const onAbort = () => {
@@ -257,6 +287,14 @@ export function handoffBroker(folder, {
         }
       });
     },
+    /** A paired device is planning. The Mac gets its own model ready, so taking over doesn't wait for one to start. */
+    deviceActive(id) {
+      const news = id !== activeBy || now() - activeAt > quietAfter;
+      activeAt = now();
+      if (!news || !watcher || !enabled()) return;
+      activeBy = id;
+      try { watcher.push({ event: 'active' }); } catch {}
+    },
     /** Non-destructive peek for a paired iPhone or iPad to show a pickup banner. */
     pending({ target } = {}) {
       prune();
@@ -266,9 +304,11 @@ export function handoffBroker(folder, {
       return { ok: true, handoff: entry ? entry.handoff : null };
     },
     /** Atomic single-use claim by a paired iPhone or iPad once its call is live. */
-    claim({ id, target } = {}) {
+    claim({ id, target, token } = {}) {
       prune();
       if (!enabled()) return { ok: false, reason: 'disabled', ...(isID(id) ? { id } : {}) };
+      const key = attempt('claim', target, token);
+      if (key && answered.has(key)) return answered.get(key).result;
       let matchedTarget = null;
       let entry = null;
       if (id !== undefined && id !== null && id !== '') {
@@ -294,7 +334,7 @@ export function handoffBroker(folder, {
       consumed.set(entry.handoff.id, entry.expiresAtMs);
       log(`claimed ${entry.handoff.id} -> ${matchedTarget}`);
       try { watcher?.push({ event: 'claimed', id: entry.handoff.id, target: matchedTarget }); } catch {}
-      return { ok: true, status: 'claimed', id: entry.handoff.id, target: matchedTarget, handoff: entry.handoff };
+      return told(key, { ok: true, status: 'claimed', id: entry.handoff.id, target: matchedTarget, handoff: entry.handoff }, now() + 60_000);
     },
     /** Dismisses a queued handoff so it will not reappear or auto-claim later. */
     cancel({ id, target } = {}) {

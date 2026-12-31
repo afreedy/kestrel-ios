@@ -42,6 +42,9 @@ import os
     /// Deterministic step outcomes and recent requests carried into device handoffs.
     private var recentSteps = [TaskHandoff.StepRecord]()
     private var sessionRequests = [String]()
+    /// The handoff this call picked up. It goes along when the task moves again.
+    private var inherited: TaskHandoff?
+    private var hasContext: Bool { !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty || inherited != nil }
     private var job = [String]()
     private var recipes: RouteMemory
     private let recipeFile: URL
@@ -111,6 +114,7 @@ import os
         history = []
         recentSteps = []
         sessionRequests = []
+        inherited = nil
         lastScroll = nil
         job = []
         spoken = []
@@ -273,13 +277,16 @@ import os
             if state.phase == .starting { pendingHandoff = handoff }
             return
         }
+        guard inherited?.id != handoff.id else { return }
+        let since = sessionRequests + job.filter { !sessionRequests.contains($0) }
+        inherited = handoff
         let label = handoff.summary.isEmpty ? handoff.goal : handoff.summary
         state.heard = "From \(handoff.sourceDevice): \(label)"
         voice.stop()
         spoken.removeAll()
         ends.moved()
         tell(handoff.pickupAnnouncement)
-        begin(handoff.goal, promptOverride: handoff.continuationPrompt(), canActLocally: false)
+        begin(handoff.goal, promptOverride: handoff.continuationPrompt(since: since), canActLocally: false)
     }
 
     func pause() {
@@ -368,6 +375,8 @@ import os
                 spoken.removeAll()
                 voice.stop()
             }
+            // Opening the way to the phone takes a second. The rest of the sentence covers it.
+            if let target = TaskHandoff.mayLeave(for: words) { brain.prepareHandoff(to: target) }
             if work != nil, heard.pause { heldUntil = now + 1.5 }
             if heard.pause { planEarly(words) }
             return
@@ -515,8 +524,7 @@ import os
             early?.cancel(); early = nil
             return
         }
-        if let target = TaskHandoff.directTarget(for: words), (target == .phone || target == .ipad),
-           !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty {
+        if let target = TaskHandoff.directTarget(for: words), target == .phone || target == .ipad, hasContext {
             early?.cancel(); early = nil
             return
         }
@@ -660,26 +668,32 @@ import os
     }
 
     private func serve(_ words: String, promptOverride: String? = nil, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
-        let hasContext = !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty
         if promptOverride == nil,
-           let directTarget = TaskHandoff.directTarget(for: words),
-           directTarget == .phone || directTarget == .ipad,
+           let spoken = TaskHandoff.spoken(words),
+           spoken.target == .phone || spoken.target == .ipad,
            hasContext {
             early?.cancel(); early = nil
-            let priorRequests = Array((sessionRequests + unfinished).suffix(6))
+            brain.prepareHandoff(to: spoken.target)
             let draft = TaskHandoff.directDraft(
-                target: directTarget,
-                requests: priorRequests,
+                target: spoken.target,
+                requests: sessionRequests + unfinished,
                 history: history,
                 recordedSteps: recentSteps,
-                details: body.handoffContextDetails
+                details: body.handoffContextDetails,
+                unfinished: unfinished,
+                extra: spoken.extra,
+                inherited: inherited
             )
-            await executeHandoff(draft, words: words, during: unfinished)
+            if await executeHandoff(draft, words: words, during: unfinished) || unfinished.isEmpty { return }
+            // It stays here, so what it was in the middle of goes on.
+            guard active, !Task.isCancelled else { return }
+            await serve(unfinished.last ?? words, promptOverride: MacPrompt.carryOn(unfinished), during: unfinished, wasPaused: false, canActLocally: false)
             return
         }
-        if sessionRequests.last != words {
+        // A task from another device brings its own requests along.
+        if promptOverride == nil, sessionRequests.last != words {
             sessionRequests.append(words)
-            if sessionRequests.count > 6 { sessionRequests.removeFirst(sessionRequests.count - 6) }
+            if sessionRequests.count > 12 { sessionRequests.remove(at: 1) }
         }
         let guidance = promptOverride == nil && MacDrawing.guidanceOnly(words)
         let requestedShape = promptOverride == nil ? MacDrawing.requestedShape(words) : nil
@@ -1076,25 +1090,39 @@ import os
         }
     }
 
-    private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async {
+    /// The words on the screen, for the device taking over. A handoff doesn't wait long for them.
+    private func screenWords() async -> [String] {
+        let read = Task { (try? await body.planningLook())?.items.map(\.words) ?? [] }
+        // Whichever is first. A task group would wait for the reading even after its time is up.
+        let (first, came) = AsyncStream<[String]>.makeStream()
+        Task { came.yield(await read.value); came.finish() }
+        let late = Task { try? await Task.sleep(for: .milliseconds(250)); came.yield([]); came.finish() }
+        defer { late.cancel() }
+        for await words in first { return words }
+        return []
+    }
+
+    /// Whether another device has the task now.
+    @discardableResult private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async -> Bool {
         if draft.target == .mac {
             tell("You’re already on your Mac.")
-            return
+            return false
         }
         if draft.target == .windows {
             tell(HandoffResponse(ok: false, reason: "unsupported", id: nil).userMessage(for: .windows))
-            return
+            return false
         }
         state.phase = .acting
         state.step = "Hand off to \(draft.target.displayName)"
-        let requests = Array((sessionRequests + during + [words]).suffix(6))
         let package = TaskHandoff.build(
             from: draft,
             sourceDevice: "Mac",
             sourceApp: body.foregroundBundle,
-            requests: requests,
+            requests: sessionRequests + during + [words],
             history: history,
-            recordedSteps: recentSteps
+            recordedSteps: recentSteps,
+            screen: await screenWords(),
+            inherited: inherited
         )
         let result: HandoffResponse
         do {
@@ -1103,7 +1131,7 @@ import os
             let reason = (error as? ProviderFault)?.code == "mac-slow" ? "timeout" : "unreachable"
             result = HandoffResponse(ok: false, reason: reason, id: package.id)
         }
-        guard active, !Task.isCancelled else { return }
+        guard active, !Task.isCancelled else { return result.ok }
         if result.ok {
             recentSteps.removeAll()
             sessionRequests.removeAll()
@@ -1120,11 +1148,12 @@ import os
             } else if handoffCloseDelay > 0 {
                 try? await Task.sleep(for: .seconds(handoffCloseDelay))
             }
-            guard active, !Task.isCancelled else { return }
+            guard active, !Task.isCancelled else { return result.ok }
             hangUp()
         } else {
             tell(result.userMessage(for: draft.target))
         }
+        return result.ok
     }
 
     private func captureLook(allowPrewarmed: Bool) async -> MacLook? {

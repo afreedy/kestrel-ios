@@ -38,10 +38,15 @@ import Foundation
     }
     private static let liveClaimHandoff: @Sendable (String?) async -> TaskHandoff? = { id in
         guard let pair = MacPair.saved else { return nil }
-        let target: TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone
-        guard let response = try? await HandoffClient.claim(id: id, target: target, through: pair),
-              response.ok, let handoff = response.handoff else { return nil }
-        return handoff
+        let target: TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone, token = UUID().uuidString
+        // Going Home can cut the connection just then. The token gets the same answer again, so a
+        // claim that did arrive isn't lost with its reply.
+        for attempt in 0..<3 {
+            do { return try await HandoffClient.claim(id: id, target: target, token: token, through: pair).handoff }
+            catch { if id == nil || Task.isCancelled { return nil } }
+            try? await Task.sleep(for: .milliseconds(250 * (attempt + 1)))
+        }
+        return nil
     }
     init(
         book: ProviderBook = .saved,
@@ -93,6 +98,7 @@ import Foundation
             for _ in 0..<20 {
                 guard let self, active else { return }
                 let known = await names?() ?? []
+                if !known.isEmpty { installed = known }
                 if !known.isEmpty { ears.expect(known + (await PeopleNames.all())); return }
                 await pause(1)
             }
@@ -160,7 +166,12 @@ import Foundation
     private var recentSteps = [TaskHandoff.StepRecord]()
     private var sessionRequests = [String]()
     private var selectedHandoffID: String?
+    /// The handoff this call picked up. It goes along when the task moves again.
+    private var inherited: TaskHandoff?
+    /// What the apps here are called, once known.
+    private var installed = [String]()
     private var memory = RouteMemory.load()
+    private var hasContext: Bool { !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty || inherited != nil }
     private var work: Task<Void, Never>?
     private var workedAt = 0.0, ignored = false
     /// A task that was told to wait can be forgotten like any other call.
@@ -180,14 +191,18 @@ import Foundation
     }
 
     func continueHandoff(_ handoff: TaskHandoff) {
-        guard active else { return }
+        // Opening Kestrel again for the same task mustn't start it over.
+        guard active, inherited?.id != handoff.id else { return }
+        // The owner may have started talking first. That belongs to the task, and is no reason to drop it.
+        let since = sessionRequests + job.filter { !sessionRequests.contains($0) }
+        inherited = handoff
         let label = handoff.summary.isEmpty ? handoff.goal : handoff.summary
         onHeard?("From \(handoff.sourceDevice): \(label)")
         spoken.removeAll()
         ends.moved()
         quietAt = now
         tell(handoff.pickupAnnouncement)
-        begin(handoff.goal, promptOverride: handoff.continuationPrompt(), canActLocally: false)
+        begin(handoff.goal, promptOverride: handoff.continuationPrompt(installed: installed, since: since), canActLocally: false)
     }
 
     /// Pre-warms on-device speech recognition and (when allowed) the chosen
@@ -231,12 +246,13 @@ import Foundation
                         selectedHandoffID = nil
                         Task { @MainActor [weak self] in
                             guard let self, self.active else { return }
+                            if requestedID != nil { Task { [weak self] in if let known = await self?.names?(), !known.isEmpty { self?.installed = known } } }
                             if let claimed = await self.claimHandoff(requestedID) {
-                                guard self.active, self.work == nil, self.history.isEmpty else { return }
+                                guard self.active else { return }
                                 self.continueHandoff(claimed)
                             } else if requestedID != nil {
                                 guard self.active, self.work == nil else { return }
-                                self.tell("That handoff already expired or was used.")
+                                self.tell("I couldn’t get that task from your Mac. It may have expired.")
                             }
                         }
                     }
@@ -280,6 +296,7 @@ import Foundation
         recentSteps.removeAll()
         sessionRequests.removeAll()
         selectedHandoffID = nil
+        inherited = nil
         line.close()
     }
     func resume(after previous: any PhoneCall) {
@@ -287,6 +304,7 @@ import Foundation
         history = prior?.history ?? []
         recentSteps = prior?.recentSteps ?? []
         sessionRequests = prior?.sessionRequests ?? []
+        inherited = prior?.inherited
     }
 
     // MARK: From FlightLive
@@ -561,8 +579,7 @@ import Foundation
             early?.cancel(); early = nil
             return
         }
-        if let target = TaskHandoff.directTarget(for: words), target == .mac,
-           !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty {
+        if TaskHandoff.directTarget(for: words) == .mac, hasContext {
             early?.cancel(); early = nil
             return
         }
@@ -745,25 +762,30 @@ import Foundation
         // Someone talking in the room mustn't end a request that is under way.
         var during = unfinished
         if during.isEmpty { dive = DiveLog(asked: words) }
-        let hasContext = !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty
         if promptOverride == nil,
-           let directTarget = TaskHandoff.directTarget(for: words),
-           directTarget == .mac,
+           let spoken = TaskHandoff.spoken(words),
+           spoken.target == .mac,
            hasContext {
             early?.cancel(); early = nil
-            let priorRequests = Array((sessionRequests + during).suffix(6))
             let draft = TaskHandoff.directDraft(
                 target: .mac,
-                requests: priorRequests,
+                requests: sessionRequests + during,
                 history: history,
-                recordedSteps: recentSteps
+                recordedSteps: recentSteps,
+                unfinished: during,
+                extra: spoken.extra,
+                inherited: inherited
             )
-            await executeHandoff(draft, words: words, during: during)
+            if await executeHandoff(draft, words: words, during: during) || during.isEmpty { return }
+            // It stays here, so what it was in the middle of goes on.
+            guard active, !Task.isCancelled else { return }
+            await serve(during.last ?? words, promptOverride: PlanPrompt.carryOn(during), ahead: nil, during: during, waiting: false, canActLocally: false)
             return
         }
-        if sessionRequests.last != words {
+        // A task from another device brings its own requests along.
+        if promptOverride == nil, sessionRequests.last != words {
             sessionRequests.append(words)
-            if sessionRequests.count > 6 { sessionRequests.removeFirst(sessionRequests.count - 6) }
+            if sessionRequests.count > 12 { sessionRequests.remove(at: 1) }
         }
         let hands = PlanExecutor(self), started = quietAt > 0 ? quietAt : now
         var all: Trace = []
@@ -1107,20 +1129,35 @@ import Foundation
         }
     }
 
-    private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async {
+    /// The words on the screen, for the device taking over. A handoff doesn't wait long for them.
+    private func screenWords() async -> [String] {
+        guard alive else { return [] }
+        let read = Task { await text(fast: true).map(\.words) }
+        // Whichever is first. A task group would wait for the reading even after its time is up.
+        let (first, came) = AsyncStream<[String]>.makeStream()
+        Task { came.yield(await read.value); came.finish() }
+        let late = Task { try? await Task.sleep(for: .milliseconds(250)); came.yield([]); came.finish() }
+        defer { late.cancel() }
+        for await words in first { return words }
+        return []
+    }
+
+    /// Whether another device has the task now.
+    @discardableResult private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async -> Bool {
         let title = "Hand off to \(draft.target.displayName)"
         dive.start(title)
-        let requests = Array((sessionRequests + during + [words]).suffix(6))
         let package = TaskHandoff.build(
             from: draft,
             sourceDevice: DeviceForm.name,
             sourceApp: foregroundBundle?(),
-            requests: requests,
+            requests: sessionRequests + during + [words],
             history: history,
-            recordedSteps: recentSteps
+            recordedSteps: recentSteps,
+            screen: await screenWords(),
+            inherited: inherited
         )
         let result = await sendHandoff(package)
-        guard active, !Task.isCancelled else { return }
+        guard active, !Task.isCancelled else { return result.ok }
         dive.end(fine: result.ok)
         if result.ok {
             counters["handoff", default: 0] += 1
@@ -1128,11 +1165,12 @@ import Foundation
             sessionRequests.removeAll()
             tell(result.userMessage(for: draft.target))
             await pause(SpeechChoice.aloud ? 1.4 : 0.25)
-            guard active, !Task.isCancelled else { return }
+            guard active, !Task.isCancelled else { return true }
             onHangup?()
         } else {
             tell(result.userMessage(for: draft.target))
         }
+        return result.ok
     }
     /// The last thing it did was checked, or at least changed the screen.
     private func proven(_ trace: Trace) -> Bool {

@@ -136,9 +136,12 @@ Move an active task back and forth between your paired iPhone or iPad and your M
 
 How it works:
 
-- **Moves the task, not the screen.** The source device sends your request, recent conversation as text, completed steps, remaining steps, any uncertain steps and useful visible details (links, names, dates, choices). Screenshots and passwords stay behind; the receiving device takes its own fresh screenshot.
-- **One active device at a time.** On iPhone/iPad → Mac, ownership moves only after the Mac confirms it claimed the task; if the Mac is locked, busy, missing permissions, closed, or unreachable, Kestrel stays on your phone and tells you why. On Mac → iPhone/iPad, the Mac queues the package and stops listening while the target device claims it atomically once screen sharing begins.
-- **Ephemeral and single-use.** Handoff packages live in memory only, expire after 10 minutes, and can only be claimed once.
+- **Moves the task, not the screen.** The source device sends everything you asked for, what Kestrel answered, completed, remaining and uncertain steps, useful details (links, names, dates, choices) and up to 36 lines of the text on its screen. Screenshots stay behind, and lines that look like passwords, codes or card numbers are left out. The receiving device takes its own fresh screenshot.
+- **Keeps its history.** A task that moves again, such as iPhone → Mac → iPad, brings along what was asked and done on every device before.
+- **Uses the apps there.** On an iPhone or iPad, Kestrel opens the app for what was in the Mac’s browser (YouTube, Gmail, Maps) and uses Safari only when no app fits or you asked for the web page.
+- **Moves without a model turn.** During a task, “can you move this to my iPad?” or “continue on my Mac and fill in my details” goes at once, and whatever you added becomes the newest request.
+- **One active device at a time.** On iPhone/iPad → Mac, ownership moves only after the Mac confirms it claimed the task; if the Mac is locked, busy, missing permissions, closed, or unreachable, Kestrel stays on your phone, tells you why and goes on with what it was doing. On Mac → iPhone/iPad, the Mac queues the package and stops listening while the target device claims it atomically once screen sharing begins.
+- **Ephemeral and single-use.** Handoff packages live in memory only, expire after 10 minutes, and can only be claimed once. If the connection breaks before an answer arrives, the same attempt can ask for it again for a minute.
 
 This early proof of concept covers **iPhone/iPad ↔ Mac**. Windows handoff is planned next.
 

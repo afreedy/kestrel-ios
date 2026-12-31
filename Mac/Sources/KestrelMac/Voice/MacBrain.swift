@@ -7,12 +7,15 @@ protocol MacBrainServing: AnyObject, Sendable {
     func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error>
     func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply
     func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse
+    /// The owner may be about to move the task to this device.
+    func prepareHandoff(to target: TaskHandoff.Target)
     func models() async -> [ModelChoice]
     func explain(_ error: Error) -> String
     func close()
 }
 
 extension MacBrainServing {
+    func prepareHandoff(to target: TaskHandoff.Target) {}
     func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse {
         HandoffResponse(ok: false, reason: "unavailable", id: handoff.id)
     }
@@ -265,6 +268,11 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         try await HandoffClient.status(through: ensureBridge())
     }
 
+    func prepareHandoff(to target: TaskHandoff.Target) {
+        guard handoffEnabled else { return }
+        mobileWake.reach(target: target)
+    }
+
     func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse {
         guard handoffEnabled else { return HandoffResponse(ok: false, reason: "disabled", id: handoff.id) }
         let response = try await HandoffClient.send(handoff, through: ensureBridge())
@@ -307,7 +315,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     func startHandoffWatcher() {
         let task = Task { [weak self] in
-            var backoff = 1.0
+            var backoff = 0.1
             while !Task.isCancelled {
                 guard let self, self.handoffEnabled, !self.lock.withLock({ self.closed }) else { return }
                 do {
@@ -315,11 +323,14 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
                     for try await event in HandoffClient.watch(through: pair) {
                         guard !Task.isCancelled else { return }
                         if event.event == "ready" {
-                            backoff = 1.0
+                            backoff = 0.1
                         } else if event.event == "incoming", let handoff = event.handoff {
                             Task { [weak self] in
                                 await self?.handleIncomingHandoff(handoff, pair: pair)
                             }
+                        } else if event.event == "active" {
+                            // A phone is at work. Its task may come here next.
+                            Task { [weak self] in await self?.warm(rules: MacPrompt.rules()) }
                         }
                     }
                 } catch {

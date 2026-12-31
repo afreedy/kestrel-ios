@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import Testing
 @testable import KestrelMac
 
@@ -651,5 +652,84 @@ private func unusedLocalPort() throws -> UInt16 {
         coldCall.say("Continue on my phone")
         #expect(await waitFor(timeout: 3) { coldState.phase == .idle && coldBrain.sentHandoffs.count == 1 })
         #expect(coldBrain.turns.count == 1, "Cold call handoff must inspect screen via LLM")
+    }
+
+    /// Every half-heard sentence starts a plan that is then dropped. That used to close the
+    /// connection the handoff watcher is on.
+    @Test func aDroppedRequestLeavesTheSharedConnectionAlone() async throws {
+        let port = try unusedLocalPort()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-handoff-cut-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let brain = MacBrain(port: port, keyFile: tempDir.appendingPathComponent("bridge.json"), hostMemory: true, idleLife: 60)
+        defer { brain.shutdown() }
+        try await brain.setPhones(true)
+        try Data("on".utf8).write(to: tempDir.appendingPathComponent("handoff"))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: tempDir.appendingPathComponent("bridge.json"))) as? [String: Any])
+        let own = try MacPair("mobiledive://mac?h=127.0.0.1&p=\(port)&k=\(try #require(json["key"] as? String))")
+        // Watches as the app does, and never answers, so a request to this Mac stays open.
+        let incoming = OSAllocatedUnfairLock(initialState: 0), cut = OSAllocatedUnfairLock(initialState: false), ready = OSAllocatedUnfairLock(initialState: false)
+        let watching = Task {
+            do {
+                for try await event in HandoffClient.watch(through: own) {
+                    if event.event == "ready" { ready.withLock { $0 = true } }
+                    if event.event == "incoming" { incoming.withLock { $0 += 1 } }
+                }
+            } catch { if !Task.isCancelled { cut.withLock { $0 = true } } }
+        }
+        defer { watching.cancel() }
+        #expect(await waitFor(timeout: 5) { ready.withLock { $0 } })
+
+        for turn in 1...3 {
+            let handoff = sampleHandoff()
+            let dropped = Task { try await HandoffClient.send(handoff, through: own) }
+            #expect(await waitFor(timeout: 3) { incoming.withLock { $0 } == turn })
+            dropped.cancel()
+            _ = try? await dropped.value
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(!cut.withLock { $0 }, "the watcher was cut off by request \(turn)")
+        }
+    }
+
+    @Test func aTaskThatCameFromThePhoneGoesOnToTheIpadWithEverything() async throws {
+        let state = CallState(), brain = HandoffFakeBrain(), body = HandoffFakeBody()
+        body.acceptsLocalCommands = false
+        let call = MacCall(body: body, state: state, brain: brain, ears: HandoffFakeEars(), voice: HandoffFakeVoice(), handoffCloseDelay: 0)
+        await call.start()
+        defer { call.hangUp() }
+        call.continueHandoff(sampleHandoff())
+        #expect(await waitFor(timeout: 3) { state.reply.contains("Opened Safari") })
+        call.say("Can you move this to my iPad and text Alex the time?")
+        #expect(await waitFor(timeout: 3) { brain.sentHandoffs.count == 1 })
+        #expect(brain.turns.count == 1, "no model turn just to leave")
+        let sent = try #require(brain.sentHandoffs.first)
+        #expect(sent.target == .ipad)
+        #expect(sent.requests == ["Find the 9:40 flight to Tokyo", "fill in my details", "text Alex the time?"])
+        #expect(sent.unsure.contains { $0.hasPrefix("On iPhone: Tap Continue") })
+        #expect(sent.details.contains("Flight: SQ638 09:40"))
+        #expect(sent.conversation.contains { $0.text.contains("Found SQ638") })
+    }
+
+    @Test func aRefusedHandoffGoesBackToTheTaskItInterrupted() async throws {
+        let state = CallState(), brain = HandoffFakeBrain(), body = HandoffFakeBody()
+        body.acceptsLocalCommands = false
+        brain.handoffReply = { HandoffResponse(ok: false, reason: "no_devices", id: $0.id) }
+        brain.handler = { _, index in
+            AsyncThrowingStream { feed in
+                // The first is still thinking when the owner speaks.
+                guard index > 0 else { return }
+                feed.yield(#"{"do":"done","text":"Report finished."}"# + "\n")
+                feed.finish()
+            }
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: HandoffFakeEars(), voice: HandoffFakeVoice(), handoffCloseDelay: 0)
+        await call.start()
+        defer { call.hangUp() }
+        call.say("Finish the sales report")
+        #expect(await waitFor(timeout: 3) { brain.turns.count == 1 })
+        call.say("Continue on my iPhone")
+        #expect(await waitFor(timeout: 3) { state.reply == "Report finished." })
+        #expect(brain.sentHandoffs.first?.left == ["Finish: Finish the sales report"])
+        #expect(brain.turns.last?.messages.last?.text.contains("Finish the sales report") == true)
     }
 }

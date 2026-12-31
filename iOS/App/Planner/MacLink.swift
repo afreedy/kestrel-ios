@@ -352,7 +352,8 @@ enum MacLink {
                     }
                     return
                 } catch {
-                    if attempt == 0 && reused && !(error is CancellationError) {
+                    // Only a broken connection is closed. A slow answer says nothing about the other streams on it.
+                    if attempt == 0, reused, !Task.isCancelled, (error as? ProviderFault)?.kind == .unreachable {
                         mux.close()
                         continue
                     }
@@ -395,6 +396,8 @@ enum MacLink {
                                     return
                                 }
                             }
+                            // A stream nobody waits for any more just ends. The connection is fine, and others are using it.
+                            try Task.checkCancellation()
                             throw ProviderFault(kind: .unreachable, code: "mac-cut")
                         } catch {
                             let retryable = attempt == 0 && reused && received == 0 && !(error is CancellationError) && {

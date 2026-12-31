@@ -11,7 +11,13 @@ enum MobileWakeResult: Equatable, Sendable {
 /// Seam for waking Kestrel on a paired iPhone or iPad during Mac -> iOS handoff.
 protocol MobileWaking: Sendable {
     func warm()
+    /// Opens the way to a device that may be woken in a moment.
+    func reach(target: TaskHandoff.Target)
     func wake(target: TaskHandoff.Target, handoffID: String) async -> MobileWakeResult
+}
+
+extension MobileWaking {
+    func reach(target: TaskHandoff.Target) {}
 }
 
 /// No-op wake used in unit/integration tests so test runs never launch apps on physical devices.
@@ -43,6 +49,7 @@ final class DevicectlWake: MobileWaking, @unchecked Sendable {
 
     private let defaults: UserDefaults
     private let cache: OSAllocatedUnfairLock<[TaskHandoff.Target: CachedEndpoint]>
+    private let reached = OSAllocatedUnfairLock<[TaskHandoff.Target: Double]>(initialState: [:])
     private let toolCheck = OSAllocatedUnfairLock<Bool?>(initialState: nil)
 
     init(defaults: UserDefaults = .standard) {
@@ -75,6 +82,23 @@ final class DevicectlWake: MobileWaking, @unchecked Sendable {
                     }
                 }
             }
+        }
+    }
+
+    /// The first contact with a device takes over a second and is kept for about ten. Asking whether
+    /// it is locked opens that connection and changes nothing on it.
+    func reach(target: TaskHandoff.Target) {
+        guard let known = cache.withLock({ $0[target] }) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let due = reached.withLock { last -> Bool in
+            guard now - (last[target] ?? -.infinity) > 8 else { return false }
+            last[target] = now
+            return true
+        }
+        guard due else { return }
+        Task.detached(priority: .userInitiated) { [self] in
+            guard hasDevicectl() else { return }
+            _ = runDevicectlJSON(["device", "info", "lockState", "--timeout", "5", "--device", known.device.udid], timeout: 6.0)
         }
     }
 

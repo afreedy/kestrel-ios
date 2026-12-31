@@ -254,12 +254,12 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
         if (body.op === 'status') {
           say({ text: JSON.stringify(handoff.status()) });
         } else if (body.op === 'send') {
-          const result = await handoff.send(body.handoff, { fromDeviceId: who.id ?? who.kind, fromMain, signal });
+          const result = await handoff.send(body.handoff, { fromDeviceId: who.id ?? who.kind, fromMain, token: body.token, signal });
           if (!signal.aborted) say({ text: JSON.stringify(result) });
         } else if (body.op === 'pending') {
           say({ text: JSON.stringify(handoff.pending({ target: body.target })) });
         } else if (body.op === 'claim') {
-          say({ text: JSON.stringify(handoff.claim({ id: body.id, target: body.target })) });
+          say({ text: JSON.stringify(handoff.claim({ id: body.id, target: body.target, token: body.token })) });
         } else if (body.op === 'cancel') {
           say({ text: JSON.stringify(handoff.cancel({ id: body.id, target: body.target })) });
         } else {
@@ -294,6 +294,7 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
         const [name, ...model] = String(ask.model).split(':'), engine = Object.hasOwn(engines, name) ? engines[name] : null;
         if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !Array.isArray(ask.messages) || !ask.messages.length || !(ask.session == null || (typeof ask.session === 'string' && /^[\w-]{1,64}$/.test(ask.session)))) throw new Error('model');
         planned = Date.now(); used();
+        if (who.kind !== 'main') handoff?.deviceActive(who.id ?? who.kind);
         for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model: model.join(':'), effort: ask.effort, account: account(name), session: ask.session }, signal)) {
           if (signal.aborted) break;
           first ||= Date.now() - start;

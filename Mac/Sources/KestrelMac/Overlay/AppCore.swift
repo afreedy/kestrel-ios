@@ -606,7 +606,10 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     func evaluateIncomingHandoff(_ handoff: TaskHandoff) -> MacBrain.HandoffDecision {
         if let memoryHost, !memoryHost.handoffEnabled { return .reject(reason: "disabled") }
         guard !isScreenLocked() else { return .reject(reason: "locked") }
-        guard !state.live && activeCall == nil else { return .reject(reason: "busy") }
+        // A call that failed still shows why, and is in nobody's way.
+        var over = false
+        if case .failed = state.phase { over = true }
+        guard over || (!state.live && activeCall == nil) else { return .reject(reason: "busy") }
         guard hasHandoffPermissions() else { return .reject(reason: "permissions") }
         let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
         return .accept(target: name?.isEmpty == false ? name! : "your Mac")

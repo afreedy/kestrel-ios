@@ -524,3 +524,41 @@ test('Claude warm pool retains a warm spare for the previous device across iPhon
   assert.equal(claude.spares.length, 3);
   assert.ok(killed.length >= 2);
 });
+
+test('a lost answer can be asked for again without moving the task twice', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kestrel-handoff-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'handoff'), 'on');
+  const broker = handoffBroker(dir);
+  const queued = makeHandoff({ target: 'phone', requests: ['Find a flight', 'the second one'], screen: ['SQ634 14:05'] });
+  const sent = await broker.send(queued, { fromMain: true, token: 'try-1' });
+  assert.equal(sent.ok, true);
+  assert.deepEqual(await broker.send(queued, { fromMain: true, token: 'try-1' }), sent);
+  assert.equal((await broker.send(queued, { fromMain: true, token: 'try-2' })).reason, 'consumed');
+  const claimed = broker.claim({ id: queued.id, target: 'phone', token: 'try-3' });
+  assert.deepEqual(claimed.handoff.requests, queued.requests);
+  assert.deepEqual(claimed.handoff.screen, queued.screen);
+  assert.deepEqual(broker.claim({ id: queued.id, target: 'phone', token: 'try-3' }), claimed);
+  assert.equal(broker.claim({ id: queued.id, target: 'phone', token: 'try-4' }).reason, 'consumed');
+});
+
+test('a phone waits out a short break in the Mac watcher, and its work is announced once', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kestrel-handoff-gap-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'handoff'), 'on');
+  const broker = handoffBroker(dir, { grace: 300 });
+  const events = [], first = new AbortController();
+  broker.watch(event => events.push(event), first.signal);
+  broker.deviceActive('iphone'); broker.deviceActive('iphone'); broker.deviceActive('ipad');
+  assert.deepEqual(events, [{ event: 'active' }, { event: 'active' }]);
+  first.abort();
+  const handoff = makeHandoff();
+  const sending = broker.send(handoff);
+  setTimeout(() => broker.watch(event => broker.reply({ id: event.handoff.id, accept: true }), new AbortController().signal), 40);
+  assert.equal((await sending).status, 'claimed');
+
+  const second = new AbortController();
+  broker.watch(() => {}, second.signal);
+  second.abort();
+  assert.equal((await broker.send(makeHandoff())).reason, 'unavailable');
+});
