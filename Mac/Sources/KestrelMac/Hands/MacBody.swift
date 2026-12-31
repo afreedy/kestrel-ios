@@ -14,6 +14,9 @@ import Foundation
         var appPID: pid_t
         var items: [ScreenItem]
         var axNodes: [AXNode]
+        var scene: MacScene
+        var secureBoxes: [CGRect]
+        var capturedAt: Double
     }
 
     private struct ResolvedTarget {
@@ -25,6 +28,7 @@ import Foundation
     }
 
     private var lastLook: LastLook?
+    private lazy var drawingOverlay = DrawingOverlay()
     /// Per-stage timing from the most recent look(), in milliseconds.
     var lastLookTiming: (captureMs: Double, axMs: Double, ocrMs: Double) = (0, 0, 0)
 
@@ -67,7 +71,8 @@ import Foundation
         lastLookTiming = (capMs, axMs, ocrMs)
         let items = MacFinder.merge(controls: ax.nodes.map(\.item), ocr: ocr)
 
-        lastLook = LastLook(image: image, display: context.display, appPID: context.pid, items: items, axNodes: ax.nodes)
+        lastLook = LastLook(image: image, display: context.display, appPID: context.pid, items: items,
+                            axNodes: ax.nodes, scene: context.scene, secureBoxes: ax.secureBoxes, capturedAt: t0)
         return MacLook(
             image: image,
             items: items,
@@ -76,7 +81,8 @@ import Foundation
             window: ax.windowTitle,
             focus: ax.focusLabel,
             jpeg: await jpeg,
-            outline: await outline
+            outline: await outline,
+            scene: context.scene
         )
     }
 
@@ -259,6 +265,13 @@ import Foundation
                 if Task.isCancelled { return .held("Cancelled while waiting.") }
                 actionNote = "Waited \(String(format: "%.1f", seconds))s."
             }
+
+        case .draw(let drawing):
+            return await annotate(drawing, in: nil)
+
+        case .clearDrawings:
+            clearDrawings()
+            return .did("Cleared drawings.")
 
         case .look:
             do {
@@ -575,6 +588,131 @@ import Foundation
         return (last.editable, last.secure, matchedBox, last.role, last.label)
     }
 
+    // MARK: Drawings
+
+    func clearDrawings() { drawingOverlay.clear() }
+
+    func annotate(_ drawing: MacDrawing, in look: MacLook?) async -> MacOutcome {
+        guard !Task.isCancelled else { return .held("Cancelled.") }
+        let context = frontContext()
+        let bounds = context.display.bounds
+        let moved = MacOutcome.held("The screen changed. Look again before drawing.")
+        if look != nil, look?.scene != context.scene { return moved }
+
+        func global(_ point: CGPoint) -> CGPoint { MacScreen.toGlobal(point, on: bounds) }
+        func globalBox(_ box: CGRect) -> CGRect {
+            CGRect(origin: global(box.origin), size: CGSize(width: box.width * bounds.width, height: box.height * bounds.height))
+        }
+        @Sendable func snapshot() async -> AXSnapshot {
+            await MacAX.snapshot(pid: context.pid, bundleID: context.bundleID, bundleURL: context.bundleURL,
+                                 displayBounds: bounds, budget: 0.18)
+        }
+
+        let ink: DrawingOverlay.Ink
+        let drawnBounds: CGRect
+        let secureBoxes: [CGRect]
+        switch drawing {
+        case .target(let shape, let target):
+            guard let words = target.words else { return .held("Give the name of what to mark.") }
+            // A cached unique AX match can skip a walk when a live read still
+            // finds that element at the same visible bounds with the same label.
+            let cached = lastLook
+            if let cached, cached.scene == context.scene,
+               ProcessInfo.processInfo.systemUptime - cached.capturedAt < 0.45,
+               case .one(let item) = MacFinder.find(words, in: cached.axNodes.map(\.item), near: target.spot),
+               let node = matchingNode(for: item, in: cached.axNodes),
+               await MacAX.annotationStillMatches(node, displayBounds: bounds) {
+                secureBoxes = cached.secureBoxes
+                drawnBounds = annotationBox(item.box, shape: shape, on: bounds)
+                ink = .area(shape, drawnBounds)
+                break
+            }
+
+            let ax = await snapshot()
+            secureBoxes = ax.secureBoxes
+            let items = ax.nodes.map(\.item)
+            var found = MacFinder.find(words, in: items, near: target.spot)
+            if case .none = found, !Task.isCancelled {
+                if let photo = try? await MacScreen.capture(display: context.display) {
+                    let text = await QuickText.shared.read(photo)
+                    found = MacFinder.find(words, in: MacFinder.merge(controls: items, ocr: text), near: target.spot)
+                    if case .none = found, !Task.isCancelled,
+                       let precise = await PreciseText.shared.read(photo, nonASCII: !words.allSatisfy(\.isASCII)) {
+                        found = MacFinder.find(words, in: MacFinder.merge(controls: items, ocr: precise), near: target.spot)
+                    }
+                }
+            }
+            switch found {
+            case .one(let item):
+                drawnBounds = annotationBox(item.box, shape: shape, on: bounds)
+                ink = .area(shape, drawnBounds)
+            case .several(let matches): return .held(MacFinder.describeMultiple(words, matches: matches))
+            case .none: return .held("I couldn’t find “\(words)” on this screen.")
+            }
+
+        case .area, .path, .label, .sketch:
+            guard let look, look.scene == context.scene else {
+                return .held("Look at the current screen before drawing by position.")
+            }
+            let samples: [CGPoint]
+            switch drawing {
+            case .area(let shape, let rect):
+                drawnBounds = globalBox(rect)
+                ink = .area(shape, drawnBounds)
+                samples = [CGPoint(x: rect.midX, y: rect.midY), CGPoint(x: rect.minX, y: rect.minY),
+                           CGPoint(x: rect.maxX, y: rect.maxY)]
+            case .path(let shape, let points):
+                guard let first = points.first, let last = points.last, points.count >= 2 else {
+                    return .held("A stroke needs two points.")
+                }
+                let globalPoints = points.map(global)
+                let coverage = globalPoints.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                drawnBounds = coverage.insetBy(dx: -5, dy: -5)
+                ink = .path(shape, globalPoints)
+                samples = [first, points[points.count / 2], last]
+            case .sketch(let sketch):
+                let path = sketch.path(in: bounds)
+                drawnBounds = path.boundingBoxOfPath.insetBy(dx: -4, dy: -4)
+                ink = .sketch(path)
+                let region = sketch.path(in: CGRect(x: 0, y: 0, width: 1, height: 1)).boundingBoxOfPath
+                samples = [CGPoint(x: region.midX, y: region.midY)]
+            case .label(let text, let point):
+                let p = global(point)
+                drawnBounds = DrawingOverlay.labelBox(text, at: p, in: bounds)
+                ink = .label(text, p)
+                samples = [point]
+            case .target:
+                return .held("There is no drawing position.")
+            }
+            async let ax = snapshot()
+            guard let fresh = try? await MacScreen.capture(display: context.display),
+                  samples.allSatisfy({ point in
+                      guard let difference = ScreenPatch.change(look.image, fresh, x: point.x, y: point.y) else { return false }
+                      return difference <= 34
+                  }) else { return moved }
+            secureBoxes = await ax.secureBoxes
+        }
+
+        guard !Task.isCancelled else { return .held("Cancelled.") }
+        guard frontContext().scene == context.scene else { return moved }
+        guard drawnBounds.width > 1, drawnBounds.height > 1,
+              bounds.intersects(drawnBounds) else { return .held("The drawing is outside the visible screen.") }
+        guard !secureBoxes.contains(where: { globalBox($0).intersects(drawnBounds) }) else {
+            return .held("I can’t draw over a password field.")
+        }
+        guard drawingOverlay.show(ink, on: context.display) else { return moved }
+        return .did("Displayed the \(drawing.shape.rawValue).")
+    }
+
+    private func annotationBox(_ fraction: CGRect, shape: MacDrawing.Shape, on bounds: CGRect) -> CGRect {
+        let box = CGRect(origin: MacScreen.toGlobal(fraction.origin, on: bounds),
+                         size: CGSize(width: fraction.width * bounds.width, height: fraction.height * bounds.height))
+        let padded = shape == .circle
+            ? box.insetBy(dx: -max(8, box.width * 0.22), dy: -max(8, box.height * 0.22))
+            : box.insetBy(dx: -5, dy: -4)
+        return padded.intersection(bounds.insetBy(dx: 3, dy: 3))
+    }
+
     // MARK: Target finding
 
     private struct TargetError: Error {
@@ -748,12 +886,14 @@ import Foundation
 
     // MARK: Context
 
-    private struct FrontContext {
+    private struct FrontContext: Sendable {
         var pid: pid_t
         var appName: String
         var bundleID: String?
         var bundleURL: URL?
         var display: MacScreen.DisplayInfo
+        var window: MacScreen.WindowInfo?
+        var scene: MacScene { MacScene(pid: pid, window: window, display: display) }
     }
 
     private func frontContext() -> FrontContext {
@@ -761,11 +901,11 @@ import Foundation
         let pid = front?.processIdentifier ?? ProcessInfo.processInfo.processIdentifier
         let name = front?.localizedName ?? "Unknown"
         let displays = MacScreen.activeDisplays()
-        let winRect = MacScreen.frontWindowBounds(for: pid)
+        let window = MacScreen.frontWindow(for: pid)
         let mousePt = CGEvent(source: nil)?.location
-        let display = MacScreen.chooseDisplay(for: winRect, fallbackPoint: mousePt, displays: displays)
+        let display = MacScreen.chooseDisplay(for: window?.bounds, fallbackPoint: mousePt, displays: displays)
             ?? MacScreen.DisplayInfo(id: CGMainDisplayID(), bounds: CGDisplayBounds(CGMainDisplayID()), scale: 1)
-        return FrontContext(pid: pid, appName: name, bundleID: front?.bundleIdentifier, bundleURL: front?.bundleURL, display: display)
+        return FrontContext(pid: pid, appName: name, bundleID: front?.bundleIdentifier, bundleURL: front?.bundleURL, display: display, window: window)
     }
 }
 

@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace Kestrel;
 
 /// <summary>Notices its owner's own mouse and Esc key during a call. Off at any other time.</summary>
-sealed class Hooks(Func<Phase> phase, Func<Spot, bool> onOverlay, Action<TakeOver.Action> act) : IDisposable
+sealed class Hooks(Func<Phase> phase, Func<Spot, bool> onOverlay, Action clear, Action<TakeOver.Action> act) : IDisposable
 {
     readonly TakeOver watch = new(); readonly SynchronizationContext home = SynchronizationContext.Current!;
     uint thread; Native.HookProc? mouse, keys; bool escapeDown;
@@ -39,7 +39,8 @@ sealed class Hooks(Func<Phase> phase, Func<Spot, bool> onOverlay, Action<TakeOve
             if (m.Extra != (nuint)Mark.Value)
             {
                 if (w == 0x200) { if (now - lastMove > 0.015) { lastMove = now; double scale = Screen.At(m.Point.X, m.Point.Y).Scale; Tell(() => watch.Move(new(at.X / scale, at.Y / scale), now, phase())); } }
-                else if (w is 0x201 or 0x204 or 0x207) Tell(() => watch.Click(onOverlay(at), phase()));
+                else if (w is 0x201 or 0x204 or 0x207) Tell(() => { clear(); return watch.Click(onOverlay(at), phase()); });
+                else if (w is 0x20A or 0x20E) home.Post(_ => clear(), null);
             }
         }
         return Native.CallNextHookEx(0, code, w, l);

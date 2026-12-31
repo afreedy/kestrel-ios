@@ -16,6 +16,12 @@ Kestrel hears each sentence twice when it can: quickly while you speak, then onc
 
 Say "wait", "continue" or "stop" at any time. Moving the mouse or clicking while Kestrel works pauses it. Press Esc twice to end the call.
 
+## Draw on screen
+
+During a call, try “circle File”, “highlight Save”, “circle the sun image” or “sketch a cat on my screen”. Kestrel draws in blue and leaves the app underneath clickable. Say “clear drawings” to remove the ink early. For a drawing you want to keep, name the app or document to draw in.
+
+Kestrel looks up short labels locally first. Visual descriptions and sketches use the planner.
+
 ## Updates
 
 From 1.0-alpha.4 on, Kestrel updates itself. It looks on GitHub a few times a day, checks that the new version was signed by the same project, and starts again with it once you haven't used Kestrel or the PC for a while. **Settings → Updates** shows how that is going, looks right away and turns it off. To move to alpha 4 from an earlier version, unzip it and run `Install.ps1` once.

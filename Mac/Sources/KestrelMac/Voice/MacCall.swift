@@ -211,6 +211,7 @@ import os
         early?.cancel(); early = nil
         work?.cancel(); work = nil
         body.onPoint = nil
+        body.clearDrawings()
         ears.onLevel = nil
         ears.close()
         voice.onSpeakingChange = nil
@@ -384,6 +385,7 @@ import os
             wakeUnheldWaiters()
             state.step = ""
             state.pointer = nil
+            body.clearDrawings()
             work = Task { [weak self] in
                 await before.value
                 guard let self, !Task.isCancelled else { return }
@@ -471,13 +473,19 @@ import os
     private func planEarly(_ words: String) {
         let normalized = Self.plain(words)
         guard active, !normalized.isEmpty, early?.words != normalized, Steer.read(words) == nil else { return }
+        if body.acceptsLocalCommands, MacDrawing.direct(words) != nil {
+            early?.cancel(); early = nil
+            return
+        }
         if work == nil, !ends.waiting, body.acceptsLocalCommands,
+           !MacDrawing.guidanceOnly(words),
            MacCommand.read(words) != nil || MacRecipes.recall(words, from: recipes) != nil {
             early?.cancel(); early = nil
             return
         }
         early?.cancel()
-        let during = work == nil ? [] : job
+        let guidance = MacDrawing.guidanceOnly(words)
+        let during = work == nil || guidance ? [] : job
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
         let rules = rulesProvider()
@@ -488,7 +496,7 @@ import os
             guard let look = try? await self.body.planningLook(), !Task.isCancelled else { return nil }
             guard let encoded = await self.encode(look), !Task.isCancelled else { return nil }
             await news
-            let hints = during.isEmpty ? self.navigationHints(words) : ""
+            let hints = during.isEmpty && !guidance ? self.navigationHints(words) : ""
             let promptText = MacPrompt.asked(words, during: during) + hints + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
             let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText, image: encoded.data)])
             let stream = self.brain.ask(turn)
@@ -544,6 +552,7 @@ import os
             await before?.value
             guard !Task.isCancelled, let self, self.active else { return }
             self.paused = false
+            self.body.clearDrawings()
             await self.serve(words, during: unfinished, wasPaused: wasPaused, canActLocally: canActLocally)
             guard !Task.isCancelled else { return }
             self.work = nil
@@ -593,11 +602,30 @@ import os
     }
 
     private func serve(_ words: String, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
-        var during = unfinished
+        let guidance = MacDrawing.guidanceOnly(words)
+        let requestedShape = MacDrawing.requestedShape(words)
+        // Explicit drawing commands work even as a follow-up or interruption.
+        if body.acceptsLocalCommands, let draw = MacDrawing.direct(words) {
+            early?.cancel(); early = nil
+            state.phase = .acting
+            state.step = draw.told ?? ""
+            let outcome = await body.run(draw)
+            guard active, !Task.isCancelled else { return }
+            if outcome.fine {
+                state.steps += 1
+                recordLocal(words)
+                return
+            }
+            guard requestedShape != nil else { tell(outcome.note); return }
+            // An unmatched label may be a description. Re-read the current display.
+            prewarmedLook = nil
+            lookEpoch &+= 1
+        }
+        var during = guidance ? [] : unfinished
         var text = MacPrompt.asked(words, during: during)
         var completed = Trace()
         var navigator = NavigationMemory.Cursor()
-        let standalone = canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
+        let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
         let route = standalone ? MacRecipes.recall(words, from: recipes) : nil
         if route == nil, standalone, let command = MacCommand.read(words) {
             early?.cancel(); early = nil
@@ -653,6 +681,8 @@ import os
             if request == nil { request = history.last }
         }
 
+        var visualRetries = 0
+        var marked = false
         var strikes = 0, blanks = Blanks()
         var headway = Headway(at: now), trail = Trail(), lastSteps = [String]()
         var ready = await takeEarly(words)
@@ -725,6 +755,18 @@ import os
                     return
                 }
                 guard active, !Task.isCancelled else { stop = true; return }
+                if let requestedShape, case .draw(let drawing) = step.act, !marked, requestedShape != .sketch {
+                    guard case .area(let shape, _) = drawing, shape == requestedShape else {
+                        trace.append((step, .held(MacDrawing.visualInstruction(requestedShape))))
+                        stop = true
+                        return
+                    }
+                }
+                if guidance, step.acts {
+                    trace.append((step, .held("This request is for guidance. Draw on the current picture or explain the next step.")))
+                    stop = true
+                    return
+                }
                 if case .look = step.act {
                     trace.append((step, .did("")))
                     stop = true
@@ -751,9 +793,14 @@ import os
                 let stepStart = now
                 let before = body.foregroundToken
                 let outcome: MacOutcome = switch step.act {
+                case .draw(let drawing): await body.annotate(drawing, in: look)
                 case .remember(let fact): await notes.remember(fact).map { .held($0) } ?? .did("")
                 case .forget(let id): await notes.forget(id).map { .held($0) } ?? .did("")
                 default: await body.run(step)
+                }
+                if outcome.fine {
+                    if case .draw(let drawing) = step.act, drawing.shape != .label { marked = true }
+                    if case .clearDrawings = step.act { marked = false }
                 }
                 if standalone, during.isEmpty, active, !Task.isCancelled {
                     let action: NavigationMemory.Cursor.Action = switch step.act {
@@ -836,6 +883,25 @@ import os
             guard active, !Task.isCancelled else { return }
             keep(sentPrompt)
 
+            // A verbal acknowledgement cannot stand in for an actual overlay.
+            if requestedShape != nil, !marked {
+                if case .ask(let question) = trace.last?.step.act {
+                    history.append(.init(owner: false, wrote.joined(separator: "\n")))
+                    answered = true
+                    tell(question, question: true)
+                    return
+                }
+                history.append(.init(owner: false, wrote.isEmpty ? #"{"do":"look"}"# : wrote.joined(separator: "\n")))
+                guard visualRetries == 0 else {
+                    answered = true
+                    tell("I couldn’t mark that reliably. Which part of the screen is it in?", question: true)
+                    return
+                }
+                visualRetries += 1
+                text = "No mark appeared. " + MacPrompt.asked(words)
+                continue
+            }
+
             if wrote.isEmpty {
                 let said = stray.trimmingCharacters(in: .whitespacesAndNewlines)
                 history.append(.init(owner: false, said.isEmpty ? #"{"do":"look"}"# : said))
@@ -913,7 +979,7 @@ import os
                 }
             }
 
-            let sent = trace.contains { $0.step.acts }
+            let sent = !guidance && trace.contains { $0.step.acts }
             text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : "")
         }
     }
@@ -1012,6 +1078,8 @@ import os
         case .scroll: "scroll"
         case .drag: "drag"
         case .wait: "wait"
+        case .draw: "draw"
+        case .clearDrawings: "clear"
         case .look: "look"
         case .say: "say"
         case .remember: "remember"

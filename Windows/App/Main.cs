@@ -108,7 +108,7 @@ sealed class App : Application
         models = new(Path.Combine(Kestrel.Settings.Root, "Models")); brain = new(settings, Path.Combine(AppContext.BaseDirectory, "Bridge", "pc.mjs"), Node); phone = new(Path.Combine(AppContext.BaseDirectory, "Bridge", "mac.mjs"), Node); ears = new(models, settings); voice = new(settings, models, ears); body = new();
         overlay = new(state, settings, flags.InCaptures, ToggleMute, TogglePause, EndCall, SendTyped); pointer = new(flags.InCaptures);
         body.BeforeClick = overlay.StepAside;
-        hooks = new(() => state.Phase, overlay.Covers, a => { if (a == TakeOver.Action.End) EndCall(); else if (state.Phase == Phase.Acting && call is not null) { overlay.TookOver = true; Note("take-over"); call.Pause(); } });
+        hooks = new(() => state.Phase, overlay.Covers, body.ClearDrawings, a => { if (a == TakeOver.Action.End) EndCall(); else if (state.Phase == Phase.Acting && call is not null) { overlay.TookOver = true; Note("take-over"); call.Pause(); } });
         hotKey = new(settings, ToggleCall); hotKey.Changed += Titles; state.Changed += Apply;
         if (log is not null) Call.OnNote = l => Note("  " + l);
         if (flags.Ask is { } ask) { Ask(ask); return; }

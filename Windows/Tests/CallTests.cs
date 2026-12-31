@@ -23,6 +23,7 @@ sealed class Pump : SynchronizationContext
 }
 sealed class FakeBody : IBody
 {
+    public void ClearDrawings() { }
     public Action<Spot, Pointing>? OnPoint { get; set; }
     public readonly List<string> Ran = []; public Func<Step, CancellationToken, Task<Outcome>> Do = (_, _) => Task.FromResult(Outcome.Did("ok")); int looks;
     public Task<Look> LookAsync(CancellationToken stop) { looks++; return Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {looks}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null)); }
@@ -71,6 +72,56 @@ public class CallTests
         public Set(params object[] plans) { Brain = new(plans); Call = new(Body, State, Brain, Ears, new SilentVoice(), _ => [1]); }
     }
     static async Task Until(Func<bool> done) { var late = DateTime.UtcNow.AddSeconds(8); while (!done()) { if (DateTime.UtcNow > late) throw new TimeoutException("It never came to that."); await Task.Delay(5); } }
+
+    [Fact] public void LocalInkSkipsBothPlans() => Pump.Run(async () =>
+    {
+        var set = new Set();
+        await set.Call.StartAsync();
+        set.Ears.Words.Writer.TryWrite(new("Circle File", false, true));
+        set.Ears.Say("Circle File");
+        await Until(() => set.State.Steps == 1);
+        set.Call.Say("Clear drawings");
+        await Until(() => set.State.Steps == 2);
+        Assert.Empty(set.Brain.Turns);
+        Assert.Equal(2, set.Body.Ran.Count);
+        set.Call.HangUp();
+    });
+
+    [Fact] public void SunNeedsAnAreaAndNeverClicks() => Pump.Run(async () =>
+    {
+        var region = """{"do":"draw","shape":"circle","from":[350,260],"to":[394,320]}""";
+        var set = new Set("""{"do":"click","on":"Sun"}""", region + "\n" + """{"do":"done"}""");
+        await set.Call.StartAsync();
+        set.Call.Say("circle the sun image");
+        await Until(() => set.State.Steps == 1 && set.State.Phase == Phase.Listening);
+        Assert.Equal(region, Assert.Single(set.Body.Ran));
+        Assert.Equal(2, set.Brain.Turns.Count);
+        Assert.Contains("thumbnail", set.Brain.Turns[0].Messages[^1].Text);
+        set.Call.HangUp();
+    });
+
+    [Fact] public void MissedLabelGetsVisualFallback() => Pump.Run(async () =>
+    {
+        var set = new Set("""{"do":"draw","shape":"highlight","from":[10,20],"to":[40,50]}""" + "\n" + """{"do":"done"}""");
+        set.Body.Do = (s, _) => Task.FromResult(s.Act is Act.Draw { Source: null } ? Outcome.Held("Missing") : Outcome.Did("Drawn"));
+        await set.Call.StartAsync();
+        set.Call.Say("highlight File");
+        await Until(() => set.Body.Ran.Count == 2);
+        Assert.Single(set.Brain.Turns);
+        set.Call.HangUp();
+    });
+
+    [Fact] public void NoFalseSuccessForSketch() => Pump.Run(async () =>
+    {
+        var set = new Set("""{"do":"done","text":"Drawn!"}""", """{"do":"answer","text":"Drawn!"}""");
+        await set.Call.StartAsync();
+        set.Call.Say("sketch a cat");
+        await Until(() => set.State.Reply.Length != 0);
+        Assert.Contains("couldn’t draw", set.State.Reply);
+        Assert.Equal(2, set.Brain.Turns.Count);
+        Assert.Empty(set.Body.Ran);
+        set.Call.HangUp();
+    });
 
     [Fact] public void RemembersForEveryDevice() => Pump.Run(async () =>
     {

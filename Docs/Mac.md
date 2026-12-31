@@ -6,6 +6,12 @@ Press a shortcut, say what you want, and Kestrel clicks, types and switches apps
 
 This is not the [Kestrel MCP tool](https://github.com/afreedy/kestrel), which lets an agent on your Mac use an iPhone.
 
+## Draw on screen
+
+During a call, try “circle File”, “highlight Save”, “circle the sun image” or “sketch a cat on my screen”. Kestrel draws in blue and leaves the app underneath clickable. Say “clear drawings” to remove the ink early. For a drawing you want to keep, name the app or document to draw in.
+
+Kestrel looks up short labels locally first. Visual descriptions and sketches use the planner.
+
 ## Install it
 
 You need an Apple Silicon Mac on macOS 26 or later, and a Claude, ChatGPT or Google account to plan with.

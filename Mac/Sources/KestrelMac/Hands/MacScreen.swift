@@ -77,8 +77,13 @@ enum MacScreen {
         return max(1, CGFloat(mode.pixelWidth) / points)
     }
 
-    /// Finds the frontmost onscreen normal window bounds for `pid` without blocking on AX IPC.
-    static func frontWindowBounds(for pid: pid_t) -> CGRect? {
+    struct WindowInfo: Equatable, Sendable {
+        var id: CGWindowID
+        var bounds: CGRect
+    }
+
+    /// Finds the frontmost onscreen normal window for this PID without AX IPC.
+    static func frontWindow(for pid: pid_t) -> WindowInfo? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return nil
         }
@@ -86,19 +91,22 @@ enum MacScreen {
             guard (info[kCGWindowOwnerPID as String] as? pid_t) == pid else { continue }
             let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
             guard layer == 0 else { continue }
-            guard let dict = info[kCGWindowBounds as String] as? NSDictionary,
+            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: dict),
                   rect.width > 10, rect.height > 10 else { continue }
-            return rect
+            return WindowInfo(id: id, bounds: rect)
         }
         return nil
     }
+
+    static func frontWindowBounds(for pid: pid_t) -> CGRect? { frontWindow(for: pid)?.bounds }
 
     /// Captures the requested display via ScreenCaptureKit, excluding all windows of this process (Kestrel).
     /// Caps capture scale to 1.5x–2x (max ~2560px) to keep Vision OCR sharp and fast.
     static func capture(display: DisplayInfo, excludePID: pid_t = ProcessInfo.processInfo.processIdentifier) async throws -> CGImage {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) ?? content.displays.first else {
+        guard let scDisplay = content.displays.first(where: { $0.displayID == display.id }) else {
             throw GlideError("No display available to capture.")
         }
         let ownWindows = content.windows.filter { $0.owningApplication?.processID == excludePID }

@@ -20,6 +20,7 @@ struct MacLook: @unchecked Sendable {
     var focus: String?
     var jpeg: (data: Data, width: Int, height: Int)? = nil
     var outline: [UInt8]? = nil
+    var scene: MacScene? = nil
 }
 
 /// What came of one step.
@@ -39,6 +40,8 @@ enum MacOutcome: Equatable, Sendable {
     func planningLook() async throws -> MacLook
     /// Runs one step and its check. Stops quickly when the task is cancelled.
     func run(_ step: MacStep) async -> MacOutcome
+    func annotate(_ drawing: MacDrawing, in look: MacLook?) async -> MacOutcome
+    func clearDrawings()
     var acceptsLocalCommands: Bool { get }
     func runLocal(_ command: MacCommand) async -> MacOutcome
     var foregroundToken: String? { get }
@@ -48,6 +51,8 @@ enum MacOutcome: Equatable, Sendable {
 }
 extension MacBodyControl {
     func planningLook() async throws -> MacLook { try await look() }
+    func annotate(_ drawing: MacDrawing, in look: MacLook?) async -> MacOutcome { .held("Drawing is unavailable.") }
+    func clearDrawings() {}
     var acceptsLocalCommands: Bool { false }
     var foregroundToken: String? { nil }
     var foregroundBundle: String? { nil }

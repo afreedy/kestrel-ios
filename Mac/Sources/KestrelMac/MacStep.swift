@@ -1,3 +1,4 @@
+import CoreFoundation
 import CoreGraphics
 import Foundation
 
@@ -25,6 +26,7 @@ struct MacStep: Equatable, Sendable {
         case drag(from: Target, to: Target)
         case wait(String?, Double)
         case look
+        case draw(MacDrawing), clearDrawings
         case say(String)
         case remember(String), forget(String)
         // These end a request.
@@ -37,6 +39,10 @@ struct MacStep: Equatable, Sendable {
 
     var ends: Bool { switch act { case .ask, .answer, .done, .ignore, .hangUp: true; default: false } }
     var acts: Bool { switch act { case .open, .url, .click, .set, .type, .keys, .menu, .scroll, .drag: true; default: false } }
+
+    var draws: Bool {
+        switch act { case .draw, .clearDrawings: true; default: false }
+    }
 
     static func read(_ line: String) throws -> MacStep {
         guard let body = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] else { throw Refused(why: "That line isn't one JSON object.") }
@@ -67,6 +73,14 @@ struct MacStep: Equatable, Sendable {
         func told() throws -> String {
             guard let text = words("text") else { throw Refused(why: "There was no text.") }
             return String(text.prefix(4000))
+        }
+        func drawingPoint(_ value: Any?, _ key: String) throws -> CGPoint {
+            guard let pair = value as? [NSNumber], pair.count == 2,
+                  pair.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() }),
+                  let point = try spot(pair, key) else {
+                throw Refused(why: "Drawing \(key) must be [x, y] on the current picture.")
+            }
+            return point
         }
         let act: Act
         switch words("do") ?? "" {
@@ -100,6 +114,47 @@ struct MacStep: Equatable, Sendable {
             act = .scroll(way, far, at: try spot(body["at"], "at"))
         case "drag": act = .drag(from: try end("from"), to: try end("to"))
         case "wait": act = .wait(words("for"), min(max(number("seconds") ?? 3, 0.2), 30))
+        case "draw":
+            guard let shape = words("shape").flatMap(MacDrawing.Shape.init(rawValue:)) else {
+                throw Refused(why: "Draw a circle, highlight, arrow, pen stroke, sketch or label.")
+            }
+            switch shape {
+            case .circle, .highlight:
+                if let label = words("on") {
+                    guard label.count <= 120 else { throw Refused(why: "Use a short target label.") }
+                    let hint = try body["at"].map { try drawingPoint($0, "at") }
+                    act = .draw(.target(shape, Target(words: label, spot: hint)))
+                } else {
+                    let a = try drawingPoint(body["from"], "from")
+                    let b = try drawingPoint(body["to"], "to")
+                    guard b.x > a.x, b.y > a.y else { throw Refused(why: "Draw from top left to bottom right.") }
+                    act = .draw(.area(shape, CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)))
+                }
+            case .arrow, .pen:
+                let points: [CGPoint]
+                if shape == .arrow {
+                    points = try [drawingPoint(body["from"], "from"), drawingPoint(body["to"], "to")]
+                } else {
+                    guard let raw = body["points"] as? [Any], (2...80).contains(raw.count) else {
+                        throw Refused(why: "A pen stroke takes 2 to 80 points.")
+                    }
+                    points = try raw.map { try drawingPoint($0, "point") }
+                }
+                guard points.dropFirst().contains(where: { $0 != points.first }) else {
+                    throw Refused(why: "A stroke needs two distinct points.")
+                }
+                act = .draw(.path(shape, points))
+            case .sketch:
+                guard let path = words("path") else { throw Refused(why: "A sketch needs a path.") }
+                act = .draw(.sketch(try MacSketch(path)))
+            case .label:
+                guard let text = words("text"), text.count <= 80,
+                      !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+                    throw Refused(why: "A label needs up to 80 characters on one line.")
+                }
+                act = .draw(.label(text, try drawingPoint(body["at"], "at")))
+            }
+        case "clear": act = .clearDrawings
         case "look": act = .look
         case "say": act = .say(try told())
         case "remember": act = .remember(try told())
@@ -126,7 +181,12 @@ struct MacStep: Equatable, Sendable {
                 }
             } else { throw Refused(why: "expect is text, or one of shows, gone, on and off.") }
         }
-        return MacStep(act: act, check: check, line: line, replay: body["replay"] as? Bool == true)
+        let step = MacStep(act: act, check: check, line: line, replay: body["replay"] as? Bool == true)
+        if step.draws {
+            guard check == nil else { throw Refused(why: "Drawings don't change the target app.") }
+            return MacStep(act: act, line: line)
+        }
+        return step
     }
 
     /// The step as its owner reads it. Nil when there is nothing to watch.
@@ -143,6 +203,8 @@ struct MacStep: Equatable, Sendable {
         case .scroll(let way, _, _): return "Scroll \(way.rawValue)"
         case .drag: return "Drag"
         case .wait(let words, _): return words.map { "Wait for \($0)" }
+        case .draw(let mark): return mark.shape.rawValue.capitalized
+        case .clearDrawings: return "Clear drawings"
         case .remember: return "Remember that"
         case .forget: return "Forget that"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
