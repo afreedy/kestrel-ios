@@ -38,6 +38,10 @@ import AVFAudio
     @Published private(set) var readyForLogin=false
     @Published private(set) var needsPairing=false
     @Published private(set) var installedHere=false
+    @Published private(set) var handoffOffer:HandoffOffer?
+    private var pendingOfferHandoff:TaskHandoff?
+    private var pendingStartHandoff:TaskHandoff?
+    private var handoffCheck:Task<Void,Never>?
     private var preparing=false
     /// What happens by itself once the last try has closed.
     private enum Follow {case retry, prepare, start}
@@ -111,6 +115,7 @@ import AVFAudio
     func use(_ next:Brain){
         guard phase == .idle,!signingIn,next != brain else {return}
         Brain.chosen=next;brain=next;signedIn=connected;lastAnswer=nil;dive=DiveLog();dismissError()
+        checkHandoff()
     }
     private func dial()->any PhoneCall {
         switch brain {
@@ -142,7 +147,55 @@ import AVFAudio
         if phase == .live {voice.begin(systemSpeech:capture?.systemSpeech ?? false)}
         guard phase == .idle,!signingIn else {return}
         account.restoreIfNeeded();signedIn=connected
+        checkHandoff()
         if let fault,fault.awaitsReturn,!(fault == .panelOpen && tries>2) {again(fault)}
+    }
+
+    /// Checks whether a paired Mac queued a task handoff for this iPhone or iPad.
+    func checkHandoff(){
+        handoffCheck?.cancel()
+        guard phase == .idle,!signingIn,brain == .plan,let pair = MacPair.saved else {
+            handoffOffer=nil
+            pendingOfferHandoff=nil
+            return
+        }
+        let target:TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone
+        handoffCheck = Task { @MainActor [weak self] in
+            let response = try? await HandoffClient.pending(for: target, through: pair)
+            guard !Task.isCancelled,let self,self.phase == .idle,self.brain == .plan else {return}
+            if response?.ok == true,let handoff = response?.handoff {
+                let summary = handoff.summary.isEmpty ? handoff.goal : handoff.summary
+                self.pendingOfferHandoff = handoff
+                self.handoffOffer = HandoffOffer(id: handoff.id, sourceDevice: handoff.sourceDevice, summary: summary)
+            } else {
+                self.pendingOfferHandoff = nil
+                self.handoffOffer = nil
+            }
+        }
+    }
+
+    /// Starts a normal owner-approved call and claims the waiting Mac handoff once connected.
+    func acceptHandoff(){
+        guard let handoff = pendingOfferHandoff else {return}
+        handoffCheck?.cancel()
+        pendingStartHandoff = handoff
+        pendingOfferHandoff = nil
+        handoffOffer = nil
+        start()
+        if phase == .idle {
+            pendingStartHandoff = nil
+        }
+    }
+
+    /// Dismisses the queued Mac handoff on this device and cancels it on the bridge.
+    func dismissHandoff(){
+        handoffCheck?.cancel()
+        let id = handoffOffer?.id ?? pendingOfferHandoff?.id
+        pendingOfferHandoff = nil
+        handoffOffer = nil
+        guard let id,let pair = MacPair.saved else {return}
+        let target:TaskHandoff.Target = DeviceForm.pad ? .ipad : .phone
+        Task { _ = try? await HandoffClient.cancel(id: id, target: target, through: pair) }
     }
     /// The phone locked. iOS closes its controls and the screen with it.
     func locked(){
@@ -630,6 +683,11 @@ import AVFAudio
         sound.use(service.voice)
         let screen=PhoneCapture(pose:driver?.pose.flatMap{$0.adapts ? $0:nil},adapts:DeviceForm.pad){data in sound.push(data)}
         session=service;capture=screen;phase = .sharing;status=""
+        handoffOffer=nil;pendingOfferHandoff=nil
+        if let pending = pendingStartHandoff {
+            pendingStartHandoff = nil
+            (service as? PlanCall)?.prepareHandoff(pending)
+        }
         (service as? PlanCall)?.prewarm(folds:driver?.pose?.folds == true,network:!fromControl)
         if fromControl {
             screen.onPicker={ [weak self,weak service] in
@@ -1160,6 +1218,7 @@ import AVFAudio
         frontWatch=nil
         sharing?.cancel();early?.cancel()
         sharing=nil;early=nil
+        pendingStartHandoff=nil
         if !checking {
             let message = code=="quiet" ? "Nothing was asked for \(Int(quietLimit/60)) minutes, so Kestrel stopped sharing your screen." : reason?.message
             notices.finish(message)

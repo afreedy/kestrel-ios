@@ -6,9 +6,16 @@ protocol MacBrainServing: AnyObject, Sendable {
     func warm(rules: String) async
     func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error>
     func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply
+    func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse
     func models() async -> [ModelChoice]
     func explain(_ error: Error) -> String
     func close()
+}
+
+extension MacBrainServing {
+    func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse {
+        HandoffResponse(ok: false, reason: "unavailable", id: handoff.id)
+    }
 }
 
 /// Faults raised before the bridge protocol itself is reached.
@@ -212,7 +219,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         keyFile.deletingLastPathComponent().appendingPathComponent("handoff")
     }
 
-    /// Whether paired iPhones and iPads may hand a task over to this Mac. Off by default.
+    /// Whether tasks may move between this Mac and paired iPhones or iPads. Off by default.
     var handoffEnabled: Bool {
         (try? String(contentsOf: handoffSetting, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines) == "on"
@@ -255,7 +262,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     }
 
     func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse {
-        try await HandoffClient.send(handoff, through: ensureBridge())
+        guard handoffEnabled else { return HandoffResponse(ok: false, reason: "disabled", id: handoff.id) }
+        return try await HandoffClient.send(handoff, through: ensureBridge())
     }
 
     /// Something other than a call needs the bridge.

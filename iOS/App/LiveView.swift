@@ -100,7 +100,12 @@ struct LiveView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 8) {
                     header.padding(.horizontal, 24)
-                    if settled, !guided, let new = news.banner {
+                    if settled, !guided, let offer = model.handoffOffer {
+                        HandoffBanner(offer: offer, open: model.acceptHandoff) {
+                            withAnimation(reduced ? nil : .smooth(duration: 0.32)) { model.dismissHandoff() }
+                        }
+                        .padding(.horizontal, 16)
+                    } else if settled, !guided, let new = news.banner {
                         UpdateBanner(release: new, open: { sheet = .update }) {
                             withAnimation(reduced ? nil : .smooth(duration: 0.32)) { news.dismiss() }
                         }
@@ -190,6 +195,10 @@ struct LiveView: View {
             else { return }
             pendingCheck = false
             model.checkConnection()
+        }
+        .task(id: settled && !guided && scene == .active && sheet == nil && !showTest) {
+            guard settled, !guided, scene == .active, sheet == nil, !showTest else { return }
+            model.checkHandoff()
         }
         .onChange(of: CallRequest.shared.asked != nil && scene == .active, initial: true) { _, waiting in
             if waiting, let action = CallRequest.shared.take() { Task { await pressed(action) } }

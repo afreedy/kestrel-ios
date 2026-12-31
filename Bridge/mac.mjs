@@ -250,11 +250,18 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
       } else if (ask.kind === 'handoff') {
         if (!handoff) throw new Error('service');
         const body = JSON.parse(ask.messages?.[0]?.text || '{}');
+        const fromMain = !outside && who.kind === 'main';
         if (body.op === 'status') {
           say({ text: JSON.stringify(handoff.status()) });
         } else if (body.op === 'send') {
-          const result = await handoff.send(body.handoff, { fromDeviceId: who.id ?? who.kind, signal });
+          const result = await handoff.send(body.handoff, { fromDeviceId: who.id ?? who.kind, fromMain, signal });
           if (!signal.aborted) say({ text: JSON.stringify(result) });
+        } else if (body.op === 'pending') {
+          say({ text: JSON.stringify(handoff.pending({ target: body.target })) });
+        } else if (body.op === 'claim') {
+          say({ text: JSON.stringify(handoff.claim({ id: body.id, target: body.target })) });
+        } else if (body.op === 'cancel') {
+          say({ text: JSON.stringify(handoff.cancel({ id: body.id, target: body.target })) });
         } else {
           throw new Error('service');
         }
@@ -373,7 +380,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const used = () => { if (app) tell({ used: true }); };
   // The door that faces the internet. The same `door`, so a question used at one can't be used again at the other.
   let outer, server;
-  const handoff = handoffBroker(folder, { log: line => log(`handoff: ${line}`) });
+  const handoff = handoffBroker(folder, { hasDevices: () => devices.list().length > 0, log: line => log(`handoff: ${line}`) });
   const openOuter = (at = 0) => outer ??= new Promise((go, no) => {
     const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, handoff, devices, ready });
     facing.on('error', error => { outer = undefined; no(error); });

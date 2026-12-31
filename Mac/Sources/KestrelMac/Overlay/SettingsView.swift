@@ -215,10 +215,10 @@ struct SettingsView: View {
                     settingsCard(title: "Device handoff") {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Continue tasks from iPhone & iPad")
+                                Text("Continue tasks across Mac, iPhone & iPad")
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(MacFlightPalette.ink)
-                                Text("Off by default. Lets a paired iPhone or iPad hand a task to this Mac when Kestrel is open and your Mac is unlocked.")
+                                Text("Off by default. Lets you hand tasks back and forth between this Mac and a paired iPhone or iPad.")
                                     .font(.system(size: 12))
                                     .foregroundStyle(MacFlightPalette.detail)
                                     .fixedSize(horizontal: false, vertical: true)

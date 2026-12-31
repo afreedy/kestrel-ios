@@ -125,19 +125,22 @@ With Shared memory on, iPhone and iPad exchange learned moves and exact routes t
 
 ## Device handoff (early POC)
 
-Say “continue on my Mac”, “finish this on my Mac” or “do this on my Mac” during a call on your iPhone or iPad, and Kestrel packages the task, hands it to Kestrel on your Mac, and carries on there without making you repeat yourself.
+Move an active task back and forth between your paired iPhone or iPad and your Mac without repeating yourself:
+
+- **iPhone or iPad → Mac:** Say “continue on my Mac”, “finish this on my Mac” or “do this on my Mac” during a call. Kestrel packages the task, hands it to Kestrel on your Mac, and starts there as soon as the Mac confirms receipt.
+- **Mac → iPhone or iPad:** Say “continue on my phone”, “finish this on my iPhone” or “hand this off to my iPad” during a Mac call. Kestrel queues the task on your Mac’s bridge and stops on the Mac. Open Kestrel on that iPhone or iPad and tap the **Continue from your Mac** banner — or start Kestrel right away with Talk, the Action button, or Control Center — and once you approve screen sharing, Kestrel claims the task and picks up where your Mac left off.
 
 1. On your Mac, open Kestrel’s **Settings** and turn on **Device handoff**. It is off by default because a paired phone or iPad can start actions on your Mac once it is on.
 2. Pair your iPhone or iPad under **iPhone & iPad** if you haven’t already. It works on the same Wi-Fi and away from home when **Use it away from home** is on.
-3. Keep Kestrel open on your Mac, with the Mac awake and unlocked.
+3. For **iPhone/iPad → Mac**, keep Kestrel open on your Mac, with the Mac awake and unlocked. For **Mac → iPhone/iPad**, open Kestrel on the target device within 10 minutes to claim it.
 
 How it works:
 
-- **Moves the task, not the screen.** The iPhone sends your request, recent conversation as text, completed steps, remaining steps, any uncertain steps and useful visible details (links, names, dates, choices). Screenshots and passwords stay behind; the Mac takes its own fresh screenshot.
-- **One active device at a time.** Ownership moves only after Kestrel on the Mac confirms it received and claimed the task. If the Mac is locked, busy, missing permissions, closed, or unreachable, nothing is lost and Kestrel stays on your phone and tells you why.
+- **Moves the task, not the screen.** The source device sends your request, recent conversation as text, completed steps, remaining steps, any uncertain steps and useful visible details (links, names, dates, choices). Screenshots and passwords stay behind; the receiving device takes its own fresh screenshot.
+- **One active device at a time.** On iPhone/iPad → Mac, ownership moves only after the Mac confirms it claimed the task; if the Mac is locked, busy, missing permissions, closed, or unreachable, Kestrel stays on your phone and tells you why. On Mac → iPhone/iPad, the Mac queues the package and stops listening while the target device claims it atomically once screen sharing begins.
 - **Ephemeral and single-use.** Handoff packages live in memory only, expire after 10 minutes, and can only be claimed once.
 
-This early proof of concept covers **iPhone/iPad → Mac** only. Mac → iPhone/iPad and Windows handoff are planned next.
+This early proof of concept covers **iPhone/iPad ↔ Mac**. Windows handoff is planned next.
 
 ## What is shared
 

@@ -122,16 +122,23 @@ export function normalizeHandoff(raw, { now = Date.now, ttl = handoffLife } = {}
 }
 
 /**
- * Coordinates single-use, expiring task handoffs between a paired phone/iPad
- * and the local Kestrel desktop app.
- *
- * Ownership transfers only after the destination confirms receipt (`reply` with
- * `accept: true`), preventing both split-brain execution and dropped tasks.
+ * Coordinates single-use, expiring task handoffs between the owner's paired devices:
+ * - iPhone/iPad -> Mac: live two-phase claim via the local desktop watcher (`reply`).
+ * - Mac -> iPhone/iPad: ephemeral in-memory queue (`pending` peek, atomic `claim`, `cancel`),
+ *   since iOS suspends Kestrel between calls and requires explicit owner approval to share screen.
  */
-export function handoffBroker(folder, { now = Date.now, ttl = handoffLife, ackTimeout = defaultAckTimeout, log = () => {} } = {}) {
+export function handoffBroker(folder, {
+  now = Date.now,
+  ttl = handoffLife,
+  ackTimeout = defaultAckTimeout,
+  hasDevices = () => true,
+  log = () => {},
+} = {}) {
   const setting = join(folder, 'handoff');
   /** @type {Map<string, { handoff: object, fromDeviceId: string, expiresAtMs: number, resolve: (value: object) => void, timer: ReturnType<typeof setTimeout> | null }>} */
   const pending = new Map();
+  /** @type {Map<string, { handoff: object, expiresAtMs: number }>} target ('phone' | 'ipad') -> queued handoff */
+  const queued = new Map();
   /** @type {Map<string, number>} id -> expiry ms (kept until expiry to block replay) */
   const consumed = new Map();
   /** @type {Map<string, number>} id -> expiry ms (caller disconnected before destination replied) */
@@ -150,6 +157,11 @@ export function handoffBroker(folder, { now = Date.now, ttl = handoffLife, ackTi
         entry.resolve({ ok: false, reason: 'expired', id });
       }
     }
+    for (const [target, entry] of queued) {
+      if (entry.expiresAtMs <= t) {
+        queued.delete(target);
+      }
+    }
     for (const [id, exp] of consumed) {
       if (exp <= t) consumed.delete(id);
     }
@@ -162,7 +174,7 @@ export function handoffBroker(folder, { now = Date.now, ttl = handoffLife, ackTi
     enabled,
     status() {
       prune();
-      return { enabled: enabled(), watcherReady: watcher !== null, pending: pending.size };
+      return { enabled: enabled(), watcherReady: watcher !== null, pending: pending.size, queued: queued.size };
     },
     /** Registers the single local desktop app watcher. A newer watcher replaces an older one. */
     watch(push, signal, onReplaced = () => {}) {
@@ -183,14 +195,27 @@ export function handoffBroker(folder, { now = Date.now, ttl = handoffLife, ackTi
       return cleanup;
     },
     /**
-     * Submits a task handoff and waits for the local Mac app to claim or reject it.
-     * Returns `{ ok: true, status: 'claimed', id, target }` only once ownership transferred.
+     * Submits a task handoff:
+     * - target === 'mac': waits for the local Mac app to claim or reject it.
+     * - target === 'phone' | 'ipad': queues in memory for pickup by that paired device (local Mac only).
      */
-    async send(rawHandoff, { fromDeviceId = 'unknown', signal } = {}) {
+    async send(rawHandoff, { fromDeviceId = 'unknown', fromMain = false, signal } = {}) {
       prune();
       if (!enabled()) return { ok: false, reason: 'disabled' };
       const handoff = normalizeHandoff(rawHandoff, { now, ttl });
       if (!handoff) return { ok: false, reason: 'invalid' };
+      if (handoff.target === 'phone' || handoff.target === 'ipad') {
+        if (!fromMain) return { ok: false, reason: 'forbidden', id: handoff.id };
+        if (!hasDevices()) return { ok: false, reason: 'no_devices', id: handoff.id };
+        const alreadyQueued = [...queued.values()].some(item => item.handoff.id === handoff.id);
+        if (consumed.has(handoff.id) || alreadyQueued) {
+          return { ok: false, reason: 'consumed', id: handoff.id };
+        }
+        const expiresAtMs = Math.min(handoff.expiresAt * 1000, now() + ttl);
+        queued.set(handoff.target, { handoff, expiresAtMs });
+        log(`queued ${handoff.id} -> ${handoff.target}`);
+        return { ok: true, status: 'queued', id: handoff.id, target: handoff.target };
+      }
       if (handoff.target !== 'mac') return { ok: false, reason: 'unsupported' };
       if (consumed.has(handoff.id) || pending.has(handoff.id)) {
         return { ok: false, reason: 'consumed', id: handoff.id };
@@ -231,6 +256,73 @@ export function handoffBroker(folder, { now = Date.now, ttl = handoffLife, ackTi
           finish({ ok: false, reason: 'unavailable', id: handoff.id });
         }
       });
+    },
+    /** Non-destructive peek for a paired iPhone or iPad to show a pickup banner. */
+    pending({ target } = {}) {
+      prune();
+      if (!enabled()) return { ok: false, reason: 'disabled', handoff: null };
+      if (target !== 'phone' && target !== 'ipad') return { ok: false, reason: 'invalid', handoff: null };
+      const entry = queued.get(target);
+      return { ok: true, handoff: entry ? entry.handoff : null };
+    },
+    /** Atomic single-use claim by a paired iPhone or iPad once its call is live. */
+    claim({ id, target } = {}) {
+      prune();
+      if (!enabled()) return { ok: false, reason: 'disabled', ...(isID(id) ? { id } : {}) };
+      let matchedTarget = null;
+      let entry = null;
+      if (id !== undefined && id !== null && id !== '') {
+        if (!isID(id)) return { ok: false, reason: 'invalid' };
+        for (const [t, item] of queued) {
+          if (item.handoff.id === id && (!target || t === target)) {
+            matchedTarget = t;
+            entry = item;
+            break;
+          }
+        }
+        if (!entry) {
+          if (consumed.has(id)) return { ok: false, reason: 'consumed', id };
+          return { ok: false, reason: 'expired', id };
+        }
+      } else {
+        if (target !== 'phone' && target !== 'ipad') return { ok: false, reason: 'invalid' };
+        entry = queued.get(target);
+        matchedTarget = target;
+        if (!entry) return { ok: false, reason: 'none' };
+      }
+      queued.delete(matchedTarget);
+      consumed.set(entry.handoff.id, entry.expiresAtMs);
+      log(`claimed ${entry.handoff.id} -> ${matchedTarget}`);
+      try { watcher?.push({ event: 'claimed', id: entry.handoff.id, target: matchedTarget }); } catch {}
+      return { ok: true, status: 'claimed', id: entry.handoff.id, target: matchedTarget, handoff: entry.handoff };
+    },
+    /** Dismisses a queued handoff so it will not reappear or auto-claim later. */
+    cancel({ id, target } = {}) {
+      prune();
+      if (!enabled()) return { ok: false, reason: 'disabled' };
+      if (id !== undefined && id !== null && id !== '') {
+        if (!isID(id)) return { ok: false, reason: 'invalid' };
+        for (const [t, item] of queued) {
+          if (item.handoff.id === id && (!target || t === target)) {
+            queued.delete(t);
+            consumed.set(id, item.expiresAtMs);
+            log(`dismissed ${id}`);
+            return { ok: true, status: 'cancelled', id };
+          }
+        }
+        return { ok: true, status: 'cancelled', id };
+      }
+      if (target === 'phone' || target === 'ipad') {
+        const item = queued.get(target);
+        if (item) {
+          queued.delete(target);
+          consumed.set(item.handoff.id, item.expiresAtMs);
+          log(`dismissed ${item.handoff.id}`);
+          return { ok: true, status: 'cancelled', id: item.handoff.id };
+        }
+        return { ok: true, status: 'cancelled' };
+      }
+      return { ok: false, reason: 'invalid' };
     },
     /**
      * Local desktop app confirms (`accept: true`) or rejects (`accept: false`) a pending handoff.

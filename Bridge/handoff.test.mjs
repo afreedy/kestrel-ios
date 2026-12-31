@@ -240,6 +240,99 @@ test('handoffBroker enforces opt-in, two-phase claim, single-use, rejection, can
   assert.equal(broker.status().watcherReady, false);
 });
 
+test('handoffBroker queues Mac -> phone/iPad handoffs with target isolation, single-use claim, cancel, no_devices, and TTL expiry', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'kestrel-handoff-queue-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  let clock = 1_800_000_000_000;
+  let paired = false;
+  const broker = handoffBroker(dir, {
+    now: () => clock,
+    ttl: 600_000,
+    ackTimeout: 250,
+    hasDevices: () => paired,
+  });
+
+  const makeToDevice = (target = 'phone', overrides = {}) => makeHandoff({
+    sourceDevice: 'Mac',
+    sourceApp: 'com.apple.Safari',
+    target,
+    createdAt: Math.floor(clock / 1000),
+    expiresAt: Math.floor(clock / 1000) + 600,
+    ...overrides,
+  });
+
+  // 1. Off by default blocks send, pending, claim, and cancel.
+  const first = makeToDevice('phone');
+  assert.deepEqual(await broker.send(first, { fromMain: true }), { ok: false, reason: 'disabled' });
+  assert.deepEqual(broker.pending({ target: 'phone' }), { ok: false, reason: 'disabled', handoff: null });
+  assert.deepEqual(broker.claim({ target: 'phone' }), { ok: false, reason: 'disabled' });
+  assert.deepEqual(broker.cancel({ id: first.id }), { ok: false, reason: 'disabled' });
+
+  writeFileSync(join(dir, 'handoff'), 'on');
+
+  // 2. Remote device cannot queue a phone/iPad handoff; Mac needs at least one paired device.
+  assert.deepEqual(await broker.send(first, { fromDeviceId: 'iphone-1', fromMain: false }), { ok: false, reason: 'forbidden', id: first.id });
+  assert.deepEqual(await broker.send(first, { fromMain: true }), { ok: false, reason: 'no_devices', id: first.id });
+
+  // 3. Pair a device and watch on Mac; Mac queues for phone.
+  paired = true;
+  const watchEvents = [];
+  const watchAbort = new AbortController();
+  broker.watch(event => watchEvents.push(event), watchAbort.signal);
+
+  assert.deepEqual(await broker.send(first, { fromMain: true }), { ok: true, status: 'queued', id: first.id, target: 'phone' });
+  assert.equal(broker.status().queued, 1);
+
+  // 4. Strict iPhone vs iPad target isolation and non-destructive pending peek.
+  assert.deepEqual(broker.pending({ target: 'ipad' }), { ok: true, handoff: null });
+  const peek1 = broker.pending({ target: 'phone' });
+  const peek2 = broker.pending({ target: 'phone' });
+  assert.equal(peek1.ok, true);
+  assert.equal(peek1.handoff?.id, first.id);
+  assert.equal(peek2.handoff?.id, first.id);
+
+  // Wrong target cannot claim a phone handoff by id.
+  assert.deepEqual(broker.claim({ id: first.id, target: 'ipad' }), { ok: false, reason: 'expired', id: first.id });
+
+  // 5. Atomic single-use claim by id consumes queue and notifies Mac watcher.
+  const claimed = broker.claim({ id: first.id, target: 'phone' });
+  assert.equal(claimed.ok, true);
+  assert.equal(claimed.status, 'claimed');
+  assert.equal(claimed.target, 'phone');
+  assert.equal(claimed.handoff?.id, first.id);
+  assert.equal(broker.status().queued, 0);
+  assert.deepEqual(broker.pending({ target: 'phone' }), { ok: true, handoff: null });
+  assert.deepEqual(watchEvents.at(-1), { event: 'claimed', id: first.id, target: 'phone' });
+
+  // Replaying claim or re-sending the same id is refused.
+  assert.deepEqual(broker.claim({ id: first.id, target: 'phone' }), { ok: false, reason: 'consumed', id: first.id });
+  assert.deepEqual(await broker.send(first, { fromMain: true }), { ok: false, reason: 'consumed', id: first.id });
+
+  // 6. Auto-claim without an id (e.g. Action Button / Control Center start).
+  const second = makeToDevice('phone');
+  assert.equal((await broker.send(second, { fromMain: true })).status, 'queued');
+  const autoClaimed = broker.claim({ target: 'phone' });
+  assert.equal(autoClaimed.ok, true);
+  assert.equal(autoClaimed.handoff?.id, second.id);
+  assert.deepEqual(broker.claim({ target: 'phone' }), { ok: false, reason: 'none' });
+
+  // 7. Dismiss/cancel clears the queue and blocks subsequent claim.
+  const third = makeToDevice('phone');
+  assert.equal((await broker.send(third, { fromMain: true })).status, 'queued');
+  assert.deepEqual(broker.cancel({ id: third.id, target: 'phone' }), { ok: true, status: 'cancelled', id: third.id });
+  assert.deepEqual(broker.pending({ target: 'phone' }), { ok: true, handoff: null });
+  assert.deepEqual(broker.claim({ id: third.id, target: 'phone' }), { ok: false, reason: 'consumed', id: third.id });
+
+  // 8. TTL expiry clears unclaimed queued handoff after 10 minutes.
+  const fourth = makeToDevice('ipad');
+  assert.equal((await broker.send(fourth, { fromMain: true })).status, 'queued');
+  clock += 601_000;
+  assert.deepEqual(broker.pending({ target: 'ipad' }), { ok: true, handoff: null });
+  assert.deepEqual(broker.claim({ id: fourth.id, target: 'ipad' }), { ok: false, reason: 'expired', id: fourth.id });
+  watchAbort.abort();
+});
+
 test('encrypted bridge routes phone -> Mac handoff, blocks remote watch/reply, and works over away door', { timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'kestrel-bridge-handoff-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -311,12 +404,50 @@ test('encrypted bridge routes phone -> Mac handoff, blocks remote watch/reply, a
   assert.deepEqual(JSON.parse(phoneOutcome[0].text), { ok: true, status: 'claimed', id: pkg.id, target: 'Test Mac' });
   assert.deepEqual(phoneOutcome[1], { done: true });
 
+  // Mac -> iPhone handoff over the encrypted bridge (with Away pickup + remote queue blocking).
+  const toPhone = makeHandoff({ sourceDevice: 'Mac', target: 'phone', goal: 'Send dinner time to Alex in Messages' });
+  const badRemoteQueue = await awayPhoneClient.openStream({
+    kind: 'handoff',
+    messages: [{ owner: true, text: JSON.stringify({ op: 'send', handoff: toPhone }) }],
+  }).collect();
+  assert.deepEqual(JSON.parse(badRemoteQueue[0].text), { ok: false, reason: 'forbidden', id: toPhone.id });
+
+  const macQueue = await macClient.openStream({
+    kind: 'handoff',
+    messages: [{ owner: true, text: JSON.stringify({ op: 'send', handoff: toPhone }) }],
+  }).collect();
+  assert.deepEqual(JSON.parse(macQueue[0].text), { ok: true, status: 'queued', id: toPhone.id, target: 'phone' });
+
+  const awayPeek = await awayPhoneClient.openStream({
+    kind: 'handoff',
+    messages: [{ owner: true, text: JSON.stringify({ op: 'pending', target: 'phone' }) }],
+  }).collect();
+  assert.equal(JSON.parse(awayPeek[0].text).handoff.id, toPhone.id);
+
+  const awayClaim = await awayPhoneClient.openStream({
+    kind: 'handoff',
+    messages: [{ owner: true, text: JSON.stringify({ op: 'claim', id: toPhone.id, target: 'phone' }) }],
+  }).collect();
+  const claimedPayload = JSON.parse(awayClaim[0].text);
+  assert.equal(claimedPayload.ok, true);
+  assert.equal(claimedPayload.status, 'claimed');
+  assert.equal(claimedPayload.handoff.goal, 'Send dinner time to Alex in Messages');
+
+  const macClaimedNotice = JSON.parse((await watchStream.next()).value.text);
+  assert.deepEqual(macClaimedNotice, { event: 'claimed', id: toPhone.id, target: 'phone' });
+
+  const replayClaim = await awayPhoneClient.openStream({
+    kind: 'handoff',
+    messages: [{ owner: true, text: JSON.stringify({ op: 'claim', id: toPhone.id, target: 'phone' }) }],
+  }).collect();
+  assert.deepEqual(JSON.parse(replayClaim[0].text), { ok: false, reason: 'consumed', id: toPhone.id });
+
   // Swift <-> Node cross-wire verification when Tests/Flight/Plan.sh runs this suite.
   const swiftClient = process.env.KESTREL_SWIFT_TEST_CLIENT;
   if (swiftClient) {
     const pairLink = `mobiledive://mac?h=127.0.0.1&p=${localPort}&k=${phoneKeyB64}&i=${mainKey.toString('base64url')}`;
-    const swiftOut = new Promise((resolve, reject) => {
-      execFile(swiftClient, ['--handoff', 'send', 'Book SQ638 on Mac'], {
+    const runSwift = args => new Promise((resolve, reject) => {
+      execFile(swiftClient, args, {
         env: { ...process.env, KESTREL_TEST_PAIR: pairLink },
         timeout: 8_000,
       }, (err, stdout, stderr) => {
@@ -324,6 +455,8 @@ test('encrypted bridge routes phone -> Mac handoff, blocks remote watch/reply, a
         else resolve(stdout.trim());
       });
     });
+
+    const swiftOut = runSwift(['--handoff', 'send', 'Book SQ638 on Mac']);
 
     const swiftIncomingFrame = await watchStream.next();
     const swiftIncoming = JSON.parse(swiftIncomingFrame.value.text);
@@ -337,5 +470,17 @@ test('encrypted bridge routes phone -> Mac handoff, blocks remote watch/reply, a
     }).collect();
 
     assert.equal(await swiftOut, 'claimed:Swift-Verified Mac');
+
+    // Now test Mac -> Swift iOS pending + claim cross-wire.
+    const swiftPkg = makeHandoff({ sourceDevice: 'Mac', target: 'phone', goal: 'Continue in Messages on iPhone' });
+    const queuedSwift = await macClient.openStream({
+      kind: 'handoff',
+      messages: [{ owner: true, text: JSON.stringify({ op: 'send', handoff: swiftPkg }) }],
+    }).collect();
+    assert.equal(JSON.parse(queuedSwift[0].text).status, 'queued');
+
+    assert.equal(await runSwift(['--handoff', 'pending', 'phone']), 'pending:Continue in Messages on iPhone');
+    assert.equal(await runSwift(['--handoff', 'claim', 'phone']), 'claimed:Continue in Messages on iPhone');
+    assert.equal(await runSwift(['--handoff', 'claim', 'phone']), 'none');
   }
 });

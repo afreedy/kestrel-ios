@@ -86,28 +86,48 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
     @MainActor static func handoffBridgeClient() async throws {
         let env = ProcessInfo.processInfo.environment, act = CommandLine.arguments[2], words = CommandLine.arguments[3]
         let pair = try MacPair(env["KESTREL_TEST_PAIR"]!)
-        guard act == "send" else { exit(2) }
-        let draft = TaskHandoff.Draft(
-            target: .mac,
-            summary: words,
-            goal: words,
-            done: ["Opened Safari on iPhone"],
-            left: ["Complete checkout on Mac"],
-            details: ["URL: https://example.com/flight"]
-        )
-        let pkg = TaskHandoff.build(
-            from: draft,
-            sourceDevice: "iPhone",
-            requests: [words],
-            history: [.init(owner: true, "The owner says: \(words)\nThe screen now:")],
-            recordedSteps: [.init(action: "Tap Continue", status: .unsure, note: "SENT, NOT CONFIRMED")]
-        )
-        let res = try await HandoffClient.send(pkg, through: pair)
-        if res.ok {
-            print("\(res.status ?? "claimed"):\(res.target ?? "")")
-        } else {
-            print("err:\(res.reason ?? "unknown")")
-            exit(1)
+        switch act {
+        case "send":
+            let draft = TaskHandoff.Draft(
+                target: .mac,
+                summary: words,
+                goal: words,
+                done: ["Opened Safari on iPhone"],
+                left: ["Complete checkout on Mac"],
+                details: ["URL: https://example.com/flight"]
+            )
+            let pkg = TaskHandoff.build(
+                from: draft,
+                sourceDevice: "iPhone",
+                requests: [words],
+                history: [.init(owner: true, "The owner says: \(words)\nThe screen now:")],
+                recordedSteps: [.init(action: "Tap Continue", status: .unsure, note: "SENT, NOT CONFIRMED")]
+            )
+            let res = try await HandoffClient.send(pkg, through: pair)
+            if res.ok {
+                print("\(res.status ?? "claimed"):\(res.target ?? "")")
+            } else {
+                print("err:\(res.reason ?? "unknown")")
+                exit(1)
+            }
+        case "pending":
+            let target = TaskHandoff.Target.parse(words, default: .phone) ?? .phone
+            let res = try await HandoffClient.pending(for: target, through: pair)
+            if res.ok, let handoff = res.handoff {
+                print("pending:\(handoff.goal)")
+            } else {
+                print("none")
+            }
+        case "claim":
+            let target = TaskHandoff.Target.parse(words, default: .phone) ?? .phone
+            let res = try await HandoffClient.claim(target: target, through: pair)
+            if res.ok, let handoff = res.handoff {
+                print("claimed:\(handoff.goal)")
+            } else {
+                print(res.reason ?? "none")
+            }
+        default:
+            exit(2)
         }
     }
 
@@ -120,6 +140,8 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(refused(#"{"do":"handoff"}"#) != nil, "handoff needs summary or goal")
         check(refused(#"{"do":"handoff","target":"toaster","summary":"x"}"#) != nil, "invalid handoff target is refused")
         check(PlanPrompt.rules().contains("\"do\":\"handoff\""), "PlanPrompt teaches the handoff step")
+        check(TaskHandoff.macRules.contains("\"target\":\"phone\""), "macRules teaches Mac -> phone/iPad handoff")
+        check(TaskHandoff.Target.parse(nil, default: .phone) == .phone, "Target.parse supports custom fallback")
 
         let pkg = TaskHandoff.build(
             from: draft,
@@ -141,6 +163,21 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(prompt.contains("HANDOFF FROM IPHONE") && prompt.contains("UNCERTAIN STEPS") && prompt.contains("Tap Send"), "continuation prompt flags uncertain steps")
         check(HandoffResponse(ok: false, reason: "disabled").userMessage.contains("off on your Mac"), "clear disabled message")
         check(HandoffResponse(ok: false, reason: "locked").userMessage.contains("locked"), "clear locked message")
+
+        let macToPhone = TaskHandoff.build(
+            from: TaskHandoff.Draft(target: .phone, summary: "Message Alex about dinner", goal: "Open Messages and text Alex 7:30"),
+            sourceDevice: "Mac",
+            requests: ["Check calendar", "Continue on my phone"],
+            history: [.init(owner: false, #"{"do":"url","url":"https://example.com"}"#)],
+            recordedSteps: [.init(action: "Click Send", status: .unsure, note: "not confirmed")]
+        )
+        let phonePrompt = macToPhone.continuationPrompt()
+        check(phonePrompt.contains("HANDOFF FROM MAC") && phonePrompt.contains("verify on this iPhone"), "Mac -> iPhone continuation prompt targets iPhone")
+        check(macToPhone.conversation.first?.text == "open https://example.com", "Mac url step preserved in text history")
+        check(HandoffResponse(ok: true, status: "queued", target: "phone").userMessage(for: .phone).contains("Ready on your iPhone"), "queued message names iPhone")
+        check(HandoffResponse(ok: true, status: "queued", target: "ipad").userMessage(for: .ipad).contains("Ready on your iPad"), "queued message names iPad")
+        check(HandoffResponse(ok: false, reason: "no_devices").userMessage(for: .phone).contains("No iPhone or iPad is paired"), "no_devices message explains pairing")
+        check(HandoffResponse(ok: false, reason: "disabled").userMessage(for: .phone).contains("Turn on Device handoff in Kestrel Settings first"), "Mac disabled message is local")
     }
 
     /// Stands in for the Mac.

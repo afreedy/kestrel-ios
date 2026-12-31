@@ -6,6 +6,7 @@ import Testing
 @MainActor private final class HandoffFakeBody: MacBodyControl {
     var onPoint: ((CGPoint, MacPointing) -> Void)?
     var ran = [MacStep]()
+    var nextOutcome: ((MacStep) -> MacOutcome)?
     var acceptsLocalCommands = true
 
     static func makeLook(app: String = "Finder", window: String? = "Desktop") -> MacLook {
@@ -19,13 +20,15 @@ import Testing
     func look() async throws -> MacLook { Self.makeLook() }
     func run(_ step: MacStep) async -> MacOutcome {
         ran.append(step)
-        return .did("ok")
+        return nextOutcome?(step) ?? .did("ok")
     }
 }
 
 private final class HandoffFakeBrain: MacBrainServing, @unchecked Sendable {
     private let lock = NSLock()
     var turns = [ModelTurn]()
+    var sentHandoffs = [TaskHandoff]()
+    var handoffReply: ((TaskHandoff) -> HandoffResponse)?
     var handler: ((ModelTurn, Int) -> AsyncThrowingStream<String, Error>)?
 
     func warm(rules: String) async {}
@@ -42,6 +45,14 @@ private final class HandoffFakeBrain: MacBrainServing, @unchecked Sendable {
             feed.yield(#"{"do":"done","text":"Opened Safari and continued your flight search."}"# + "\n")
             feed.finish()
         }
+    }
+
+    func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse {
+        let reply = lock.withLock { () -> ((TaskHandoff) -> HandoffResponse)? in
+            sentHandoffs.append(handoff)
+            return handoffReply
+        }
+        return reply?(handoff) ?? HandoffResponse(ok: true, status: "queued", target: handoff.target.rawValue, id: handoff.id)
     }
 
     func memory(_ ask: SharedMemory.Ask) async throws -> SharedMemory.Reply { .init(on: true, facts: []) }
@@ -318,5 +329,169 @@ private func unusedLocalPort() throws -> UInt16 {
         let afterOff = try await HandoffClient.send(sampleHandoff(), through: phonePair)
         #expect(afterOff.ok == false)
         #expect(afterOff.reason == "disabled")
+    }
+
+    @Test func macStepAndPromptSupportPhoneAndIpadHandoff() throws {
+        let toPhone = try MacStep.read(#"{"do":"handoff","target":"phone","summary":"Text Alex about dinner","goal":"Send Alex 7:30 in Messages","done":["Checked calendar"],"left":["Open Messages","Send text"],"details":["Contact: Alex"]}"#)
+        #expect(toPhone.ends && !toPhone.acts)
+        #expect(toPhone.told == "Hand off to iPhone")
+        guard case .handoff(let phoneDraft) = toPhone.act else {
+            Issue.record("Expected .handoff step")
+            return
+        }
+        #expect(phoneDraft.target == .phone)
+        #expect(phoneDraft.details == ["Contact: Alex"])
+
+        let toIpad = try MacStep.read(#"{"do":"handoff","target":"ipad","summary":"Continue reading notes"}"#)
+        #expect(toIpad.told == "Hand off to iPad")
+        if case .handoff(let ipadDraft) = toIpad.act {
+            #expect(ipadDraft.target == .ipad)
+        } else {
+            Issue.record("Expected .handoff step for iPad")
+        }
+
+        // Omitting target on Mac defaults to .phone (never back to .mac).
+        let defaultTarget = try MacStep.read(#"{"do":"handoff","summary":"Continue on mobile"}"#)
+        if case .handoff(let fallbackDraft) = defaultTarget.act {
+            #expect(fallbackDraft.target == .phone)
+        } else {
+            Issue.record("Expected .handoff default target")
+        }
+
+        #expect(throws: MacStep.Refused.self) {
+            _ = try MacStep.read(#"{"do":"handoff"}"#)
+        }
+        #expect(throws: MacStep.Refused.self) {
+            _ = try MacStep.read(#"{"do":"handoff","target":"fridge","summary":"x"}"#)
+        }
+        #expect(MacPrompt.rules().contains("DEVICE HANDOFF"))
+        #expect(MacPrompt.rules().contains(#""target":"phone""#))
+    }
+
+    @Test func macCallHandsOffToPhonePreservingUncertainStepsAndStaysOnFailure() async throws {
+        let state = CallState()
+        let brain = HandoffFakeBrain()
+        let body = HandoffFakeBody()
+        let voice = HandoffFakeVoice()
+        body.acceptsLocalCommands = false
+        body.nextOutcome = { step in
+            if case .click = step.act { return .unsure("Sent, but Submit wasn't confirmed.") }
+            return .did("ok")
+        }
+
+        brain.handler = { _, index in
+            AsyncThrowingStream { feed in
+                if index == 0 {
+                    feed.yield(#"{"do":"click","on":"Submit","expect":"Sent"}"# + "\n")
+                } else {
+                    feed.yield(#"{"do":"handoff","target":"phone","summary":"Finish messaging Alex","goal":"Open Messages and confirm with Alex","done":["Checked calendar"],"left":["Open Messages on iPhone"],"details":["Contact: Alex"]}"# + "\n")
+                }
+                feed.finish()
+            }
+        }
+        // First attempt: handoff disabled -> Mac explains and keeps the call alive.
+        brain.handoffReply = { HandoffResponse(ok: false, reason: "disabled", id: $0.id) }
+
+        let call = MacCall(body: body, state: state, brain: brain, ears: HandoffFakeEars(), voice: voice, handoffCloseDelay: 0)
+        await call.start()
+        defer { call.hangUp() }
+
+        call.say("Submit this form and continue on my phone")
+        #expect(await waitFor(timeout: 3) { state.reply.contains("Turn on Device handoff") })
+        #expect(state.phase != .idle, "Failed handoff must keep the Mac call active")
+        #expect(brain.sentHandoffs.count == 1)
+
+        // Second attempt: handoff succeeds -> queues package with deterministic .unsure step and closes Mac call.
+        brain.handoffReply = { HandoffResponse(ok: true, status: "queued", target: $0.target.rawValue, id: $0.id) }
+        call.say("Try handing off to my phone again")
+        #expect(await waitFor(timeout: 3) { state.phase == .idle && state.reply.contains("Ready on your iPhone") })
+        #expect(brain.sentHandoffs.count == 2)
+        let queued = try #require(brain.sentHandoffs.last)
+        #expect(queued.sourceDevice == "Mac")
+        #expect(queued.target == .phone)
+        #expect(queued.unsure.contains { $0.contains("Click Submit") }, "Deterministic uncertain Mac step must carry over")
+        #expect(voice.spoken.last?.contains("Ready on your iPhone") == true)
+    }
+
+    @Test func macBrainEndToEndMacToPhoneQueuePendingClaimAndIpadIsolationOverRealBridge() async throws {
+        let port = try unusedLocalPort()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-handoff-m2p-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let keyFile = tempDir.appendingPathComponent("bridge.json")
+        let brain = MacBrain(port: port, keyFile: keyFile, hostMemory: true, idleLife: 60)
+        defer { brain.shutdown() }
+
+        func makeMacToDevice(_ target: TaskHandoff.Target) -> TaskHandoff {
+            TaskHandoff.build(
+                from: TaskHandoff.Draft(
+                    target: target,
+                    summary: "Finish booking dinner on \(target.displayName)",
+                    goal: "Open Messages and text Alex dinner is at 7:30",
+                    done: ["Checked Calendar on Mac"],
+                    left: ["Send message to Alex"],
+                    details: ["Contact: Alex", "Time: 7:30 PM"]
+                ),
+                sourceDevice: "Mac",
+                sourceApp: "com.apple.iCal",
+                requests: ["Check Friday evening", "Continue on my \(target.displayName)"],
+                history: [.init(owner: true, "The owner says: Check Friday evening\nThe screen now:")],
+                recordedSteps: [.init(action: "Open Calendar", status: .done)]
+            )
+        }
+
+        // 1. Handoff off -> MacBrain refuses locally.
+        let disabledRes = try await brain.sendHandoff(makeMacToDevice(.phone))
+        #expect(disabledRes.ok == false)
+        #expect(disabledRes.reason == "disabled")
+
+        // 2. Handoff on, but no paired devices yet -> bridge returns no_devices.
+        try await brain.setHandoff(true)
+        let noDevicesRes = try await brain.sendHandoff(makeMacToDevice(.phone))
+        #expect(noDevicesRes.ok == false)
+        #expect(noDevicesRes.reason == "no_devices")
+
+        // 3. Pair an iPhone -> Mac queues handoff for iPhone.
+        let pairingLink = try await brain.pairingLink()
+        let phonePair = try await MacPair(pairingLink).traded(id: "iphone-m2p-1", name: "Test iPhone")
+
+        let toPhone = makeMacToDevice(.phone)
+        let queuedRes = try await brain.sendHandoff(toPhone)
+        #expect(queuedRes.ok == true)
+        #expect(queuedRes.status == "queued")
+        #expect(queuedRes.target == "phone")
+
+        // 4. Strict iPad vs iPhone isolation: iPad sees nothing; iPhone sees it non-destructively.
+        let ipadPeek = try await HandoffClient.pending(for: .ipad, through: phonePair)
+        #expect(ipadPeek.ok == true)
+        #expect(ipadPeek.handoff == nil)
+
+        let peek1 = try await HandoffClient.pending(for: .phone, through: phonePair)
+        let peek2 = try await HandoffClient.pending(for: .phone, through: phonePair)
+        #expect(peek1.ok == true)
+        #expect(peek1.handoff?.id == toPhone.id)
+        #expect(peek2.handoff?.id == toPhone.id)
+
+        // 5. Atomic single-use claim by iPhone returns full handoff; replay fails with consumed.
+        let claimed = try await HandoffClient.claim(id: toPhone.id, target: .phone, through: phonePair)
+        #expect(claimed.ok == true)
+        #expect(claimed.status == "claimed")
+        #expect(claimed.handoff?.goal == toPhone.goal)
+        #expect(claimed.handoff?.details == toPhone.details)
+
+        let replay = try await HandoffClient.claim(id: toPhone.id, target: .phone, through: phonePair)
+        #expect(replay.ok == false)
+        #expect(replay.reason == "consumed")
+
+        let afterClaimPeek = try await HandoffClient.pending(for: .phone, through: phonePair)
+        #expect(afterClaimPeek.handoff == nil)
+
+        // 6. Queue another handoff and cancel/dismiss it from iPhone.
+        let second = makeMacToDevice(.phone)
+        #expect((try await brain.sendHandoff(second)).ok == true)
+        let cancelled = try await HandoffClient.cancel(id: second.id, target: .phone, through: phonePair)
+        #expect(cancelled.ok == true)
+        #expect((try await HandoffClient.pending(for: .phone, through: phonePair)).handoff == nil)
     }
 }

@@ -250,7 +250,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
                     PreciseText.shared.warm()
                     if isAsk {
                         // Spoken replies stay off in `--ask` without modifying the owner's `speak` default.
-                        return MacCall(body: MacBody(), state: state, brain: brain, voice: SilentVoice())
+                        return MacCall(body: MacBody(), state: state, brain: brain, voice: SilentVoice(), handoffCloseDelay: 0)
                     }
                     VoiceStore.shared.hush()
                     VoiceStore.shared.warm()

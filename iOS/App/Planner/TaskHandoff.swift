@@ -1,8 +1,8 @@
 import Foundation
 
-/// A single-use, expiring task package that moves an active task from one Kestrel
-/// device to another (starting with iPhone/iPad -> Mac). Moves the task's intent,
-/// progress, uncertainties, and useful details — never screenshots or passwords.
+/// A single-use, expiring task package that moves an active task between the owner's
+/// paired Kestrel devices (iPhone/iPad <-> Mac). Moves the task's intent, progress,
+/// uncertainties, and useful details — never screenshots or passwords.
 struct TaskHandoff: Codable, Equatable, Sendable {
     static let currentVersion = 1
     static let defaultTTLSeconds = 600
@@ -19,13 +19,13 @@ struct TaskHandoff: Codable, Equatable, Sendable {
             }
         }
 
-        static func parse(_ raw: String?) -> Target? {
+        static func parse(_ raw: String?, default fallback: Target = .mac) -> Target? {
             guard let cleaned = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !cleaned.isEmpty else {
-                return .mac
+                return fallback
             }
             switch cleaned {
             case "mac", "macbook", "computer", "desktop", "laptop": return .mac
-            case "phone", "iphone": return .phone
+            case "phone", "iphone", "mobile": return .phone
             case "ipad", "tablet": return .ipad
             case "windows", "pc": return .windows
             default: return nil
@@ -90,6 +90,17 @@ struct TaskHandoff: Codable, Equatable, Sendable {
         - Emit handoff as the final line of your plan with no actions after it.
         """
 
+    /// Prompt rules for the Mac planner so natural phrasing ("continue on my phone",
+    /// "finish this on my iPhone", "hand this off to my iPad") packages the active task cleanly.
+    static let macRules = """
+        DEVICE HANDOFF
+        {"do":"handoff","target":"phone","summary":"Finish messaging Alex about dinner at 7:30.","goal":"Open Messages on iPhone and send Alex the dinner time 7:30 at Ramen House","done":["Checked calendar for Friday evening"],"left":["Open Messages on iPhone","Send Alex the dinner time"],"unsure":[],"details":["Contact: Alex","Time: Friday 7:30 PM","Place: Ramen House"],"caveat":"Any unsaved draft in a Mac app won't carry over."}
+        - Use handoff when the owner asks to continue, finish, move, or do a task on their iPhone, phone, or iPad (for example "continue on my phone", "finish this on my iPhone", "hand this off to my iPad", or "do this on my phone"). Set "target" to "phone" for iPhone/phone or "ipad" for iPad.
+        - Put completed steps in "done", remaining steps in "left", and any step whose outcome is uncertain in "unsure". Include useful visible details from the screen or conversation (URLs, names, dates, search queries, choices) in "details" so the iPhone or iPad can pick up without repeating questions. Put anything stuck on this Mac (a local file, unsaved draft, or Mac-only app) in "caveat".
+        - Never put passwords, passcodes, card numbers, or verification codes in a handoff.
+        - Emit handoff as the final line of your plan with no actions after it.
+        """
+
     static func sanitize(_ text: String, limit: Int) -> String {
         let stripped = text.unicodeScalars.filter { scalar in
             scalar == "\n" || scalar == "\t" || scalar.value >= 0x20
@@ -143,10 +154,16 @@ struct TaskHandoff: Codable, Equatable, Sendable {
                     return words.isEmpty ? nil : "\(act): \(words)"
                 case "open":
                     return (obj["app"] as? String).map { "open \($0)" }
-                case "tap":
-                    return (obj["on"] as? String).map { "tap \($0)" }
+                case "url":
+                    return (obj["url"] as? String).map { "open \($0)" }
+                case "tap", "click":
+                    return (obj["on"] as? String).map { "\(act) \($0)" }
                 case "type":
                     return (obj["text"] as? String).map { "type \"\($0.prefix(60))\"" }
+                case "keys":
+                    return (obj["keys"] as? String).map { "press \($0)" }
+                case "menu":
+                    return (obj["path"] as? [String]).flatMap(\.last).map { "choose \($0)" }
                 default:
                     return nil
                 }
@@ -255,7 +272,7 @@ struct TaskHandoff: Codable, Equatable, Sendable {
         }
         let allUnsure = Self.cleanList(unsure + deterministicUnsure)
         if !allUnsure.isEmpty {
-            lines.append("UNCERTAIN STEPS (verify on this Mac BEFORE repeating or submitting):")
+            lines.append("UNCERTAIN STEPS (verify on this \(target.displayName) BEFORE repeating or submitting):")
             for item in allUnsure { lines.append("- \(item)") }
         }
         if !left.isEmpty {
@@ -295,30 +312,41 @@ struct HandoffResponse: Codable, Equatable, Sendable {
     var target: String?
     var id: String?
 
-    /// Plain-English explanation shown/spoken on the source device when handoff does not transfer.
-    var userMessage: String {
+    /// Plain-English explanation shown/spoken on the source device after a handoff attempt.
+    var userMessage: String { userMessage(for: .mac) }
+
+    func userMessage(for destination: TaskHandoff.Target) -> String {
+        let deviceName = destination.displayName
         if ok {
-            return target.map { "Handed off to \($0)." } ?? "Handed off to your Mac."
+            if status == "queued" {
+                return "Ready on your \(deviceName). Open Kestrel there to pick it up."
+            }
+            return target.map { "Handed off to \($0)." } ?? "Handed off to your \(deviceName)."
         }
         switch reason {
         case "disabled":
-            return "Device handoff is off on your Mac. Turn it on in Kestrel Settings there, so I stayed here."
+            if destination == .mac {
+                return "Device handoff is off on your Mac. Turn it on in Kestrel Settings there, so I stayed here."
+            }
+            return "Device handoff is off. Turn on Device handoff in Kestrel Settings first."
+        case "no_devices":
+            return "No iPhone or iPad is paired to this Mac yet. Pair one in Settings first."
         case "locked":
-            return "Your Mac is locked, so I stayed here."
+            return "Your \(deviceName) is locked, so I stayed here."
         case "busy":
-            return "Kestrel is already busy on your Mac, so I stayed here."
+            return "Kestrel is already busy on your \(deviceName), so I stayed here."
         case "permissions":
-            return "Kestrel on your Mac needs Screen Recording and Accessibility permissions before taking over, so I stayed here."
+            return "Kestrel on your \(deviceName) needs Screen Recording and Accessibility permissions before taking over, so I stayed here."
         case "unavailable":
-            return "Kestrel isn’t open on your Mac right now, so I stayed here."
+            return "Kestrel isn’t open on your \(deviceName) right now, so I stayed here."
         case "unpaired":
             return "This device isn’t paired to a Mac yet. Pair it in Settings first."
         case "timeout", "unreachable":
-            return "Your Mac didn’t answer in time, so I stayed here."
-        case "unsupported":
+            return "Your \(deviceName) didn’t answer in time, so I stayed here."
+        case "unsupported", "forbidden":
             return "Handoff to that device isn’t supported yet, so I stayed here."
         default:
-            return "Couldn’t hand that off to your Mac, so I stayed here."
+            return "Couldn’t hand that off to your \(deviceName), so I stayed here."
         }
     }
 }
@@ -327,11 +355,29 @@ struct HandoffStatus: Codable, Equatable, Sendable {
     var enabled: Bool
     var watcherReady: Bool
     var pending: Int
+    var queued: Int?
+}
+
+struct HandoffPendingResponse: Codable, Equatable, Sendable {
+    var ok: Bool
+    var reason: String?
+    var handoff: TaskHandoff?
+}
+
+struct HandoffClaimResponse: Codable, Equatable, Sendable {
+    var ok: Bool
+    var status: String?
+    var reason: String?
+    var id: String?
+    var target: String?
+    var handoff: TaskHandoff?
 }
 
 struct HandoffEvent: Codable, Equatable, Sendable {
     var event: String
     var enabled: Bool?
+    var id: String?
+    var target: String?
     var handoff: TaskHandoff?
 }
 
@@ -343,6 +389,20 @@ enum HandoffClient {
     }
     private struct StatusRequest: Encodable {
         let op = "status"
+    }
+    private struct PendingRequest: Encodable {
+        let op = "pending"
+        let target: TaskHandoff.Target
+    }
+    private struct ClaimRequest: Encodable {
+        let op = "claim"
+        let id: String?
+        let target: TaskHandoff.Target
+    }
+    private struct CancelRequest: Encodable {
+        let op = "cancel"
+        let id: String?
+        let target: TaskHandoff.Target?
     }
     private struct ReplyRequest: Encodable {
         let id: String
@@ -371,6 +431,39 @@ enum HandoffClient {
             }
         }
         throw ProviderFault(kind: .service, code: "handoff-status")
+    }
+
+    static func pending(for target: TaskHandoff.Target, through pair: MacPair) async throws -> HandoffPendingResponse {
+        let payload = String(decoding: try JSONEncoder().encode(PendingRequest(target: target)), as: UTF8.self)
+        let turn = ModelTurn(rules: "", messages: [.init(owner: true, payload)])
+        for try await answer in MacLink.ask(pair, kind: "handoff", turn, model: "", effort: nil) {
+            if case .text(let json) = answer {
+                return try JSONDecoder().decode(HandoffPendingResponse.self, from: Data(json.utf8))
+            }
+        }
+        throw ProviderFault(kind: .service, code: "handoff-pending")
+    }
+
+    static func claim(id: String? = nil, target: TaskHandoff.Target, through pair: MacPair) async throws -> HandoffClaimResponse {
+        let payload = String(decoding: try JSONEncoder().encode(ClaimRequest(id: id, target: target)), as: UTF8.self)
+        let turn = ModelTurn(rules: "", messages: [.init(owner: true, payload)])
+        for try await answer in MacLink.ask(pair, kind: "handoff", turn, model: "", effort: nil) {
+            if case .text(let json) = answer {
+                return try JSONDecoder().decode(HandoffClaimResponse.self, from: Data(json.utf8))
+            }
+        }
+        throw ProviderFault(kind: .service, code: "handoff-claim")
+    }
+
+    static func cancel(id: String? = nil, target: TaskHandoff.Target? = nil, through pair: MacPair) async throws -> HandoffResponse {
+        let payload = String(decoding: try JSONEncoder().encode(CancelRequest(id: id, target: target)), as: UTF8.self)
+        let turn = ModelTurn(rules: "", messages: [.init(owner: true, payload)])
+        for try await answer in MacLink.ask(pair, kind: "handoff", turn, model: "", effort: nil) {
+            if case .text(let json) = answer {
+                return try JSONDecoder().decode(HandoffResponse.self, from: Data(json.utf8))
+            }
+        }
+        throw ProviderFault(kind: .service, code: "handoff-cancel")
     }
 
     static func watch(through pair: MacPair) -> AsyncThrowingStream<HandoffEvent, Error> {
