@@ -12,11 +12,13 @@ import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
+import { SkillStore } from './skills.mjs';
+import { Peer } from './peer.mjs';
 import { signIns } from './signin.mjs';
 import { Accounts, antigravityAccounts, claudeAccounts, codexAccounts } from './accounts.mjs';
 
 const makers = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
-const known = ['allowance', 'key', 'busy', 'model', 'account'];
+const known = ['allowance', 'key', 'busy', 'model', 'account', 'link', 'unreachable'];
 
 /** An app started from the taskbar may not have the folders a terminal has. */
 export function locate(name, extra, path = process.env.PATH ?? '') {
@@ -32,7 +34,7 @@ export function programs() {
 }
 
 /** Answers one line at a time through `say`. */
-export function desk(engines, say, memory, sign) {
+export function desk(engines, say, memory, sign, skills, peer) {
   const running = new Map();
   const pick = ask => {
     const [name, ...rest] = String(ask.model ?? '').split(':'), model = rest.join(':');
@@ -71,6 +73,17 @@ export function desk(engines, say, memory, sign) {
       if (!memory) throw new Error('service');
       tell({ text: memory(ask.text) });
     },
+    async skills(ask, tell) {
+      if (!skills) throw new Error('service');
+      tell({ text: skills.exchange(ask.text) });
+      // What another computer learned is there for the next request.
+      peer?.soon();
+    },
+    /** `link` joins the computer with the main copy, `off` leaves it, and neither asks how it is going. */
+    async peer(ask, tell) {
+      if (!peer) throw new Error('service');
+      tell({ text: JSON.stringify(ask.off ? peer.unlink() : ask.link ? await peer.link(ask.link) : peer.state) });
+    },
     async warm(ask) {
       const { engine, model, account } = pick(ask);
       (await engine.engine(account)).warm?.({ rules: String(ask.rules ?? ''), model, effort: ask.effort });
@@ -104,8 +117,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     antigravity: new Accounts(antigravityAccounts, options => new Antigravity(options)),
   };
   const sign = signIns(engines);
-  const end = () => { sign.close(); for (const engine of Object.values(engines)) engine.close(); process.exit(0); };
-  const answer = desk(engines, body => process.stdout.write(JSON.stringify(body) + '\n'), sharedMemory(process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'AppData/Local/Kestrel/Phone')), sign);
+  const folder = process.env.KESTREL_BRIDGE_FOLDER || join(homedir(), 'AppData/Local/Kestrel/Phone');
+  const skills = new SkillStore(folder, { changed: () => peer.soon() }), peer = new Peer(folder, skills);
+  peer.soon(0);
+  const end = () => { sign.close(); peer.close(); skills.close(); for (const engine of Object.values(engines)) engine.close(); process.exit(0); };
+  const answer = desk(engines, body => process.stdout.write(JSON.stringify(body) + '\n'), sharedMemory(folder), sign, skills, peer);
   createInterface({ input: process.stdin }).on('line', answer).on('close', end);
   process.stdout.on('error', end);
   for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);
