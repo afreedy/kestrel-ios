@@ -14,3 +14,14 @@ import Testing
         }
     }
 }
+
+@Test func sketchesUseCurvesAndSeparateContours() throws {
+    let step = try MacStep.read(#"{"do":"draw","shape":"sketch","path":"M20,10 L200 200 H600 V800 Z M300 320 Q500 350 510 300 C620 520 800 640 900 420"}"#)
+    guard case .draw(.sketch(let sketch)) = step.act else { Issue.record("Missing sketch"); return }
+    #expect(sketch.segments.count == 8)
+    #expect(!step.acts)
+    #expect(MacDrawing.guidanceOnly("Draw me a cat"))
+    for path in ["M 1 3", "M1 2 Q 50 10", "M0 0 L1001 2", "M1 2 L-10 20", "L20 20", "M1 2 Z 5 6"] {
+        #expect(throws: MacStep.Refused.self) { try MacSketch(path) }
+    }
+}

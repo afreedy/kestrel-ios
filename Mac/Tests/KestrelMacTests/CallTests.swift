@@ -39,6 +39,10 @@ import Testing
         return Self.makeLook()
     }
 
+    func annotate(_ drawing: MacDrawing, in look: MacLook?) async -> MacOutcome {
+        await run(MacStep(act: .draw(drawing)))
+    }
+
     func run(_ step: MacStep) async -> MacOutcome {
         ran.append(step)
         if let runHandler { return await runHandler(step) }
@@ -196,6 +200,70 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
 // MARK: - MacCall Tests
 
 @Suite @MainActor struct CallTests {
+    @Test func spokenVisualRequestUsesThePictureAndRequiresInk() async {
+        let state = CallState(), brain = FakeBrain(), body = FakeBody(), ears = FakeEars()
+        body.acceptsLocalCommands = true
+        brain.handler = { _, index in
+            if index == 0 { return FakeBrain.lines([#"{"do":"done","text":"Circled it."}"#]) }
+            return FakeBrain.lines([#"{"do":"draw","shape":"circle","from":[350,253],"to":[390,321]}"#, #"{"do":"done"}"#])
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: FakeVoice())
+        await call.start()
+        defer { call.hangUp() }
+        ears.emit("Circle the sun image.", final: true)
+        #expect(await waitUntil(timeout: 2) { !body.ran.isEmpty })
+        #expect(brain.turns.count == 2)
+        #expect(brain.turns.first?.messages.last?.image != nil)
+        #expect(state.reply != "Circled it.")
+        guard case .draw(.area(.circle, _)) = body.ran.first?.act else {
+            Issue.record("The sun thumbnail needs a visual region, not a text lookup.")
+            return
+        }
+    }
+
+    @Test func missingLiteralLabelFallsBackToVision() async {
+        let state = CallState(), brain = FakeBrain(), body = FakeBody()
+        body.acceptsLocalCommands = true
+        body.runHandler = { step in
+            if case .draw(.target) = step.act { return .held("No match") }
+            return .did("Marked")
+        }
+        brain.handler = { _, _ in FakeBrain.lines([#"{"do":"draw","shape":"highlight","from":[100,100],"to":[200,200]}"#, #"{"do":"done"}"#]) }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        await call.start()
+        defer { call.hangUp() }
+        call.say("Highlight the sun")
+        #expect(await waitUntil(timeout: 2) { body.ran.count == 2 })
+        #expect(brain.turns.count == 1)
+    }
+
+    @Test func explicitDrawingUsesNoPlanner() async {
+        let state = CallState(), brain = FakeBrain(), body = FakeBody()
+        body.acceptsLocalCommands = true
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        await call.start()
+        defer { call.hangUp() }
+        call.say("Circle the Save button")
+        #expect(await waitUntil { state.steps == 1 })
+        #expect(body.ran.map(\.act) == [.draw(.target(.circle, .init(words: "save")))])
+        #expect(brain.turns.isEmpty)
+    }
+
+    @Test func guidanceRefusesClickAndCanDrawOnTheNextPlan() async {
+        let state = CallState(), brain = FakeBrain(), body = FakeBody()
+        brain.handler = { _, index in
+            index == 0
+                ? FakeBrain.lines([#"{"do":"click","on":"Save"}"#])
+                : FakeBrain.lines([#"{"do":"draw","shape":"circle","on":"Save"}"#, #"{"do":"answer","text":"Click the circled button."}"#])
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        await call.start()
+        defer { call.hangUp() }
+        call.say("Show me where to save")
+        #expect(await waitUntil { state.reply == "Click the circled button." })
+        #expect(body.ran.map(\.act) == [.draw(.target(.circle, .init(words: "Save")))])
+    }
+
     @Test func remembersInAnyWordsAndTellsTheModelNextTime() async {
         let body = FakeBody(), brain = FakeBrain()
         brain.facts = [MemoryFact(id: "a1", text: "The test word is Thor.")]

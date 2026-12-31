@@ -23,6 +23,7 @@ struct AXSnapshot: Sendable {
     var nodes: [AXNode]
     var windowTitle: String?
     var focusLabel: String?
+    var secureBoxes: [CGRect] = []
 }
 
 struct AXFocusInfo: Sendable {
@@ -208,6 +209,7 @@ enum MacAX {
 
         // Menu bar titles and any open menu attached to them.
         var nodes = [AXNode]()
+        var secureBoxes = [CGRect]()
         if ProcessInfo.processInfo.systemUptime < deadline, let menuBar = copyElement(app, kAXMenuBarAttribute) {
             for item in copyElements(menuBar, kAXChildrenAttribute).prefix(24) {
                 if ProcessInfo.processInfo.systemUptime >= deadline { break }
@@ -268,6 +270,7 @@ enum MacAX {
             let isSecure = isSecureField(el: el, role: role, subrole: subrole)
             if let rect, let visible = clipFrame(rect, to: effectiveClip),
                let box = MacScreen.toFraction(visible, on: displayBounds) {
+                if isSecure { secureBoxes.append(box) }
                 if let node = buildNode(
                     el: el, role: role, subrole: subrole, title: title, desc: desc,
                     placeholder: placeholder, enabled: enabled, selected: selected,
@@ -305,7 +308,7 @@ enum MacAX {
             }
         }
 
-        return AXSnapshot(nodes: nodes, windowTitle: windowTitle, focusLabel: focusLabel)
+        return AXSnapshot(nodes: nodes, windowTitle: windowTitle, focusLabel: focusLabel, secureBoxes: secureBoxes)
     }
 
     private static func makeNode(_ el: AXUIElement, displayBounds: CGRect, forceControl: Bool = false) -> AXNode? {
@@ -386,6 +389,15 @@ enum MacAX {
     }
 
     // MARK: Actions & Queries
+
+    static func annotationStillMatches(_ old: AXNode, displayBounds: CGRect) async -> Bool {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let fresh = makeNode(old.ref.raw, displayBounds: displayBounds)
+                cont.resume(returning: fresh?.item == old.item && fresh?.secure == old.secure)
+            }
+        }
+    }
 
     static func supportsPress(_ ref: AXElementRef) -> Bool {
         var names: CFArray?
