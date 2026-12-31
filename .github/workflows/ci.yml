@@ -24,6 +24,29 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    outputs:
+      mac: ${{ steps.plan.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # A pull request's merge commit and main before it.
+          fetch-depth: 2
+
+      - name: Decide whether the Mac jobs are needed
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Tools/needs-mac.py
+
   hygiene:
     name: Hygiene
     runs-on: ubuntu-latest
@@ -126,15 +149,16 @@ jobs:
             GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null .
           done
 
-  # GitHub has few of these Macs and cancels a job that waits 15 minutes for one,
-  # so everything for the iPhone shares one job.
+  # GitHub has few of these Macs and cancels a job that waits 15 minutes for one, so
+  # everything for the iPhone shares one job, and retry-macs.yml asks again.
   ios-app:
     name: iOS app
+    needs: [plan]
+    if: ${{ needs.plan.outputs.mac == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
-      FLIGHT_FETCH_LOCKED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -145,7 +169,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Run host, route and Bridge tests
-        run: make test
+        run: bash Tools/apple-checks.sh host
 
       - name: Install XcodeGen, Rust and the Metal compiler
         run: |
@@ -154,33 +178,21 @@ jobs:
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - name: Build Kestrel.ipa as a release does
-        # See "Windows package" for the home folder.
-        run: |
-          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
-          IPA=1 HOME="$(dirname "$GITHUB_WORKSPACE")" bash Tools/personal.sh
+        run: bash Tools/apple-checks.sh ipa
 
-      - name: Prepare the native library and project
-        run: bash Tools/prepare.sh
-
-      # Every target, including the VPN extension that the .ipa leaves out.
       - name: Build the app and both extensions
-        run: |
-          xcodebuild -project build/TestFlight/src/MobileDive.xcodeproj -scheme MobileDive -configuration Debug \
-            -destination generic/platform=iOS -derivedDataPath build/ci CODE_SIGNING_ALLOWED=NO build >build/app.log 2>&1 \
-            || { grep -E 'error:|BUILD FAILED' build/app.log | sort -u | head -40; exit 1; }
-          app=build/ci/Build/Products/Debug-iphoneos/MobileDive.app
-          test -d "$app/PlugIns/MobileDiveRoute.appex" && test -d "$app/PlugIns/DiveControls.appex"
+        run: bash Tools/apple-checks.sh app
 
       - name: Compile the UI tests
-        run: bash Tests/Flight/run.sh --build
+        run: bash Tools/apple-checks.sh ui
 
       - name: Run native tests
-        run: |
-          cargo fetch --locked --manifest-path build/TestFlight/engine/RoamRun/RoamRunDevice/Cargo.toml
-          make extended
+        run: bash Tools/apple-checks.sh native
 
   mac-app:
     name: Mac app
+    needs: [plan]
+    if: ${{ needs.plan.outputs.mac == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 45
     env:
@@ -195,27 +207,29 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Run Mac tests
-        working-directory: Mac
-        # One at a time: many of them wait on the clock, and this machine has three cores.
-        run: swift test --no-parallel
+        run: bash Tools/apple-checks.sh mac-tests
 
       - name: Build Kestrel.app
         run: |
           xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
-          bash Mac/Tools/bundle.sh
+          bash Tools/apple-checks.sh mac-app
 
   # The one check that main requires. A new job only counts once it is listed here,
   # and Tools/hygiene-check.py fails if one is missing.
   all-checks:
     name: All checks
     if: ${{ always() }}
-    needs: [hygiene, bridge, windows-tests, windows-package, away, ios-app, mac-app]
+    needs: [plan, hygiene, bridge, windows-tests, windows-package, away, ios-app, mac-app]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Fail unless every job passed
+      - name: Fail unless every job passed, or Plan left out the Macs
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
-          jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null
+          jq -e '
+            (.plan.result == "success" and .plan.outputs.mac == "false") as $no_mac
+            | length > 0 and all(to_entries[]; .value.result == "success"
+                or ($no_mac and .value.result == "skipped" and (.key == "ios-app" or .key == "mac-app")))
+          ' <<<"$NEEDS" >/dev/null

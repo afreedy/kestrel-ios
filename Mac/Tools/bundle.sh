@@ -116,19 +116,20 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign with the first Apple Development identity when available, otherwise ad hoc.
+# Sign with the first Apple Development identity when available, otherwise ad hoc. ADHOC=1 never looks for one.
 if [[ "${RELEASE:-0}" == 1 ]]; then
     read -r IDENTITY CHAIN <<<"$(bash "$MAC_DIR/Tools/identity.sh")"
     codesign --force --sign "$IDENTITY" --keychain "$CHAIN" --identifier "io.github.afreedy.kestrel.mac" --timestamp=none "$APP_DIR"
     codesign --verify --strict "$APP_DIR"
     echo "Bundled: $APP_DIR"; exit
 fi
-IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ { print $2; exit }')"
+IDENTITY=""
+[[ "${ADHOC:-0}" == 1 ]] || IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development/ { print $2; exit }')"
 if [[ -n "$IDENTITY" ]]; then
     echo "Signing with: $IDENTITY"
     codesign --force --sign "$IDENTITY" --identifier "io.github.afreedy.kestrel.mac" --timestamp=none "$APP_DIR"
 else
-    echo "No Apple Development identity found; signing ad hoc."
+    echo "Signing ad hoc."
     codesign --force --sign - --identifier "io.github.afreedy.kestrel.mac" "$APP_DIR"
 fi
 
