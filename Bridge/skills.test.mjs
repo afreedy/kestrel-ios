@@ -15,8 +15,14 @@ import { agent, find } from './skills-mcp.mjs';
 
 function home(t, options) {
   const folder = mkdtempSync(join(tmpdir(), 'kestrel-skills-')), store = new SkillStore(folder, options);
-  t.after(() => { store.close(); rmSync(folder, { recursive: true, force: true }); });
-  return { folder, store, ask: (body = {}) => JSON.parse(store.exchange(JSON.stringify(body))) };
+  // Windows doesn't delete a file that is open, so whatever uses the folder ends first.
+  const ends = [];
+  t.after(async () => {
+    for (const end of ends) await end();
+    store.close();
+    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
+  return { folder, store, ends, ask: (body = {}) => JSON.parse(store.exchange(JSON.stringify(body))) };
 }
 const skill = (id, more = {}) => ({ id: id.repeat(16), kind: 'task', app: 'Shopee', goal: `goal ${id}`, say: [], know: '', at: 10, gone: 0, ways: {}, ...more });
 const way = (device, tally, more = {}) => ({ how: 'Me tab, then My Purchases', steps: [], version: '', at: 10, seen: { [device.repeat(8)]: tally }, ...more });
@@ -73,9 +79,9 @@ test('a second computer pairs with the main one and both end up the same', async
   const main = home(t), other = home(t), key = Buffer.alloc(32, 9), devices = pairedDevices(main.folder);
   const server = serve(key, {}, { skills: main.store, devices }).listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => server.close());
+  main.ends.push(() => server.close());
   const peer = new Peer(other.folder, other.store);
-  t.after(() => peer.close());
+  main.ends.push(() => peer.close());
   main.store.put([skill('a'), skill('b', { ways: { mac: { ['c'.repeat(8)]: way('1', [1, 0, 0]) } } })]);
   other.store.put(Array.from({ length: 230 }, (_, i) => skill('d', { id: (i + 4096).toString(16).padStart(16, '0') })));
   other.store.put([skill('b', { ways: { mac: { ['c'.repeat(8)]: way('2', [3, 1, 0]) } } })]);
@@ -104,9 +110,9 @@ test('the PC app reaches the skills too', async t => {
 });
 
 test('another agent finds, saves and reports skills over MCP', async t => {
-  const { folder, store } = home(t);
+  const { folder, store, ends } = home(t);
   const child = spawn(process.execPath, [new URL('./skills-mcp.mjs', import.meta.url).pathname.replace(/^\/(?=[A-Z]:)/, '')], { env: { ...process.env, KESTREL_BRIDGE_FOLDER: folder }, stdio: ['pipe', 'pipe', 'ignore'] });
-  t.after(() => child.kill());
+  ends.push(async () => { if (child.exitCode === null && child.kill()) await once(child, 'exit'); });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let id = 0;
   const call = async (method, params) => { child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n'); return JSON.parse((await lines.next()).value).result; };
