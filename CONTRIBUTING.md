@@ -43,7 +43,7 @@ make test
 
 For iOS interface changes, run `make ui` (GitHub only compiles these tests) and attach simulator screenshots made with synthetic data. After `Tools/prepare.sh`, run `make extended` if you touch native Rust code or assets.
 
-GitHub Actions runs all of these on every pull request. It also builds the iPhone app with both extensions, `Kestrel.ipa`, the Mac app and `Kestrel-Windows.zip`, and compiles the UI tests. **All checks** has to pass before a merge, on a branch that is up to date with `main`. If this is your first contribution, the checks start once the maintainer approves the run.
+GitHub Actions runs all of these on every pull request, except that changes to only documentation, design or `Windows/` files skip the Mac jobs. It also builds the iPhone app with both extensions, `Kestrel.ipa`, the Mac app and `Kestrel-Windows.zip`, and compiles the UI tests. **All checks** has to pass before a merge, on a branch that is up to date with `main`. If this is your first contribution, the checks start once the maintainer approves the run. GitHub has few Macs with Xcode 27, so those jobs can wait a while. If none turns up in 15 minutes, `Retry Macs` asks again by itself.
 
 Hosted checks can't run the UI tests or use a real iPhone, so say in the pull request what you tried yourself.
 
