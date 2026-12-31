@@ -192,8 +192,11 @@ struct ModelTurn: Sendable {
         while let first = rest.first, !first.owner { rest.removeFirst() }
         // Keep an even pair alignment so assistant/user cache breakpoints stay stable.
         if rest.count % 2 == 1, rest.count > 2 { rest.removeFirst(); while let first = rest.first, !first.owner { rest.removeFirst() } }
-        guard let request, !rest.contains(request) else { return rest }
-        return [request, Message(owner: false, #"{"do":"look"}"#)] + rest
+        // What came from another device was said only once, at the start.
+        let pickup = all.last { $0.owner && $0.text.hasPrefix("HANDOFF FROM ") }
+        var pinned = [Message]()
+        for one in [pickup, request].compactMap({ $0 }) where !rest.contains(one) && !pinned.contains(one) { pinned.append(one) }
+        return pinned.flatMap { [$0, Message(owner: false, #"{"do":"look"}"#)] } + rest
     }
 }
 

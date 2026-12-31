@@ -51,28 +51,43 @@ export class Claude {
     });
     return proc;
   }
-  /** Pre-warm two processes for the active rules, model and effort. */
+  /** Pre-warm two processes for the active rules/model while keeping one warm spare for a second device (e.g. Mac <-> iPhone handoff). */
   warm({ rules, model, effort } = {}) {
     if (this.closed || !rules || !model) return;
     const wanted = JSON.stringify([rules, model, effort ?? null]);
-    this.spares = this.spares.filter(p => {
-      if (p.alive && p.for === wanted) return true;
-      p.kill();
-      return false;
-    });
-    while (this.spares.length < POOL) this.spares.push(this.start(rules, model, effort));
+    this.refill(rules, model, effort, wanted);
+  }
+  refill(rules, model, effort, wanted = JSON.stringify([rules, model, effort ?? null])) {
+    if (this.closed || !rules || !model) return;
+    const active = [];
+    const others = [];
+    let secondaryKey = null;
+    for (const p of this.spares) {
+      if (!p.alive) { p.kill(); continue; }
+      if (p.for === wanted) {
+        active.push(p);
+      } else if (secondaryKey === null || p.for === secondaryKey) {
+        if (others.length < 1) { secondaryKey = p.for; others.push(p); }
+        else p.kill();
+      } else {
+        p.kill();
+      }
+    }
+    while (active.length < POOL) active.push(this.start(rules, model, effort));
+    this.spares = [...active, ...others];
   }
   takeSpare(rules, model, effort) {
     const wanted = JSON.stringify([rules, model, effort ?? null]);
     let chosen = null;
     const kept = [];
     for (const p of this.spares) {
-      if (!p.alive || p.for !== wanted) { p.kill(); continue; }
-      if (!chosen) chosen = p; else kept.push(p);
+      if (!p.alive) { p.kill(); continue; }
+      if (p.for === wanted && !chosen) chosen = p;
+      else kept.push(p);
     }
     this.spares = kept;
     chosen ??= this.start(rules, model, effort);
-    if (!this.closed) while (this.spares.length < POOL) this.spares.push(this.start(rules, model, effort));
+    if (!this.closed) this.refill(rules, model, effort, wanted);
     return chosen;
   }
   pruneSessions() {

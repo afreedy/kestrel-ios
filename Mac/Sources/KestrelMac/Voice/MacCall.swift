@@ -17,6 +17,7 @@ import os
     private let voice: any MacVoiceSpeaking
     private let clock: () -> Double
     private let rulesProvider: () -> String
+    private let handoffCloseDelay: Double
 
     private var active = false
     private var paused = false
@@ -25,6 +26,7 @@ import os
     private var earsRefused = false
     private var callEpoch: UInt64 = 0
     private var pendingTyped: String?
+    private var pendingHandoff: TaskHandoff?
     private var heldUntil = 0.0
     private var held: Bool { paused || now < heldUntil }
     private var unheldWaiters = [(id: UInt64, cont: CheckedContinuation<Void, Never>)]()
@@ -37,6 +39,12 @@ import os
 
     /// Conversation history across requests within one call (text only; only the newest turn carries a picture).
     private(set) var history = [ModelTurn.Message]()
+    /// Deterministic step outcomes and recent requests carried into device handoffs.
+    private var recentSteps = [TaskHandoff.StepRecord]()
+    private var sessionRequests = [String]()
+    /// The handoff this call picked up. It goes along when the task moves again.
+    private var inherited: TaskHandoff?
+    private var hasContext: Bool { !history.isEmpty || !recentSteps.isEmpty || !sessionRequests.isEmpty || inherited != nil }
     private var job = [String]()
     private var recipes: RouteMemory
     private let recipeFile: URL
@@ -62,6 +70,7 @@ import os
         clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
         rules: @escaping () -> String = { MacPrompt.rules() },
         recipeFile: URL = RouteMemory.file,
+        handoffCloseDelay: Double = 2.0,
         names: @escaping @Sendable () async -> [String] = {
             let apps = await Task.detached(priority: .userInitiated) { MacApps.shared.names() }.value
             return apps + (await PeopleNames.all())
@@ -76,6 +85,7 @@ import os
         self.voice = voice ?? MacVoice()
         self.clock = clock
         self.rulesProvider = rules
+        self.handoffCloseDelay = handoffCloseDelay
         self.recipeFile = recipeFile
         self.names = names
         self.recipes = RouteMemory.load(from: recipeFile)
@@ -102,6 +112,9 @@ import os
         let myEpoch = callEpoch
         heldUntil = 0
         history = []
+        recentSteps = []
+        sessionRequests = []
+        inherited = nil
         lastScroll = nil
         job = []
         spoken = []
@@ -144,10 +157,17 @@ import os
         }
 
         // Warm the model and take an initial look concurrently while opening ears.
+        // Skip duplicate look/warm when a handoff or typed request is already queued
+        // so serve() owns the single capture without contending on CPU.
         let rules = rulesProvider()
+        let immediateWork = pendingHandoff != nil || pendingTyped != nil
         warmTask?.cancel()
         warmTask = Task { [weak self] in
             guard let self else { return }
+            if immediateWork {
+                await self.ears.prewarm()
+                return
+            }
             async let warmModel: Void = self.brain.warm(rules: rules)
             async let warmEars: Void = self.ears.prewarm()
             async let firstLook: MacLook? = try? await self.body.planningLook()
@@ -163,9 +183,14 @@ import os
             self.ears.expect(known)
         }
 
-        if let queued = pendingTyped {
+        if let queued = pendingHandoff {
+            pendingHandoff = nil
+            continueHandoff(queued)
+            await Task.yield()
+        } else if let queued = pendingTyped {
             pendingTyped = nil
             say(queued)
+            await Task.yield()
         }
 
         do {
@@ -204,6 +229,7 @@ import os
         earsRefused = false
         callEpoch &+= 1
         pendingTyped = nil
+        pendingHandoff = nil
         heldUntil = 0
         wakeUnheldWaiters()
         warmTask?.cancel(); warmTask = nil
@@ -219,6 +245,8 @@ import os
         brain.close()
         spoken.removeAll()
         job.removeAll()
+        recentSteps.removeAll()
+        sessionRequests.removeAll()
         prewarmedLook = nil
         state.phase = .idle
         state.heard = ""
@@ -242,6 +270,23 @@ import os
         let canActLocally = !ends.waiting
         ends.moved()
         begin(words, canActLocally: canActLocally)
+    }
+
+    func continueHandoff(_ handoff: TaskHandoff) {
+        if !active {
+            if state.phase == .starting { pendingHandoff = handoff }
+            return
+        }
+        guard inherited?.id != handoff.id else { return }
+        let since = sessionRequests + job.filter { !sessionRequests.contains($0) }
+        inherited = handoff
+        let label = handoff.summary.isEmpty ? handoff.goal : handoff.summary
+        state.heard = "From \(handoff.sourceDevice): \(label)"
+        voice.stop()
+        spoken.removeAll()
+        ends.moved()
+        tell(handoff.pickupAnnouncement)
+        begin(handoff.goal, promptOverride: handoff.continuationPrompt(since: since), canActLocally: false)
     }
 
     func pause() {
@@ -330,6 +375,8 @@ import os
                 spoken.removeAll()
                 voice.stop()
             }
+            // Opening the way to the phone takes a second. The rest of the sentence covers it.
+            if let target = TaskHandoff.mayLeave(for: words) { brain.prepareHandoff(to: target) }
             if work != nil, heard.pause { heldUntil = now + 1.5 }
             if heard.pause { planEarly(words) }
             return
@@ -477,6 +524,10 @@ import os
             early?.cancel(); early = nil
             return
         }
+        if let target = TaskHandoff.directTarget(for: words), target == .phone || target == .ipad, hasContext {
+            early?.cancel(); early = nil
+            return
+        }
         if work == nil, !ends.waiting, body.acceptsLocalCommands,
            !MacDrawing.guidanceOnly(words),
            MacCommand.read(words) != nil || MacRecipes.recall(words, from: recipes) != nil {
@@ -537,7 +588,7 @@ import os
     private static let dropped = ModelTurn.Message(owner: false, #"{"do":"say","text":"I stopped there, because the owner said something new."}"#)
     private typealias Trace = [(step: MacStep, outcome: MacOutcome)]
 
-    private func begin(_ words: String, canActLocally: Bool) {
+    private func begin(_ words: String, promptOverride: String? = nil, canActLocally: Bool) {
         work?.cancel()
         let before = work
         let unfinished = work == nil ? [] : job
@@ -553,7 +604,7 @@ import os
             guard !Task.isCancelled, let self, self.active else { return }
             self.paused = false
             self.body.clearDrawings()
-            await self.serve(words, during: unfinished, wasPaused: wasPaused, canActLocally: canActLocally)
+            await self.serve(words, promptOverride: promptOverride, during: unfinished, wasPaused: wasPaused, canActLocally: canActLocally)
             guard !Task.isCancelled else { return }
             self.work = nil
             self.job.removeAll()
@@ -580,8 +631,11 @@ import os
         }
         lastScroll = nil
         state.phase = .acting
-        if case .step(let step) = resolved { state.step = step.told ?? "" }
+        if case .step(let step) = resolved {
+            state.step = step.told ?? ""
+        }
         let result = await body.runLocal(resolved)
+        if case .step(let step) = resolved { recordStep(step, result) }
         if case .held = result {} else {
             lookEpoch &+= 1
             prewarmedLook = nil
@@ -596,16 +650,55 @@ import os
         return result
     }
 
+    private func recordStep(_ step: MacStep, _ outcome: MacOutcome) {
+        guard step.acts, let label = step.told else { return }
+        let status: TaskHandoff.StepStatus = switch outcome {
+        case .did, .already: .done
+        case .held: .notDone
+        case .unsure: .unsure
+        }
+        let detail = outcome.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        recentSteps.append(.init(action: label, status: status, note: detail.isEmpty ? nil : detail))
+        if recentSteps.count > 30 { recentSteps.removeFirst(recentSteps.count - 30) }
+    }
+
     private func recordLocal(_ words: String) {
         history += [.init(owner: true, MacPrompt.asked(words)), .init(owner: false, #"{"do":"done"}"#)]
         history = ModelTurn.shortened(history, keeping: nil)
     }
 
-    private func serve(_ words: String, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
-        let guidance = MacDrawing.guidanceOnly(words)
-        let requestedShape = MacDrawing.requestedShape(words)
+    private func serve(_ words: String, promptOverride: String? = nil, during unfinished: [String], wasPaused: Bool, canActLocally: Bool) async {
+        if promptOverride == nil,
+           let spoken = TaskHandoff.spoken(words),
+           spoken.target == .phone || spoken.target == .ipad,
+           hasContext {
+            early?.cancel(); early = nil
+            brain.prepareHandoff(to: spoken.target)
+            let draft = TaskHandoff.directDraft(
+                target: spoken.target,
+                requests: sessionRequests + unfinished,
+                history: history,
+                recordedSteps: recentSteps,
+                details: body.handoffContextDetails,
+                unfinished: unfinished,
+                extra: spoken.extra,
+                inherited: inherited
+            )
+            if await executeHandoff(draft, words: words, during: unfinished) || unfinished.isEmpty { return }
+            // It stays here, so what it was in the middle of goes on.
+            guard active, !Task.isCancelled else { return }
+            await serve(unfinished.last ?? words, promptOverride: MacPrompt.carryOn(unfinished), during: unfinished, wasPaused: false, canActLocally: false)
+            return
+        }
+        // A task from another device brings its own requests along.
+        if promptOverride == nil, sessionRequests.last != words {
+            sessionRequests.append(words)
+            if sessionRequests.count > 12 { sessionRequests.remove(at: 1) }
+        }
+        let guidance = promptOverride == nil && MacDrawing.guidanceOnly(words)
+        let requestedShape = promptOverride == nil ? MacDrawing.requestedShape(words) : nil
         // Explicit drawing commands work even as a follow-up or interruption.
-        if body.acceptsLocalCommands, let draw = MacDrawing.direct(words) {
+        if promptOverride == nil, body.acceptsLocalCommands, let draw = MacDrawing.direct(words) {
             early?.cancel(); early = nil
             state.phase = .acting
             state.step = draw.told ?? ""
@@ -622,7 +715,7 @@ import os
             lookEpoch &+= 1
         }
         var during = guidance ? [] : unfinished
-        var text = MacPrompt.asked(words, during: during)
+        var text = promptOverride ?? MacPrompt.asked(words, during: during)
         var completed = Trace()
         var navigator = NavigationMemory.Cursor()
         let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
@@ -661,6 +754,7 @@ import os
                 lookEpoch &+= 1
                 prewarmedLook = nil
                 guard active, !Task.isCancelled else { return }
+                recordStep(step, outcome)
                 completed.append((step, outcome))
                 if !outcome.fine { break }
                 state.steps += 1
@@ -668,8 +762,6 @@ import os
             recipes.result(words, worked: false); recipes.save(to: recipeFile)
             text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
         }
-        await notes.refresh()
-        text += notes.news(after: history)
         var kept = false, answered = false
         defer {
             if kept, !answered { history.append(Self.dropped) }
@@ -687,6 +779,10 @@ import os
         var headway = Headway(at: now), trail = Trail(), lastSteps = [String]()
         var ready = await takeEarly(words)
         early?.cancel(); early = nil
+        // Overlap shared memory refresh with the first screen capture so handoffs and fresh turns don't wait serially.
+        var notesApplied = ready != nil
+        let notesTask: Task<Void, Never>? = ready == nil ? Task { await self.notes.refresh() } : nil
+        defer { notesTask?.cancel() }
 
         while active, !Task.isCancelled {
             if await waited() { headway.rested(at: now) }
@@ -721,6 +817,11 @@ import os
                 let encodeMS = Int((now - encodeStart) * 1000)
                 Self.log.info("jpeg_encode ms=\(encodeMS, privacy: .public) bytes=\(encoded.data.count, privacy: .public) size=\(encoded.width, privacy: .public)x\(encoded.height, privacy: .public)")
                 jpegData = encoded.data
+                if let notesTask, !notesApplied {
+                    await notesTask.value
+                    notesApplied = true
+                    text += notes.news(after: history)
+                }
             }
             headway.sees()
 
@@ -798,6 +899,7 @@ import os
                 case .forget(let id): await notes.forget(id).map { .held($0) } ?? .did("")
                 default: await body.run(step)
                 }
+                recordStep(step, outcome)
                 if outcome.fine {
                     if case .draw(let drawing) = step.act, drawing.shape != .label { marked = true }
                     if case .clearDrawings = step.act { marked = false }
@@ -974,6 +1076,10 @@ import os
                     }
                     text = "The owner didn't ask to end the call."
                     continue
+                case .handoff(let draft):
+                    answered = true
+                    await executeHandoff(draft, words: words, during: during)
+                    return
                 default:
                     break
                 }
@@ -982,6 +1088,72 @@ import os
             let sent = !guidance && trace.contains { $0.step.acts }
             text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : "")
         }
+    }
+
+    /// The words on the screen, for the device taking over. A handoff doesn't wait long for them.
+    private func screenWords() async -> [String] {
+        let read = Task { (try? await body.planningLook())?.items.map(\.words) ?? [] }
+        // Whichever is first. A task group would wait for the reading even after its time is up.
+        let (first, came) = AsyncStream<[String]>.makeStream()
+        Task { came.yield(await read.value); came.finish() }
+        let late = Task { try? await Task.sleep(for: .milliseconds(250)); came.yield([]); came.finish() }
+        defer { late.cancel() }
+        for await words in first { return words }
+        return []
+    }
+
+    /// Whether another device has the task now.
+    @discardableResult private func executeHandoff(_ draft: TaskHandoff.Draft, words: String, during: [String]) async -> Bool {
+        if draft.target == .mac {
+            tell("You’re already on your Mac.")
+            return false
+        }
+        if draft.target == .windows {
+            tell(HandoffResponse(ok: false, reason: "unsupported", id: nil).userMessage(for: .windows))
+            return false
+        }
+        state.phase = .acting
+        state.step = "Hand off to \(draft.target.displayName)"
+        let package = TaskHandoff.build(
+            from: draft,
+            sourceDevice: "Mac",
+            sourceApp: body.foregroundBundle,
+            requests: sessionRequests + during + [words],
+            history: history,
+            recordedSteps: recentSteps,
+            screen: await screenWords(),
+            inherited: inherited
+        )
+        let result: HandoffResponse
+        do {
+            result = try await brain.sendHandoff(package)
+        } catch {
+            let reason = (error as? ProviderFault)?.code == "mac-slow" ? "timeout" : "unreachable"
+            result = HandoffResponse(ok: false, reason: reason, id: package.id)
+        }
+        guard active, !Task.isCancelled else { return result.ok }
+        if result.ok {
+            recentSteps.removeAll()
+            sessionRequests.removeAll()
+            muted = true
+            tell(result.userMessage(for: draft.target))
+            if voice.isSpeaking {
+                let deadline = now + 8.0
+                while active, voice.isSpeaking, now < deadline, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                if active, !Task.isCancelled, handoffCloseDelay > 0 {
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+            } else if handoffCloseDelay > 0 {
+                try? await Task.sleep(for: .seconds(handoffCloseDelay))
+            }
+            guard active, !Task.isCancelled else { return result.ok }
+            hangUp()
+        } else {
+            tell(result.userMessage(for: draft.target))
+        }
+        return result.ok
     }
 
     private func captureLook(allowPrewarmed: Bool) async -> MacLook? {
@@ -1040,6 +1212,7 @@ import os
         earsRefused = false
         callEpoch &+= 1
         pendingTyped = nil
+        pendingHandoff = nil
         wakeUnheldWaiters()
         warmTask?.cancel(); warmTask = nil
         earsTask?.cancel(); earsTask = nil
@@ -1051,6 +1224,8 @@ import os
         voice.stop()
         brain.close()
         body.onPoint = nil
+        recentSteps.removeAll()
+        sessionRequests.removeAll()
     }
 
     private var isFailed: Bool {
@@ -1089,6 +1264,7 @@ import os
         case .done: "done"
         case .ignore: "ignore"
         case .hangUp: "hangup"
+        case .handoff: "handoff"
         }
     }
 

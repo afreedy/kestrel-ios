@@ -112,6 +112,7 @@ enum RouterProbe {
     var checking=false
     @Published var readyForLogin=false
     @Published var supportStep:SupportStep = .idle
+    @Published var handoffOffer:HandoffOffer?
     // Frozen presentation states for the disposable simulator. The production
     // target does not include this file or any launch-argument handlers.
     init() {
@@ -213,6 +214,10 @@ enum RouterProbe {
         fault=nil;installedHere=true; supportStep = .idle;checked=true;readyForLogin=true
     }
     func foreground() {}
+    func checkHandoff(autoStart: Bool = true, expectedID: String? = nil) {}
+    func pickUpHandoff(id: String? = nil) {}
+    func acceptHandoff() { handoffOffer = nil; start() }
+    func dismissHandoff() { handoffOffer = nil }
     func locked() { stop() }
     func start() {
         precondition(signedIn && !signingIn && phase == .idle)

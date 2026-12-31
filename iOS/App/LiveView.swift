@@ -100,7 +100,12 @@ struct LiveView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 8) {
                     header.padding(.horizontal, 24)
-                    if settled, !guided, let new = news.banner {
+                    if settled, !guided, let offer = model.handoffOffer {
+                        HandoffBanner(offer: offer, open: model.acceptHandoff) {
+                            withAnimation(reduced ? nil : .smooth(duration: 0.32)) { model.dismissHandoff() }
+                        }
+                        .padding(.horizontal, 16)
+                    } else if settled, !guided, let new = news.banner {
                         UpdateBanner(release: new, open: { sheet = .update }) {
                             withAnimation(reduced ? nil : .smooth(duration: 0.32)) { news.dismiss() }
                         }
@@ -158,9 +163,15 @@ struct LiveView: View {
             .preferredColorScheme(.light)
         }
         .onOpenURL { url in
-            guard url.scheme == "mobiledive", url.host() == "mac" else { return }
-            link = url.absoluteString
-            sheet = .computer
+            guard url.scheme == "mobiledive" else { return }
+            if url.host() == "mac" {
+                link = url.absoluteString
+                sheet = .computer
+            } else if url.host() == "handoff" {
+                let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "id" })?.value
+                Task { await openHandoff(id: id) }
+            }
         }
         .onChange(of: setup.paired) { _, paired in
             model.pairingChanged()
@@ -190,6 +201,10 @@ struct LiveView: View {
             else { return }
             pendingCheck = false
             model.checkConnection()
+        }
+        .task(id: settled && !guided && scene == .active && sheet == nil && !showTest) {
+            guard settled, !guided, scene == .active, sheet == nil, !showTest else { return }
+            model.checkHandoff(autoStart: true)
         }
         .onChange(of: CallRequest.shared.asked != nil && scene == .active, initial: true) { _, waiting in
             if waiting, let action = CallRequest.shared.take() { Task { await pressed(action) } }
@@ -422,11 +437,27 @@ struct LiveView: View {
         afterSheet = nil
         sheet = nil
         // A page may be closing, or the last call.
-        for _ in 0..<50 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+        for _ in 0..<150 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
         }
         guard !guided, idle, page == nil, !showTest else { return }
         model.start()
+    }
+
+    /// Mac woke Kestrel remotely via `mobiledive://handoff?id=...`. Wait briefly if
+    /// launching cold, dismiss any open sheet, then pick up with zero taps.
+    private func openHandoff(id: String?) async {
+        if live {
+            model.pickUpHandoff(id: id)
+            return
+        }
+        afterSheet = nil
+        sheet = nil
+        for _ in 0..<150 where !(model.phase == .idle && UIApplication.shared.applicationState == .active) {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+        }
+        guard !guided, idle, page == nil, !showTest else { return }
+        model.pickUpHandoff(id: id)
     }
 
     private func connect() {
