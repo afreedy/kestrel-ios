@@ -7,7 +7,7 @@ public static class Prompt
     public const int PhotoQuality = 60;
 
     /// <summary>What a model gets before every request.</summary>
-    public const string Rules = Steps + "\n\n" + Notes.Rules;
+    public const string Rules = Steps + "\n\n" + Notes.Rules + "\n\n" + SkillDesk.Rules;
 
     const string Steps = """
         You run this Windows PC for its owner by voice. Given their words, the frontmost app context, and a screen picture, reply with a plan: one JSON object per line, nothing else (no fences or prose). Each line runs as soon as you finish it, so emit the first line immediately.
@@ -51,6 +51,10 @@ public static class Prompt
         - Prefer "keys" and "menu" over hunting for small toolbar buttons or nested menus. Many apps have no menu bar; use "keys" or "click" there.
         - In browsers, use "url" to go straight to known sites, or "keys":"ctrl+t" (new tab) and "keys":"ctrl+l" (address bar) then "type" with "submit":true.
         - Use "open" to start or switch apps instead of clicking the taskbar or the Start menu. Windows settings are in the app "Settings", files in "File Explorer".
+        - Closing an app's last window (alt+f4) usually quits it, but some keep running in the tray by the clock. On the empty desktop alt+f4 asks to shut down, so make sure a window is in front.
+        - A dialog blocks its window: answer it first. escape cancels it and enter takes the highlighted button.
+        - A User Account Control prompt dims the screen and only the owner can answer it. Use "ask".
+        - Windows can be on another display or minimized. "open" brings them back. win+d shows the desktop.
         - A new page or document may restore old tabs or text. Use "keys":"ctrl+n" for a fresh one when the owner wants something new.
         - Use "at" only for the current picture; on unseen screens omit "at" and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
 

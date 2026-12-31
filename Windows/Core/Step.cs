@@ -30,6 +30,8 @@ public abstract record Act
     /// <summary>For every device its owner has. Nothing on the screen changes.</summary>
     public sealed record Remember(string Text) : Act;
     public sealed record Forget(string Id) : Act;
+    /// <summary>A skill for every device, as the line it was written in.</summary>
+    public sealed record Learn(string Line) : Act;
     // These end a request.
     public sealed record Ask(string Text) : Act;
     public sealed record Answer(string Text) : Act;
@@ -111,6 +113,7 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
             case "say": act = new Act.Say(told()); break;
             case "remember": act = new Act.Remember(Cut(told(), 500)); break;
             case "forget": act = new Act.Forget(words("id") ?? throw new Refused("Give the id of the fact, or \"all\".")); break;
+            case "learn": act = words("goal") is null || words("how") is null ? throw new Refused("learn needs a goal and how.") : new Act.Learn(line); break;
             case "ask": act = new Act.Ask(told()); break;
             case "answer": act = new Act.Answer(told()); break;
             case "done": act = new Act.Done(Cut(words("text") ?? "", 4000)); break;
@@ -145,6 +148,7 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
                 Act.Clear => "Clear drawings",
                 Act.Remember => "Remember that",
                 Act.Forget => "Forget that",
+                Act.Learn => "Learn that",
                 Act.Open a => $"Open {a.App}",
                 Act.Url a => $"Open {a.Address.Host}",
                 Act.Click a => named(a.Kind switch { ClickKind.Left => "Click", ClickKind.Right => "Right-click", _ => "Double-click" }, a.On),

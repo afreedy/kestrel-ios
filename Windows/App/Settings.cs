@@ -61,6 +61,14 @@ sealed class Settings : IChoices
         set { try { Directory.CreateDirectory(Path.GetDirectoryName(memory)!); File.WriteAllText(memory, value ? "on" : "off"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
     }
 
+    /// <summary>Bridge/skills.mjs reads this file. Sharing is on unless it says off.</summary>
+    static readonly string skills = Path.Combine(Root, "Phone", "skill-sync");
+    public static bool SkillSync
+    {
+        get { try { return File.ReadAllText(skills).Trim() != "off"; } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; } }
+        set { try { Directory.CreateDirectory(Path.GetDirectoryName(skills)!); File.WriteAllText(skills, value ? "on" : "off"); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } }
+    }
+
     const string runs = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public static bool AtLogin
     {

@@ -111,18 +111,18 @@ sealed class SignInRows : StackPanel
 
 sealed class SettingsWindow : PaperWindow
 {
-    readonly Settings settings; readonly Brain brain; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly PhoneLink phone; readonly Updates updates; readonly Action<string?> renew; readonly Func<bool> inCall; readonly Action setup;
-    readonly StackPanel ai, speech, devices, memory, fresh; bool code; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
+    readonly Settings settings; readonly Brain brain; readonly SkillDesk skills; readonly HotKey hotKey; readonly ModelStore models; readonly Voice voice; readonly PhoneLink phone; readonly Updates updates; readonly Action<string?> renew; readonly Func<bool> inCall; readonly Action setup;
+    readonly StackPanel ai, speech, devices, memory, learned, fresh; bool code; PeerState? peer; string peerNote = ""; bool joining; readonly ContentControl shortcut = new() { Focusable = false }; readonly TextBlock shortcutNote; List<ModelChoice> choices = []; List<Account> accounts = []; bool loading, recording; int asked;
     protected override bool Busy => recording;
 
-    public SettingsWindow(Settings settings, Brain brain, HotKey hotKey, ModelStore models, Voice voice, PhoneLink phone, Updates updates, Action<string?> renew, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
+    public SettingsWindow(Settings settings, Brain brain, SkillDesk skills, HotKey hotKey, ModelStore models, Voice voice, PhoneLink phone, Updates updates, Action<string?> renew, Func<bool> inCall, Action setup) : base("Kestrel Settings", 516)
     {
-        (this.settings, this.brain, this.hotKey, this.models, this.voice, this.phone, this.updates, this.renew, this.inCall, this.setup) = (settings, brain, hotKey, models, voice, phone, updates, renew, inCall, setup);
+        (this.settings, this.brain, this.skills, this.hotKey, this.models, this.voice, this.phone, this.updates, this.renew, this.inCall, this.setup) = (settings, brain, skills, hotKey, models, voice, phone, updates, renew, inCall, setup);
         Head("Settings");
         var keys = Card("Shortcut"); var row = Row("Start or end a call", "Press once to start, again to end."); row.Side.Content = shortcut; keys.Children.Add(row.Row);
         shortcutNote = Kit.Text("", 12, Kit.Danger); shortcutNote.Margin = new(0, 6, 0, 0); shortcutNote.Visibility = Visibility.Collapsed; keys.Children.Add(shortcutNote); Shortcut();
         Card("AI accounts").Children.Add(new SignInRows(brain, true, all => { settings.Signed(all); accounts = all; Load(); }));
-        ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); memory = Card("Shared memory"); fresh = Card("Updates"); Ai(); Speech(); Devices(); Memory(); Fresh();
+        ai = Card("AI model"); speech = Card("Voice & startup"); devices = Card("iPhone & iPad"); memory = Card("Shared memory"); learned = Card("Learned skills"); fresh = Card("Updates"); Ai(); Speech(); Devices(); Memory(); Learned(); _ = Peer(); Fresh();
         var foot = new DockPanel { Margin = new(0, 18, 0, 0), LastChildFill = false }; var check = Kit.Quiet("Check setup…", setup); foot.Children.Add(check);
         var credit = Kit.Text("Photo: American Kestrel, CC BY 2.0", 11, Kit.Detail); credit.VerticalAlignment = VerticalAlignment.Center; DockPanel.SetDock(credit, Dock.Right); foot.Children.Add(credit); Page.Children.Add(foot);
         void changed() => Speech(); void linked() => Dispatcher.BeginInvoke(Devices); void renewed() => Dispatcher.BeginInvoke(Fresh); models.Voices.Changed += changed; models.Careful.Changed += changed; phone.Changed += linked; updates.Changed += renewed; Closed += (_, _) => { models.Voices.Changed -= changed; models.Careful.Changed -= changed; phone.Changed -= linked; updates.Changed -= renewed; if (recording) hotKey.Register(); };
@@ -246,6 +246,30 @@ sealed class SettingsWindow : PaperWindow
     {
         memory.Children.Clear(); var r = Row("Remember across your devices", "Facts you tell Kestrel go to the AI you chose with each request. Your iPhone and iPad also share what they learn here.");
         r.Side.Content = Kit.Toggle("Shared memory", Settings.SharedMemory, on => { Settings.SharedMemory = on; Dispatcher.BeginInvoke(Memory); }); memory.Children.Add(r.Row);
+    }
+
+    // MARK: Learned skills
+
+    void Learned()
+    {
+        learned.Children.Clear(); var share = Row("Share skills between your devices", "After each task Kestrel writes down what worked.");
+        share.Side.Content = Kit.Toggle("Share skills", Settings.SkillSync, on => { Settings.SkillSync = on; skills.Sync(); }); learned.Children.Add(share.Row); learned.Children.Add(Line());
+        var other = Row("Join your Mac", joining ? "Connecting…" : peerNote.Length > 0 ? peerNote : peer?.Linked == true ? peer.Trouble switch { "" => "This PC shares skills with your other computer.", "key" => "Your other computer took this PC off. Paste a new link.", "off" => "Sharing is turned off on your other computer.", _ => "Your other computer can’t be reached. Skills are shared when it’s back." } : "On the Mac, open Kestrel Settings, iPhone & iPad, and copy a link. Then paste it here.");
+        var button = peer?.Linked == true && peer.Trouble != "key" ? Kit.Quiet("Leave", () => _ = Peer(off: true)) : Kit.Quiet("Paste link", () => { string link = ""; try { link = Clipboard.GetText(); } catch (System.Runtime.InteropServices.ExternalException) { } _ = Peer(link); });
+        button.IsEnabled = !joining; other.Side.Content = button; learned.Children.Add(other.Row); learned.Children.Add(Line());
+        var all = skills.Skills; learned.Children.Add(Kit.Text(all.Count == 0 ? "Nothing yet. Skills appear here after your first task." : $"{all.Count} {(all.Count == 1 ? "skill" : "skills")}. {(skills.Waiting > 0 ? $"{skills.Waiting} still to review. " : "")}{skills.Receipts.LastOrDefault()?.Text}", 12, Kit.Detail));
+        foreach (var skill in all.Take(8))
+        {
+            var r = Row(System.Text.RegularExpressions.Regex.Replace(skill.Goal, @"\{\d\}", "…"), skill.App.Length == 0 ? "Any app" : skill.App); var forget = Kit.Quiet("Forget", () => { skills.Forget(skill.Id); Learned(); });
+            AutomationProperties.SetName(forget, $"Forget {skill.Goal}"); r.Side.Content = forget; learned.Children.Add(r.Row);
+        }
+    }
+    async Task Peer(string? link = null, bool off = false)
+    {
+        joining = link is not null; peerNote = ""; Learned();
+        try { peer = await brain.PeerAsync(link, off); skills.Sync(); await skills.Synced; }
+        catch (BrainFault e) { if (link is not null) peerNote = e.Code switch { "link" => "That isn’t a Kestrel link. Copy it again on your Mac.", "unreachable" => "Couldn’t reach your Mac. Both need the same Wi-Fi.", "key" => "That link was used or ran out. Copy a new one.", _ => "Couldn’t join. Try again." }; }
+        joining = false; Learned();
     }
 
     // MARK: Voice
