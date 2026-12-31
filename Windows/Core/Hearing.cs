@@ -16,12 +16,12 @@ public interface IRecognizer
 public sealed class SherpaRecognizer : IRecognizer, IDisposable
 {
     readonly OnlineRecognizer recognizer; OnlineStream stream; string text = "";
-    public SherpaRecognizer(string folder)
+    public SherpaRecognizer(string folder, string? encoder = null)
     {
         var c = new OnlineRecognizerConfig();
         string file(string part) => Directory.GetFiles(folder, part + "*.onnx")[0];
         c.FeatConfig.SampleRate = 16_000; c.FeatConfig.FeatureDim = 80;
-        c.ModelConfig.Transducer.Encoder = file("encoder"); c.ModelConfig.Transducer.Decoder = file("decoder"); c.ModelConfig.Transducer.Joiner = file("joiner");
+        c.ModelConfig.Transducer.Encoder = encoder ?? file("encoder"); c.ModelConfig.Transducer.Decoder = file("decoder"); c.ModelConfig.Transducer.Joiner = file("joiner");
         c.ModelConfig.Tokens = Path.Combine(folder, "tokens.txt"); c.ModelConfig.Provider = "cpu";
         // Two would spin while they wait for sound, which took most of a processor.
         c.ModelConfig.NumThreads = 1;

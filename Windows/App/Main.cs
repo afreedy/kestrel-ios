@@ -177,12 +177,19 @@ sealed class App : Application
         switch (state.Phase)
         {
             // It may have ended by itself, on a spoken goodbye.
-            case Phase.Idle: call = null; voice.Rest(); hooks.Stop(); pointer.To(null, default); overlay.Disappear(); break;
-            case Phase.Failed: voice.Rest(); hooks.Stop(); pointer.To(null, default); overlay.Appear(); break;
+            case Phase.Idle: call = null; voice.Rest(); _ = Tidy(); hooks.Stop(); pointer.To(null, default); overlay.Disappear(); break;
+            case Phase.Failed: voice.Rest(); _ = Tidy(); hooks.Stop(); pointer.To(null, default); overlay.Appear(); break;
             default:
                 overlay.Appear(); hooks.Start(); if (state.Phase != Phase.Paused && overlay.TookOver) { overlay.TookOver = false; overlay.Refresh(); }
                 pointer.To(state.Pointer, state.Pointing); break;
         }
+    }
+    CancellationTokenSource? tidying;
+    /// <summary>A call leaves a hundred megabytes of screen pictures behind. An app that then does nothing would keep them for good.</summary>
+    async Task Tidy()
+    {
+        tidying?.Cancel(); var mine = tidying = new(); try { await Task.Delay(TimeSpan.FromMinutes(1), mine.Token); } catch (OperationCanceledException) { return; }
+        if (!state.Live) await Task.Run(() => GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true));
     }
     (Phase, string, string, string) watched;
     void Watch() { var now = (state.Phase, state.Heard, state.Step, state.Reply); if (now == watched) return; watched = now; Note($"{now.Phase} | heard: {now.Heard} | step: {now.Step} | reply: {now.Reply}"); }
@@ -191,7 +198,7 @@ sealed class App : Application
     {
         if (state.Phase == Phase.Failed) { call?.HangUp(); call = null; }
         if (call is not null) return;
-        voice.Stop(); if (session is null) voice.Warm();
+        tidying?.Cancel(); voice.Stop(); if (session is null) voice.Warm();
         state.Muted = muted; overlay.TookOver = false; bool ask = session is not null;
         call = new(body, state, brain, ask ? new NoEars() : ears, ask ? new SilentVoice() : voice, Screen.Photo); start = call.StartAsync();
     }

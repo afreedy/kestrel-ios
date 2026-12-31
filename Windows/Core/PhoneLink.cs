@@ -63,6 +63,7 @@ public sealed class PhoneLink(string script, Func<string?> node) : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = Path.GetDirectoryName(script)!,
         };
+        foreach (var flag in Brain.Lean) start.ArgumentList.Add(flag);
         start.ArgumentList.Add(script); start.ArgumentList.Add("--app"); start.Environment["KESTREL_FOR"] = "phone";
         foreach (var (name, value) in Environment) start.Environment[name] = value;
         using var process = Process.Start(start)!; process.ErrorDataReceived += (_, _) => { }; process.BeginErrorReadLine();

@@ -41,7 +41,7 @@ let planned = 0;
  * `away` gives the internet address the phone is told, an empty one once it is off, or nothing. `outside` is for the door
  * that faces it. `reach` turns that address on and off.
  */
-export function serve(key, engines, { log = () => {}, used = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, devices, link, reach, sign } = {}) {
+export function serve(key, engines, { log = () => {}, used = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, devices, link, reach, sign, ready } = {}) {
   const unknown = new Set(), resting = new Map();
   let busy = 0;
   const server = createServer(socket => {
@@ -199,6 +199,8 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
     // Which account to use for each maker, by the names `accounts` gave.
     const account = name => { const id = ask.accounts && Object.hasOwn(ask.accounts, name) ? ask.accounts[name] : undefined; if (id !== undefined && !/^[a-z0-9-]{1,60}$/.test(id)) throw new Error('account'); return id; };
     try {
+      // Nothing else here runs a program that has to be looked for.
+      if (ready && ['plan', 'warm', 'models', 'accounts', 'signin', 'signout'].includes(ask.kind)) await ready;
       if (ask.kind === 'pair') {
         let about = {};
         try { about = JSON.parse(ask.messages?.[0]?.text) ?? {}; } catch {}
@@ -283,9 +285,10 @@ export const tag = key => createHmac('sha256', key).update('find').digest('hex')
 function announce(key, port) {
   // Kestrel for Windows announces it, because Windows has no command for that.
   if (process.platform === 'win32') return;
-  const child = spawn('/usr/bin/dns-sd', ['-R', tag(key), '_mobiledive._tcp', 'local', String(port)], { stdio: 'ignore' });
+  // Its input closes when this process ends, even one that was killed, and the announcement ends with it.
+  const child = spawn('/bin/sh', ['-c', '/usr/bin/dns-sd "$@" & read -r _; kill $!', 'announce', '-R', tag(key), '_mobiledive._tcp', 'local', String(port)], { stdio: ['pipe', 'ignore', 'ignore'] });
   child.on('error', () => {});
-  process.on('exit', () => child.kill());
+  child.stdin.on('error', () => {});
 }
 // Networks a PC makes for virtual machines and VPNs. A phone can't reach those.
 const inside = /vEthernet|WSL|Hyper-V|VirtualBox|VMware|Docker|Tailscale|ZeroTier|WireGuard|Bluetooth/i;
@@ -316,6 +319,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log(list.length ? list.map(one => `${one.name}  ${one.id}`).join('\n') : 'No iPhone or iPad is paired.');
     process.exit(0);
   }
+  // The app asks the owner's shell where their programs are, which takes a while, and says it in an order.
+  let found;
+  const ready = app && process.env.KESTREL_PATH === 'later' ? new Promise(go => { found = go; setTimeout(go, 9_000).unref(); }) : undefined;
+  delete process.env.KESTREL_PATH;
   const engines = {
     claude: new Accounts(claudeAccounts, options => new Claude(options)),
     codex: new Accounts(codexAccounts, options => new Codex(options)),
@@ -327,7 +334,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   // The door that faces the internet. The same `door`, so a question used at one can't be used again at the other.
   let outer, server;
   const openOuter = (at = 0) => outer ??= new Promise((go, no) => {
-    const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, devices });
+    const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, devices, ready });
     facing.on('error', error => { outer = undefined; no(error); });
     facing.listen(at, '127.0.0.1', () => go(facing.address().port));
   });
@@ -340,7 +347,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (!at) throw new Error('network');
     return `mobiledive://mac?h=${encodeURIComponent(at)}&p=${port}&k=${devices.code().key}&i=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
   };
-  server = serve(key, engines, { log, used, away: () => reach.told(), door, memory, devices, link, reach, sign });
+  server = serve(key, engines, { log, used, away: () => reach.told(), door, memory, devices, link, reach, sign, ready });
   if (fixed) {
     const at = Number(process.env.AWAY_PORT || port + 1);
     openOuter(at).catch(error => { console.error(`Away port ${at}: ${error.message}`); process.exit(1); });
@@ -380,6 +387,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
         late = setTimeout(() => tell({ link: null }), Math.max(0, devices.code().until - Date.now())).unref();
       },
       remove: ask => devices.remove(ask.id),
+      path: ask => { if (typeof ask.path === 'string' && ask.path) process.env.PATH = ask.path; found?.(); },
       away: ask => reach.set(ask.on === true),
     };
     createInterface({ input: process.stdin }).on('line', line => {

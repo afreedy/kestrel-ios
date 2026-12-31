@@ -65,15 +65,18 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
     readonly Lock gate = new();
     readonly Dictionary<long, Channel<JsonElement>> waiting = [];
     readonly SemaphoreSlim writing = new(1, 1);
-    Link? link; long next; string session = Guid.NewGuid().ToString(); CancellationTokenSource? resting;
+    Link? link; long next; string session = Guid.NewGuid().ToString(); CancellationTokenSource? resting; bool calling, signing;
     /// <summary>A slow model may take this long for its first words, and this long between them.</summary>
     public TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(75);
-    /// <summary>The bridge stays for a while after a call, so the next one starts sooner.</summary>
+    /// <summary>The bridge stays for a while after a call, or after Settings asked it something, so the next one starts sooner.</summary>
     public TimeSpan Rest { get; init; } = TimeSpan.FromSeconds(90);
 
     static readonly JsonSerializerOptions compact = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    public void NewSession() { lock (gate) session = Guid.NewGuid().ToString(); }
+    public void NewSession() { lock (gate) { session = Guid.NewGuid().ToString(); calling = true; } }
+
+    /// <summary>Node keeps less memory for itself this way, and plans just as fast.</summary>
+    public static readonly string[] Lean = ["--max-semi-space-size=1", "--optimize-for-size"];
 
     Link Ensure()
     {
@@ -87,6 +90,7 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
                 StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = Path.GetDirectoryName(script)!,
             };
+            foreach (var flag in Lean) start.ArgumentList.Add(flag);
             start.ArgumentList.Add(script);
             Process process;
             try { process = Process.Start(start)!; } catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { throw new BrainFault("node"); }
@@ -150,7 +154,7 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
         }
         finally
         {
-            lock (gate) waiting.Remove(id);
+            lock (gate) { waiting.Remove(id); if (!calling && waiting.Count == 0) Settle(); }
             if (!over) _ = Task.Run(async () => { try { await Send(to, new JsonObject { ["id"] = id, ["kind"] = "cancel" }); } catch (BrainFault) { } });
         }
     }
@@ -214,6 +218,7 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
         body["kind"] = "signin"; SignIn? now = null;
         await foreach (var said in Request(body, default))
             if (said.TryGetProperty("signin", out var one) && one.ValueKind == JsonValueKind.Object) now = new(Text(one, "maker"), Text(one, "step"), Text(one, "url") is { Length: > 0 } url ? url : null);
+        lock (gate) signing = now?.Step is "installing" or "browser";
         return now;
     }
     public async Task SignOutAsync(Account account) { await foreach (var _ in Request(new JsonObject { ["kind"] = "signout", ["maker"] = account.Maker, ["account"] = account.Id }, default)) { } }
@@ -236,12 +241,15 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
 
     public void Close()
     {
-        lock (gate)
-        {
-            resting?.Cancel(); var mine = resting = new CancellationTokenSource();
-            _ = Task.Delay(Rest, mine.Token).ContinueWith(_ => { lock (gate) if (resting == mine && waiting.Count == 0) End(); }, TaskContinuationOptions.OnlyOnRanToCompletion);
-        }
+        lock (gate) { calling = false; Settle(); }
     }
+    void Settle()
+    {
+        resting?.Cancel(); var mine = resting = new CancellationTokenSource();
+        _ = Task.Delay(Rest, mine.Token).ContinueWith(_ => { bool ask; lock (gate) { if (resting != mine || waiting.Count > 0) return; ask = signing && link is not null; if (!ask) End(); } if (ask) _ = StillSigning(); }, TaskContinuationOptions.OnlyOnRanToCompletion);
+    }
+    /// <summary>A sign-in goes on in the browser after its window here was closed. Asking how it is going begins another rest.</summary>
+    async Task StillSigning() { try { await SignInAsync(); } catch (BrainFault) { lock (gate) signing = false; } }
     void End()
     {
         var old = link; link = null;

@@ -773,3 +773,70 @@ test('each device has its own key and can be removed alone', { timeout: 10_000 }
   clock += codeLife + 1;
   assert.deepEqual(await pair(late, 'z', 'Late'), refused, 'a code runs out');
 });
+
+test('a planner nobody uses goes, and one that is planning stays', async () => {
+  const { Accounts } = await import('./accounts.mjs');
+  const made = [];
+  let go;
+  const accounts = new Accounts(async () => [{ id: 'main', main: true, options: {} }], () => {
+    const engine = { closed: false, close() { this.closed = true; }, choices: async () => [], async *plan() { yield 'a'; await new Promise(on => { go = on; }); yield 'b'; } };
+    made.push(engine);
+    return engine;
+  }, { idle: 30 });
+  const pause = ms => new Promise(on => setTimeout(on, ms));
+  const plan = accounts.plan({}, new AbortController().signal);
+  assert.equal((await plan.next()).value, 'a');
+  await pause(90);
+  assert.equal(made[0].closed, false, 'it is in the middle of a plan');
+  const rest = plan.next();
+  go();
+  assert.equal((await rest).value, 'b');
+  assert.equal((await plan.next()).done, true);
+  await pause(90);
+  assert.equal(made[0].closed, true);
+  await accounts.choices();
+  assert.equal(made.length, 2, 'the next question starts it again');
+  accounts.close();
+});
+
+test('the bridge ends with the app that started it, even one that was killed', unixOnly, async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'kestrel-life-'));
+  const port = await new Promise(on => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => on(port)); }); });
+  const bridge = spawn(process.execPath, [fileURLToPath(new URL('./mac.mjs', import.meta.url)), '--app'], { env: { ...process.env, PORT: String(port), HOST_NAME: '127.0.0.1', KESTREL_BRIDGE_FOLDER: folder }, stdio: ['pipe', 'pipe', 'ignore'] });
+  await once(createInterface({ input: bridge.stdout }), 'line');
+  bridge.stdin.destroy();
+  await once(bridge, 'exit');
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test('a bridge that was killed stops being announced', { skip: process.platform !== 'darwin' && 'only a Mac announces it this way' }, async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'kestrel-announce-'));
+  const port = await new Promise(on => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => on(port)); }); });
+  const bridge = spawn(process.execPath, [fileURLToPath(new URL('./mac.mjs', import.meta.url)), '--app'], { env: { ...process.env, PORT: String(port), HOST_NAME: '127.0.0.1', KESTREL_BRIDGE_FOLDER: folder }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const [line] = await once(createInterface({ input: bridge.stdout }), 'line');
+  const announced = () => new Promise(on => spawn('/usr/bin/pgrep', ['-f', `^/usr/bin/dns-sd -R ${JSON.parse(line).tag}`], { stdio: 'ignore' }).on('exit', code => on(code === 0)));
+  const becomes = async wanted => { for (let n = 0; n < 60; n++) { if (await announced() === wanted) return true; await new Promise(on => setTimeout(on, 50)); } return false; };
+  assert.ok(await becomes(true));
+  bridge.kill('SIGKILL');
+  assert.ok(await becomes(false));
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test('a bridge that is told later where programs are waits with those that need them, and with nothing else', unixOnly, async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'kestrel-path-'));
+  const port = await new Promise(on => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => on(port)); }); });
+  const bridge = spawn(process.execPath, [fileURLToPath(new URL('./mac.mjs', import.meta.url)), '--app'], { env: { ...process.env, PATH: '/usr/bin:/bin', PORT: String(port), HOST_NAME: '127.0.0.1', KESTREL_BRIDGE_FOLDER: folder, KESTREL_PATH: 'later' }, stdio: ['pipe', 'pipe', 'ignore'] });
+  await once(createInterface({ input: bridge.stdout }), 'line');
+  const own = Buffer.from(JSON.parse(readFileSync(join(folder, 'bridge.json'), 'utf8')).key, 'base64url');
+  const send = kind => { const q = question({ kind }); return ask(port, close(Buffer.from(JSON.stringify(q)), own, 'ask'), q.id, own); };
+  assert.equal(JSON.parse((await send('devices'))[0].text).devices.length, 0);
+  let answered = false;
+  const accounts = send('accounts').then(said => { answered = true; return said; });
+  await new Promise(on => setTimeout(on, 150));
+  assert.equal(answered, false);
+  bridge.stdin.write(JSON.stringify({ do: 'path', path: '/usr/bin:/bin' }) + '\n');
+  assert.ok(Array.isArray((await accounts)[0].accounts));
+  bridge.stdin.end();
+  await once(bridge, 'exit');
+  rmSync(folder, { recursive: true, force: true });
+});

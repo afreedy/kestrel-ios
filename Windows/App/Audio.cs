@@ -19,7 +19,7 @@ sealed class Ears(ModelStore models, Settings settings) : IEars
     public bool Muted { get => muted; set { muted = value; if (hearing is { } h) h.Muted = value; } }
     public Action<double>? OnLevel { get => level; set => level = value; }
     public Task PrewarmAsync() => models.Hearing.Ready ? Task.Run(Recognizer) : Task.CompletedTask;
-    SherpaRecognizer Recognizer() { lock (gate) return recognizer ??= new(models.Hearing.Folder); }
+    SherpaRecognizer Recognizer() { lock (gate) return recognizer ??= Prepared.Recognizer(models.Hearing.Folder, App.Note); }
 
     /// <summary>It takes a second or two to load, so a call begins without it.</summary>
     void Warm()
@@ -146,7 +146,7 @@ sealed class Speaker(Action<float[], bool> played) : IWaveProvider
 sealed class Voice : IVoice
 {
     readonly Settings settings; readonly ModelStore models; readonly Ears? ears; readonly Speaker speaker; readonly Lock loading = new();
-    Phonon? phonon; CancellationTokenSource? turn; bool speaking, inCall; double said;
+    Phonon? phonon; CancellationTokenSource? turn, idle; bool speaking, inCall; double said;
     public Voice(Settings settings, ModelStore models, Ears? ears)
     {
         (this.settings, this.models, this.ears) = (settings, models, ears);
@@ -161,11 +161,19 @@ sealed class Voice : IVoice
     /// <summary>A call begins: the voice loads and the speaker opens before the first answer needs them.</summary>
     public void Warm()
     {
-        inCall = true; if (!Enabled) return;
+        idle?.Cancel(); inCall = true; if (!Enabled) return;
         speaker.Open(); if (models.Voices.Ready) Task.Run(() => Neural().Load(settings.Speaker));
     }
     /// <summary>The call is over.</summary>
-    public void Rest() { inCall = false; Stop(); speaker.Close(); }
+    public void Rest() { inCall = false; Stop(); speaker.Close(); Cool(); }
+    /// <summary>It holds over a hundred megabytes, given back when nothing was said for a while. The next call loads it as it begins.</summary>
+    async void Cool()
+    {
+        idle?.Cancel(); if (phonon is null) return;
+        var mine = idle = new(); try { await Task.Delay(TimeSpan.FromMinutes(5), mine.Token); } catch (OperationCanceledException) { return; }
+        if (inCall || speaking) return;
+        Phonon? old; lock (loading) { old = phonon; phonon = null; } old?.Dispose(); App.Note("the voice rests");
+    }
 
     public void Say(string text) { if (Enabled && text.Trim().Length > 0) _ = Read(SpokenText.Plain(text)); }
     /// <summary>Lets its owner hear the one they picked.</summary>
@@ -175,7 +183,7 @@ sealed class Voice : IVoice
 
     async Task Read(string text)
     {
-        Hush();
+        Hush(); idle?.Cancel();
         var mine = turn = new(); var stop = mine.Token; IsSpeaking = true; said = Clock;
         try
         {
@@ -185,7 +193,7 @@ sealed class Voice : IVoice
         }
         catch (OperationCanceledException) { }
         catch (Exception e) when (e is Microsoft.ML.OnnxRuntime.OnnxRuntimeException or IOException or COMException or InvalidDataException) { App.Note("voice: " + e.Message); }
-        if (turn == mine) { speaker.Hush(); IsSpeaking = false; if (!inCall) speaker.Close(); }
+        if (turn == mine) { speaker.Hush(); IsSpeaking = false; if (!inCall) { speaker.Close(); Cool(); } }
     }
     static bool English(string text) { int letters = text.Count(char.IsLetter); return letters == 0 || text.Count(c => char.IsLetter(c) && c > 0x24F) * 5 < letters; }
     async Task Played(CancellationToken stop) { speaker.End(); while (!speaker.Finished && !speaker.Stuck) await Task.Delay(40, stop); }

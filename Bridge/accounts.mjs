@@ -115,7 +115,18 @@ const born = options => { try { return statSync(Object.values(options)[0]).birth
 /** One maker's accounts as one engine. Each account has a process of its own, started when it is first asked. */
 export class Accounts {
   running = new Map(); known = null;
-  constructor(find, make) { this.find = find; this.make = make; }
+  /** `idle` is how long a planner's processes stay once nothing uses them. They hold 40 to 140 MB. */
+  constructor(find, make, { idle = 10 * 60_000 } = {}) { this.find = find; this.make = make; this.idle = idle; }
+  /** Counts down from the last use. */
+  rest(run) {
+    clearTimeout(run.late);
+    run.late = setTimeout(() => {
+      if (run.busy) return;
+      run.engine.close();
+      for (const [id, one] of this.running) if (one === run) this.running.delete(id);
+    }, this.idle);
+    run.late.unref?.();
+  }
   async accounts(fresh = false) {
     // Nobody signed in isn't worth remembering: they may be doing it now.
     // Another process of Kestrel's may have signed one out.
@@ -129,14 +140,27 @@ export class Accounts {
     if (!one && (id !== 'main' || ownOnly())) throw new Error('account');
     const options = one?.options ?? {}, at = JSON.stringify([options, ownOnly() ? born(options) : 0]);
     let run = this.running.get(id);
-    if (run?.at !== at) { run?.engine.close(); this.running.set(id, run = { at, engine: this.make(options) }); }
+    if (run?.at !== at) { clearTimeout(run?.late); run?.engine.close(); this.running.set(id, run = { at, engine: this.make(options), busy: 0 }); }
+    this.rest(run);
     return run.engine;
   }
   /** That account is about to go. */
-  forget(id) { this.running.get(id)?.engine.close(); this.running.delete(id); this.known = null; }
-  async choices(account) { return (await this.engine(account)).choices(); }
-  async *plan({ account, ...ask }, signal) { yield* (await this.engine(account)).plan(ask, signal); }
-  close() { for (const { engine } of this.running.values()) engine.close(); }
+  forget(id) { clearTimeout(this.running.get(id)?.late); this.running.get(id)?.engine.close(); this.running.delete(id); this.known = null; }
+  /** The planner stays for as long as this takes, and a while after. */
+  use(engine) {
+    const run = [...this.running.values()].find(one => one.engine === engine);
+    if (run) run.busy++;
+    return () => { if (run) { run.busy--; this.rest(run); } };
+  }
+  async choices(account) {
+    const engine = await this.engine(account), done = this.use(engine);
+    try { return await engine.choices(); } finally { done(); }
+  }
+  async *plan({ account, ...ask }, signal) {
+    const engine = await this.engine(account), done = this.use(engine);
+    try { yield* engine.plan(ask, signal); } finally { done(); }
+  }
+  close() { for (const { engine, late } of this.running.values()) { clearTimeout(late); engine.close(); } }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
