@@ -37,7 +37,7 @@ Open **Settings** in Kestrel and turn on **iPhone & iPad**.
 
 **Remove** next to a device cuts it off and leaves the others alone. The Mac has to be awake with Kestrel open, on the same Wi-Fi, or on any network once you turn on [Use it away from home](Planner.md#from-anywhere).
 
-To move tasks back and forth between this Mac and a paired iPhone or iPad (“continue on my Mac”, “continue on my phone”, “hand this off to my iPad”), also turn on **Device handoff** in Settings. It stays off by default. Incoming tasks from iPhone or iPad only run while the Mac is unlocked and not already in a call; outgoing tasks wait on the bridge for up to 10 minutes until you open Kestrel on your iPhone or iPad to pick them up. See [Device handoff](Planner.md#device-handoff-early-poc).
+To move tasks back and forth between this Mac and a paired iPhone or iPad (“continue on my Mac”, “continue on my phone”, “hand this off to my iPad”), also turn on **Device handoff** in Settings. It stays off by default. Incoming tasks from iPhone or iPad only run while the Mac is unlocked and not already in a call; outgoing tasks open Kestrel automatically on an unlocked paired iPhone or iPad over Wi-Fi/USB (or wait on the bridge for up to 10 minutes if locked or away). See [Device handoff](Planner.md#device-handoff-early-poc).
 
 ## Build it
 

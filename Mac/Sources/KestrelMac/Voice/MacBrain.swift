@@ -53,6 +53,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     private let nodeOverride: URL?
     private let hostMemory: Bool
     private let idleLife: Double
+    private let mobileWake: any MobileWaking
 
     private let lock = NSLock()
     private var sessionID = UUID().uuidString
@@ -81,7 +82,8 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         bridgeScript: URL? = nil,
         nodePath: URL? = nil,
         hostMemory: Bool = false,
-        idleLife: Double = 600
+        idleLife: Double = 600,
+        mobileWake: any MobileWaking = NoopMobileWake()
     ) {
         self.defaults = defaults
         self.port = port
@@ -91,6 +93,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         self.nodeOverride = nodePath
         self.hostMemory = hostMemory
         self.idleLife = idleLife
+        self.mobileWake = mobileWake
     }
 
     deinit {
@@ -240,6 +243,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
             let pair = try await ensureBridge()
             guard try await HandoffClient.status(through: pair).enabled else { throw MacHandoffFault.off }
             startHandoffWatcher()
+            mobileWake.warm()
         } catch {
             try? Data("off".utf8).write(to: handoffSetting, options: .atomic)
             stopHandoffWatcher()
@@ -263,7 +267,26 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     func sendHandoff(_ handoff: TaskHandoff) async throws -> HandoffResponse {
         guard handoffEnabled else { return HandoffResponse(ok: false, reason: "disabled", id: handoff.id) }
-        return try await HandoffClient.send(handoff, through: ensureBridge())
+        let response = try await HandoffClient.send(handoff, through: ensureBridge())
+        guard response.ok, handoff.target == .phone || handoff.target == .ipad else { return response }
+        switch await mobileWake.wake(target: handoff.target, handoffID: handoff.id) {
+        case .launched(let deviceName):
+            return HandoffResponse(
+                ok: true,
+                status: "launched",
+                target: deviceName ?? handoff.target.displayName,
+                id: response.id ?? handoff.id
+            )
+        case .locked:
+            return HandoffResponse(
+                ok: true,
+                status: "queued_locked",
+                target: response.target ?? handoff.target.rawValue,
+                id: response.id ?? handoff.id
+            )
+        case .unavailable:
+            return response
+        }
     }
 
     /// Something other than a call needs the bridge.
@@ -273,7 +296,10 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         guard stays else { return }
         do {
             _ = try await ensureBridge()
-            if handoffEnabled { startHandoffWatcher() }
+            if handoffEnabled {
+                startHandoffWatcher()
+                mobileWake.warm()
+            }
         } catch {
             Self.log.notice("bridge host failed: \(self.faultCode(error), privacy: .public)")
         }

@@ -214,7 +214,8 @@ enum RouterProbe {
         fault=nil;installedHere=true; supportStep = .idle;checked=true;readyForLogin=true
     }
     func foreground() {}
-    func checkHandoff() {}
+    func checkHandoff(autoStart: Bool = true, expectedID: String? = nil) {}
+    func pickUpHandoff(id: String? = nil) {}
     func acceptHandoff() { handoffOffer = nil; start() }
     func dismissHandoff() { handoffOffer = nil }
     func locked() { stop() }

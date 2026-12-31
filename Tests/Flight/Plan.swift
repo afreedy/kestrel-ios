@@ -174,6 +174,8 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         let phonePrompt = macToPhone.continuationPrompt()
         check(phonePrompt.contains("HANDOFF FROM MAC") && phonePrompt.contains("verify on this iPhone"), "Mac -> iPhone continuation prompt targets iPhone")
         check(macToPhone.conversation.first?.text == "open https://example.com", "Mac url step preserved in text history")
+        check(HandoffResponse(ok: true, status: "launched", target: "iPhone").userMessage(for: .phone) == "Opening Kestrel on your iPhone.", "launched message confirms automatic open")
+        check(HandoffResponse(ok: true, status: "queued_locked", target: "phone").userMessage(for: .phone).contains("locked"), "queued_locked message explains unlock")
         check(HandoffResponse(ok: true, status: "queued", target: "phone").userMessage(for: .phone).contains("Ready on your iPhone"), "queued message names iPhone")
         check(HandoffResponse(ok: true, status: "queued", target: "ipad").userMessage(for: .ipad).contains("Ready on your iPad"), "queued message names iPad")
         check(HandoffResponse(ok: false, reason: "no_devices").userMessage(for: .phone).contains("No iPhone or iPad is paired"), "no_devices message explains pairing")

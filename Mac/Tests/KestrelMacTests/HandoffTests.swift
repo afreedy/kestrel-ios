@@ -494,4 +494,120 @@ private func unusedLocalPort() throws -> UInt16 {
         #expect(cancelled.ok == true)
         #expect((try await HandoffClient.pending(for: .phone, through: phonePair)).handoff == nil)
     }
+
+    @Test func devicectlWakeParsersFilterPhysicalDevicesAndPickKestrelBundle() throws {
+        let devicesJSON = Data("""
+        {
+          "result": {
+            "devices": [
+              {
+                "identifier": "sim-1",
+                "hardwareProperties": { "platform": "iOS", "deviceType": "iPhone", "udid": "SIM-UDID" },
+                "connectionProperties": { "pairingState": "paired", "transportType": "sameMachine", "tunnelState": "disconnected" },
+                "deviceProperties": { "name": "iPhone Sim", "bootState": "booted" }
+              },
+              {
+                "identifier": "wifi-phone",
+                "hardwareProperties": { "platform": "iOS", "deviceType": "iPhone", "udid": "WIFI-PHONE" },
+                "connectionProperties": { "pairingState": "paired", "transportType": "localNetwork", "tunnelState": "disconnected" },
+                "deviceProperties": { "name": "My iPhone", "bootState": "booted" }
+              },
+              {
+                "identifier": "usb-phone",
+                "hardwareProperties": { "platform": "iOS", "deviceType": "iPhone", "udid": "USB-PHONE" },
+                "connectionProperties": { "pairingState": "paired", "transportType": "wired", "tunnelState": "connected" },
+                "deviceProperties": { "name": "Work iPhone", "bootState": "booted" }
+              },
+              {
+                "identifier": "wifi-ipad",
+                "hardwareProperties": { "platform": "iOS", "deviceType": "iPad", "udid": "WIFI-IPAD" },
+                "connectionProperties": { "pairingState": "paired", "transportType": "localNetwork", "tunnelState": "disconnected" },
+                "deviceProperties": { "name": "My iPad", "bootState": "booted" }
+              }
+            ]
+          }
+        }
+        """.utf8)
+
+        let phones = DevicectlWake.parseDevices(devicesJSON, target: .phone)
+        #expect(phones.map(\.udid) == ["USB-PHONE", "WIFI-PHONE"])
+        let ipads = DevicectlWake.parseDevices(devicesJSON, target: .ipad)
+        #expect(ipads.map(\.udid) == ["WIFI-IPAD"])
+
+        let appsJSON = Data("""
+        {
+          "result": {
+            "apps": [
+              { "name": "Notes", "bundleIdentifier": "com.apple.mobilenotes" },
+              { "name": "Kestrel", "bundleIdentifier": "io.github.afreedy.kestrel.TEAM123" }
+            ]
+          }
+        }
+        """.utf8)
+        #expect(DevicectlWake.parseKestrelBundleID(appsJSON) == "io.github.afreedy.kestrel.TEAM123")
+        #expect(DevicectlWake.isSafeID("abc-123-DEF"))
+        #expect(!DevicectlWake.isSafeID("bad id & rm"))
+        #expect(DevicectlWake.classifyLaunchFailure(jsonData: Data(), stderr: "The device is locked.") == .locked)
+        #expect(DevicectlWake.classifyLaunchFailure(jsonData: Data(), stderr: "Timed out connecting") == .unavailable)
+    }
+
+    @Test func macBrainSendHandoffWakesPairedMobileDeviceWhenAvailable() async throws {
+        final class FakeWake: MobileWaking, @unchecked Sendable {
+            private let lock = NSLock()
+            var warmed = false
+            var calls = [(TaskHandoff.Target, String)]()
+            var next: MobileWakeResult = .launched(deviceName: "Test iPhone")
+
+            func warm() { lock.withLock { warmed = true } }
+            func wake(target: TaskHandoff.Target, handoffID: String) async -> MobileWakeResult {
+                lock.withLock {
+                    calls.append((target, handoffID))
+                    return next
+                }
+            }
+        }
+
+        let port = try unusedLocalPort()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-handoff-wake-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let wake = FakeWake()
+        let brain = MacBrain(port: port, keyFile: tempDir.appendingPathComponent("bridge.json"), hostMemory: true, idleLife: 60, mobileWake: wake)
+        defer { brain.shutdown() }
+
+        try await brain.setHandoff(true)
+        #expect(wake.warmed)
+        let pairingLink = try await brain.pairingLink()
+        _ = try await MacPair(pairingLink).traded(id: "iphone-wake-1", name: "Test iPhone")
+
+        func pkg(_ target: TaskHandoff.Target = .phone) -> TaskHandoff {
+            TaskHandoff.build(
+                from: TaskHandoff.Draft(target: target, summary: "Continue on iPhone", goal: "Continue on iPhone"),
+                sourceDevice: "Mac",
+                requests: ["Continue on my iPhone"],
+                history: [],
+                recordedSteps: []
+            )
+        }
+
+        let first = pkg()
+        let launchedRes = try await brain.sendHandoff(first)
+        #expect(launchedRes.ok == true)
+        #expect(launchedRes.status == "launched")
+        #expect(launchedRes.userMessage(for: .phone) == "Opening Kestrel on your iPhone.")
+        #expect(wake.calls.count == 1 && wake.calls[0].0 == .phone && wake.calls[0].1 == first.id)
+
+        wake.next = .locked
+        let lockedRes = try await brain.sendHandoff(pkg())
+        #expect(lockedRes.ok == true)
+        #expect(lockedRes.status == "queued_locked")
+        #expect(lockedRes.userMessage(for: .phone).contains("locked"))
+
+        wake.next = .unavailable
+        let fallbackRes = try await brain.sendHandoff(pkg(.ipad))
+        #expect(fallbackRes.ok == true)
+        #expect(fallbackRes.status == "queued")
+        #expect(fallbackRes.userMessage(for: .ipad).contains("Ready on your iPad"))
+    }
 }

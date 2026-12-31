@@ -318,6 +318,12 @@ struct HandoffResponse: Codable, Equatable, Sendable {
     func userMessage(for destination: TaskHandoff.Target) -> String {
         let deviceName = destination.displayName
         if ok {
+            if status == "launched" {
+                return "Opening Kestrel on your \(deviceName)."
+            }
+            if status == "queued_locked" {
+                return "Your \(deviceName) is locked. Unlock and open Kestrel there to pick it up."
+            }
             if status == "queued" {
                 return "Ready on your \(deviceName). Open Kestrel there to pick it up."
             }

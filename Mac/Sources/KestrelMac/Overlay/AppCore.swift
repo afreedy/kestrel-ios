@@ -234,7 +234,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         let options = LaunchOptions.parse(arguments)
         let state = CallState()
         let isAsk = options.askText != nil
-        let brain = MacBrain(hostMemory: !isAsk)
+        let brain = MacBrain(hostMemory: !isAsk, mobileWake: DevicectlWake())
         let core = options.demo
             ? AppCore(
                 state: state,
