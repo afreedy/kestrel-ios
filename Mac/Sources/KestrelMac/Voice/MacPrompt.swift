@@ -21,7 +21,7 @@ enum MacPrompt {
         {"do":"keys","keys":"cmd+t"}  Keyboard shortcut or key (e.g. cmd+l, cmd+n, cmd+w, cmd+f, cmd+s, cmd+shift+n, escape, return, tab); optional "times":N.
         {"do":"menu","path":["File","Export as PDF…"]}  Click a menu bar item by exact path.
         {"do":"scroll","way":"down","far":"half"}  way: up|down|left|right; far: little|half|page|end; optional "at":[x,y] for one pane.
-        {"do":"drag","from":"a.txt","to":[500,500]}  Drag from a label or [x,y] to a label or [x,y].
+        {"do":"drag","from":"a.txt","to":"Archive"}  Drag one thing onto another by their labels. Use [x,y] only for a place that has no label.
         {"do":"wait","for":"Results","seconds":5}  Wait for text (or a brief load).
         {"do":"draw","shape":"circle","on":"Save"}  Mark a visible named control or text. Use circle or highlight, with optional "at" to disambiguate.
         {"do":"draw","shape":"highlight","from":[120,300],"to":[400,430]}  Mark a visual region (top left, bottom right). Circle also accepts a region.

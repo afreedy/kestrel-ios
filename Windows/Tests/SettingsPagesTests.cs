@@ -28,6 +28,13 @@ public class SettingsPagesTests
     [InlineData("ms-settings:sound", "Home")]
     public void AnotherPageIsNotTheOneAskedFor(string address, params string[] trail) => Assert.Equal((SettingsPages.Landed.Elsewhere, trail[^1]), SettingsPages.Read(address, Page(trail)));
 
+    [Theory]
+    [InlineData("ms-settings:speech", "Speech")]
+    [InlineData("ms-settings:easeofaccess-speechrecognition", "More", "Speech")]
+    [InlineData("ms-settings:easeofaccess-keyboard", "Keyboard")]
+    public void MissingSectionCannotProveAnAmbiguousPage(string address, params string[] trail) =>
+        Assert.Equal((SettingsPages.Landed.Unknown, trail[^1]), SettingsPages.Read(address, Page(trail)));
+
     [Fact] public void AnotherLanguageIsUnknownRatherThanWrong()
     {
         Assert.Equal(SettingsPages.Landed.Unknown, SettingsPages.Read("ms-settings:sound", Page("System", "Töne")).Where);

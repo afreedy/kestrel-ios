@@ -38,7 +38,20 @@ public static class SettingsPages
     {
         var trail = Trail(items); if (trail.Count == 0) return (Landed.Unknown, null);
         string shown = trail[^1], page = Finder.Plain(shown);
-        bool there = Expected(address).Any(w => w.Split('/') is var parts && Finder.Plain(parts[^1]) == page && (parts.Length == 1 || trail.Count == 1 || Finder.Plain(trail[^2]) == Finder.Plain(parts[0]) || Finder.Plain(trail[^2]) == "more"));
+        bool there = false;
+        foreach (var target in Expected(address))
+        {
+            var parts = target.Split('/');
+            if (Finder.Plain(parts[^1]) != page) continue;
+            // A collapsed breadcrumb cannot distinguish the two Speech pages.
+            if (parts.Length > 1)
+            {
+                if (trail.Count == 1 || Finder.Plain(trail[^2]) == "more") return (Landed.Unknown, shown);
+                if (Finder.Plain(trail[^2]) != Finder.Plain(parts[0])) continue;
+            }
+            there = true;
+            break;
+        }
         return (there ? Landed.There : known.Value.Contains(page) ? Landed.Elsewhere : Landed.Unknown, shown);
     }
 }

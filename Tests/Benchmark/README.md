@@ -33,4 +33,25 @@ The executor is the same in all of them, so `baseline` isn't an older release.
 
 ## Changes to the harness since the freeze
 
-None.
+The frozen tasks and mock desktop are unchanged. The simulator runner now sets the skill platform to match the device. The iPad guide pack is staged under the same resource name as the phone pack.
+
+## Running the comparison
+
+Run from the repository root on a Mac with the build prerequisites and an authorized Claude Code plan. Each model run consumes plan usage. The raw logs under `build/Benchmark` are local and can include screen content. Keep them out of Git.
+
+```sh
+(cd Tests/Benchmark && shasum -a 256 -c frozen.sha256)
+mkdir -p build/Benchmark
+swiftc -O -swift-version 5 -parse-as-library Tests/Benchmark/World.swift -o build/Benchmark/world
+python3 -B Tests/Benchmark/solve.py
+swift test --package-path Mac --no-parallel
+dotnet test Windows/Tests
+for setup in baseline controls guides both; do
+  OUT=round1 bash Tests/Benchmark/desktop.sh "$setup" both
+done
+python3 Tests/Benchmark/report.py build/Benchmark round1
+```
+
+Use a fresh OUT prefix for each desktop repeat. Reusing one overwrites its logs. Pass multiple prefixes to pool repeats. For simulator runs use `bash Tests/Benchmark/phones.sh build iphone` and then `OUT=phone1 bash Tests/Benchmark/phones.sh both iphone 500`. Repeat the latter to resume. Use `ipad` for the tablet. The seconds limit is checked between tasks. The runner resets its dedicated simulator on the first run of each setup.
+
+The [results](Results.md) distinguish completed rounds from partial simulator runs. The report joins desktop plans by task ID and simulator plans by the recorded time interval. A partial run has a smaller denominator. Check the counts before comparing setups.

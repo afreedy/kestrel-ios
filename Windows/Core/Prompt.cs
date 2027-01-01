@@ -23,7 +23,7 @@ public static class Prompt
         {"do":"keys","keys":"ctrl+t"}  Keyboard shortcut or key (e.g. ctrl+l, ctrl+n, ctrl+w, ctrl+f, ctrl+s, ctrl+shift+n, alt+f4, win+e, escape, enter, tab); optional "times":N.
         {"do":"menu","path":["File","Save as"]}  Choose from the app's menu bar by exact path.
         {"do":"scroll","way":"down","far":"half"}  way: up|down|left|right; far: little|half|page|end; optional "at":[x,y] for one pane.
-        {"do":"drag","from":"a.txt","to":[500,500]}  Drag from a label or [x,y] to a label or [x,y].
+        {"do":"drag","from":"a.txt","to":"Archive"}  Drag one thing onto another by their labels. Use [x,y] only for a place that has no label.
         {"do":"wait","for":"Results","seconds":5}  Wait for text (or a brief load).
         {"do":"draw","shape":"circle","on":"Save"}  Mark a visible named control or text. Use circle or highlight, with optional "at" to disambiguate.
         {"do":"draw","shape":"highlight","from":[120,300],"to":[400,430]}  Mark a visual region (top left, bottom right). Circle also accepts a region.

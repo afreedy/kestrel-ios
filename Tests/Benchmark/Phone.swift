@@ -18,7 +18,7 @@ extension LiveChecks {
             guard Date() < until else { break }
             end()
             for id in Self.apps.values { let app = XCUIApplication(bundleIdentifier: id); if app.state != .notRunning { app.terminate() } }
-            await begin(skills: SkillDesk(platform: "iphone", file: .temporaryDirectory.appending(path: "\(UUID().uuidString).json")), guides: GuideDesk(pack, version: "27.3"))
+            await begin(skills: SkillDesk(platform: platform, file: .temporaryDirectory.appending(path: "\(UUID().uuidString).json")), guides: GuideDesk(pack, version: "27.3"))
             for step in job["setup"] as? [[String: String]] ?? [] {
                 if let app = step["open"] { _ = try? act(.open(app)); settle(2) }
                 if let words = step["tap"] { _ = press(words); settle(1) }

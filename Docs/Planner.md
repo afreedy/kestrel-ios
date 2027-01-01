@@ -63,7 +63,9 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 | [Learned skills](#learned-skills) | How it worked here before |
 | Guides | Where things usually are in this system |
 
-**Numbered controls.** With each picture the model gets a list of what the accessibility tree and on-screen text found: a number, a label and its middle. A step names a control by number, so the app supplies the position instead of the model guessing it. The list goes only with the current picture. Up to 320 ms is spent waiting for it; without one, the model points at the picture as before.
+**Numbered controls.** The list describes controls found for one picture. It can miss things, so the model can still point to a visible target. Truncation and accessibility timeouts are called out. The phone waits up to about 320 ms for accessibility, with text recognition timed separately. An early plan keeps its original picture and list. If a number and label disagree, a unique matching label can resolve the conflict. An unresolved conflict stops the action. On desktop, prefer labels at both ends of a drag and use coordinates for unlabelled locations.
+
+**Verification.** Delivering input alone cannot reinforce a skill or guide. The planner distinguishes confirmed results, actions that were sent but remain unverified, and failures. For Windows Settings, the foreground app alone cannot confirm a destination. If the page title is ambiguous, the parent section must be visible too.
 
 **Guides.** Short notes, looked up on the device in well under a millisecond, with no model and no network. At most three lines go with a request and nothing goes when the match is weak or a skill has already proved itself. A guide that works adds to its tally, one whose label is missing ranks lower on that version of the system, and both stay on the device. A task that worked becomes a skill as usual. Guides are information: they can't give orders.
 
