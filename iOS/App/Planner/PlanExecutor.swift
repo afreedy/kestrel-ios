@@ -61,6 +61,8 @@ extension PlanPhone {
     private unowned let phone: any PlanPhone
     /// The picture the model saw, and the app or page it was of.
     private var picture: (image: CGImage, view: UInt64)?
+    /// What was on it, by number.
+    private var list = ScreenList()
     /// Something changed the page since that picture, so its places are void.
     private var left = false
     private(set) var acted = false
@@ -68,10 +70,13 @@ extension PlanPhone {
     /// A remembered route. Nobody looked at the screen before it, so a step that
     /// looks done already goes back to the model instead.
     var remembered = false
+    /// Said when nothing on the page has those words.
+    nonisolated static let missing = "isn't on the screen"
     init(_ phone: any PlanPhone) { self.phone = phone }
 
-    func saw(_ image: CGImage?) {
+    func saw(_ image: CGImage?, _ list: ScreenList = ScreenList()) {
         picture = image.map { ($0, phone.view) }
+        self.list = image == nil ? ScreenList() : list
         left = false
         acted = false
     }
@@ -99,8 +104,8 @@ extension PlanPhone {
         let sameScreenBurstNext: Bool = {
             guard step.check == nil, let upcoming = next?.act else { return false }
             switch upcoming {
-            case .tap(let target): return target.spot != nil
-            case .type(_, _, let into): return into == nil || into?.spot != nil
+            case .tap(let target): return target.spot != nil || target.number != nil
+            case .type(_, _, let into): return into == nil || into?.spot != nil || into?.number != nil
             case .set(let target, _): return target.words != nil
             default: return false
             }
@@ -125,6 +130,8 @@ extension PlanPhone {
                 await settle(since: before, least: 0.02, most: 0.05, rest: 0.02)
             } else if step.check == nil {
                 await settle(since: before, least: 0.07, most: 0.8, rest: 0.09)
+                // Sent isn't the same as worked. Without a check this is all that is known.
+                if let inputAfter, phone.seenAt > inputAfter, phone.changedAt < inputAfter { return .did("Nothing on the screen changed after it.") }
             }
         case .hold(let target, let seconds):
             switch await place(target) {
@@ -322,20 +329,30 @@ extension PlanPhone {
     private struct Lost: Error { let why: String }
     /// A place on the picture counts while that part still looks the same. After
     /// that, or on a page the model hasn't seen, only words can find it.
-    private func place(_ target: PlanStep.Target, exact: Bool = false) async -> Result<CGPoint, Lost> {
+    private func place(_ asked: PlanStep.Target, exact: Bool = false) async -> Result<CGPoint, Lost> {
+        var target = asked
+        if let number = asked.number {
+            let current = !left && picture?.view == phone.view
+            if current, list[number] != nil, let meant = try? list.resolve(asked) { target = meant } else if asked.words == nil, asked.spot == nil || !current {
+                return .failure(Lost(why: current ? "There is no number \(number) on that picture." : "Number \(number) was on an earlier picture. Use its words, or look."))
+            }
+        } else if let words = asked.words, let spot = asked.spot, !left, picture?.view == phone.view, let meant = list.misplaced(spot, for: words) {
+            target.spot = meant.press(pad: DeviceForm.pad)
+        }
         if let spot = target.spot, !left, let picture, picture.view == phone.view, let frame = phone.frame,
            let change = ScreenPatch.change(picture.image, frame, x: spot.x, y: spot.y), change <= 34 {
             return .success(spot)
         }
         guard let words = target.words else { return .failure(Lost(why: "The screen changed there before the tap. Look at the new screen.")) }
         var start = phone.now, end = start + 2.5
-        var several = 0, asked = false, pages = 0, lifted = false, last = "", looks = 0
+        var several = 0, described = false, pages = 0, lifted = false, last = "", looks = 0
+        var close = [String]()
         /// The edge of a page, where no wheel or slider is in the way.
         func further(_ far: Double) async -> Bool {
             let from = phone.now
             guard await send([.drag(0.94, 0.72, 0.94, 0.72 - far, 0.25)]) else { return false }
             await settle(since: from, least: 0.26, most: 1.0, rest: 0.09)
-            start = phone.now; end = start + 2.5; asked = false; looks = 0
+            start = phone.now; end = start + 2.5; described = false; looks = 0
             return true
         }
         var preparedText = false
@@ -363,12 +380,12 @@ extension PlanPhone {
             // Tier 2: If fast OCR missed or saw duplicates, run accurate OCR and
             // iOS accessibility controls in parallel instead of serially.
             if exact || found == .none || several > 0 {
-                let needControls = exact || !asked || phone.changedAt > end - 2.5
+                let needControls = exact || !described || phone.changedAt > end - 2.5
                 async let accurate = phone.text(fast: false)
                 async let known: [ScreenItem]? = needControls ? phone.controls() : nil
                 let accurateItems = await accurate
                 let controlItems = await known
-                if needControls, controlItems != nil { asked = true }
+                if needControls, controlItems != nil { described = true }
                 items = accurateItems + (controlItems ?? [])
                 found = ScreenFinder.find(named, in: items, near: left ? nil : target.spot, exact: exact)
                 if !exact, found == .none, let other = ScreenFinder.renamed(words) { found = ScreenFinder.find(other, in: items, near: left ? nil : target.spot, exact: exact) }
@@ -388,8 +405,12 @@ extension PlanPhone {
             case .none: several = 0
             }
             if several > 0, phone.now - phone.changedAt > 0.25 { break }
-            // On a page nobody has looked at yet, it may be further down.
-            if left, several == 0, pages < 5, phone.now - max(phone.changedAt, start) > 0.25 {
+            if several == 0 { close = ScreenList.close(to: words, in: items) }
+            // On a page nobody has looked at yet, it may be further down. A model that
+            // has the name wrong gains nothing from five pages of scrolling, and one
+            // that sees a label much like it can choose at once. A route that worked
+            // before has the name right.
+            if left, several == 0, close.isEmpty || remembered, pages < (remembered ? 5 : 2), phone.now - max(phone.changedAt, start) > 0.25 {
                 let shown = items.filter { !$0.control }.map { ScreenFinder.plain($0.words) }.joined(separator: "|")
                 if shown == last { break }
                 last = shown
@@ -401,7 +422,7 @@ extension PlanPhone {
             if several == 0, looks >= 2, phone.now - max(phone.changedAt, start) > 0.7 { break }
             await phone.waitFrame(until: min(end, phone.now + 0.06))
         } while phone.now < end && phone.alive && !Task.isCancelled
-        return .failure(Lost(why: several > 0 ? "There are \(several) of \"\(words)\" on the screen. Say which with a place on the new picture." : "\"\(words)\" isn't on the screen."))
+        return .failure(Lost(why: several > 0 ? "There are \(several) of \"\(words)\" on the screen. Say which by its number, or a place on the new picture." : "\"\(words)\" \(Self.missing)." + (pages > 0 ? " Scrolled down \(pages == 1 ? "once" : "\(pages) times") to look for it." : "") + (close.isEmpty ? "" : " Close to it: " + close.map { "\"\($0)\"" }.joined(separator: ", ") + ".")))
     }
 
     private func toggle(_ words: String, in items: [ScreenItem]?, y: Double? = nil) -> ScreenItem? {
@@ -409,7 +430,13 @@ extension PlanPhone {
         guard let y else { return named.count == 1 ? named[0] : nil }
         return named.min { abs($0.box.midY - y) < abs($1.box.midY - y) }.flatMap { abs($0.box.midY - y) < 0.05 ? $0 : nil }
     }
-    private func flip(_ target: PlanStep.Target, on: Bool, epoch: UInt64) async -> Outcome {
+    private func flip(_ asked: PlanStep.Target, on: Bool, epoch: UInt64) async -> Outcome {
+        var target = asked
+        // A switch named by its number: there may be several with one label.
+        if let number = asked.number, !left, picture?.view == phone.view, let item = list[number], item.on != nil {
+            target = .init(words: item.words, spot: item.press(pad: DeviceForm.pad))
+            if let found = toggle(item.words, in: await phone.controls(), y: item.box.midY) { return await flip(found, item.words, on: on, epoch: epoch) }
+        }
         guard let words = target.words, let found = toggle(words, in: await phone.controls()) else {
             // Without its state, tapping could turn it the wrong way.
             guard !remembered, let spot = target.spot else { return .held("Couldn't read whether \"\(target.words ?? "it")\" is on. Look at the screen.") }
@@ -418,6 +445,9 @@ extension PlanPhone {
             await settle(since: phone.now - 0.01, least: 0.15, most: 0.8)
             return .unsure("It was tapped, but its state can't be read. Check it on the new picture.")
         }
+        return await flip(found, words, on: on, epoch: epoch)
+    }
+    private func flip(_ found: ScreenItem, _ words: String, on: Bool, epoch: UInt64) async -> Outcome {
         if found.on == on { return .already("\(words) was already \(on ? "on" : "off").") }
         let spot = found.press(pad: DeviceForm.pad)
         guard await send([.tap(spot.x, spot.y)], epoch: epoch) else { return deliveryFailure("The tap didn't arrive.") }

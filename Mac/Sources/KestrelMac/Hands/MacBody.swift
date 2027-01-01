@@ -793,7 +793,7 @@ import Foundation
             case .several(let matches):
                 return .failure(.init(MacFinder.describeMultiple(words, matches: matches)))
             case .none:
-                return .failure(.init("\"\(words)\" wasn't found on the screen."))
+                return .failure(.init(MacFinder.notThere(words, in: axItems)))
             }
         }
 
@@ -816,7 +816,7 @@ import Foundation
         case .several(let matches):
             return .failure(.init(MacFinder.describeMultiple(words, matches: matches)))
         case .none:
-            return .failure(.init("\"\(words)\" wasn't found on the screen."))
+            return .failure(.init(MacFinder.notThere(words, in: merged)))
         }
     }
 

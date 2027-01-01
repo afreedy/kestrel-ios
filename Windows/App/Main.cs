@@ -73,7 +73,7 @@ sealed class App : Application
 
     readonly Flags flags; readonly Settings settings = new(); readonly CallState state = new(); ModelStore models = null!;
     /// <summary>Windows doesn't say which version every app has, so its own stands in.</summary>
-    SkillDesk skills = null!;
+    SkillDesk skills = null!; readonly GuideDesk guides = new(file: Path.Combine(Settings.Root, "guides.json"));
     Brain brain = null!; Ears ears = null!; Voice voice = null!; Overlay overlay = null!; Pointer pointer = null!; Hooks hooks = null!; HotKey hotKey = null!; Body body = null!; Call? call; Task start = Task.CompletedTask; Demo? demo;
     PhoneLink phone = null!; readonly Announce announce = new();
     Forms.NotifyIcon? tray; Forms.ToolStripMenuItem? toggleItem, updateItem; Updates updates = null!; readonly DispatcherTimer round = new() { Interval = TimeSpan.FromMinutes(1) }; DateTime looked; SettingsWindow? settingsWindow; SetupWindow? setupWindow;
@@ -202,7 +202,7 @@ sealed class App : Application
         if (call is not null) return;
         tidying?.Cancel(); voice.Stop(); if (session is null) voice.Warm();
         state.Muted = muted; overlay.TookOver = false; bool ask = session is not null;
-        call = new(body, state, brain, ask ? new NoEars() : ears, ask ? new SilentVoice() : voice, Screen.Photo, null, skills); start = call.StartAsync();
+        call = new(body, state, brain, ask ? new NoEars() : ears, ask ? new SilentVoice() : voice, Screen.Photo, null, skills, guides); start = call.StartAsync();
     }
     void EndCall() { var c = call; call = null; hooks.Stop(); overlay.SetTyping(false); c?.HangUp(); state.Phase = Phase.Idle; state.Pointer = null; }
     void ToggleMute() { if (state.Live && call is not null) call.Muted = !state.Muted; }

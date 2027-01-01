@@ -1,0 +1,8 @@
+name: Guides
+options: {deploymentTarget: {iOS: '26.0'}}
+settings: {base: {GENERATE_INFOPLIST_FILE: YES, SWIFT_VERSION: '5.0', CODE_SIGNING_ALLOWED: NO, TARGETED_DEVICE_FAMILY: '1,2', PRODUCT_BUNDLE_IDENTIFIER: "io.github.afreedy.guides.$(TARGET_NAME)"}}
+targets:
+  Host: {type: application, platform: iOS, sources: [Host.swift]}
+  Walk: {type: bundle.ui-testing, platform: iOS, sources: [Walk.swift], dependencies: [{target: Host}]}
+schemes:
+  Walk: {build: {targets: {Host: all, Walk: all}}, test: {targets: [Walk]}}

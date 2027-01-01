@@ -2,7 +2,11 @@ using System.Text.Json;
 namespace Kestrel;
 
 /// <summary>Words on the screen, a place on the picture as fractions, or both.</summary>
-public sealed record Target(string? Words, Spot? Spot = null);
+public sealed record Target(string? Words, Spot? Spot = null)
+{
+    /// <summary>Its number in the list that came with the picture.</summary>
+    public int? Number { get; init; }
+}
 public enum Shown { Shows, Gone, On, Off }
 public sealed record Check(Shown Kind, string Words);
 public enum ClickKind { Left, Right, Double }
@@ -45,8 +49,13 @@ public sealed class Refused(string why) : Exception(why);
 /// <summary>One line of a plan for a PC.</summary>
 public sealed record Step(Act Act, Check? Check = null, string Line = "")
 {
+    /// <summary>The words of what it touches, or the address it opens.</summary>
+    public string? Label => Act switch { Act.Click c => c.On.Words, Act.Set s => s.On.Words, Act.Type t => t.Into?.Words, Act.Url u => u.Address.OriginalString, _ => null };
     public bool Ends => Act is Act.Ask or Act.Answer or Act.Done or Act.Ignore or Act.HangUp;
     public bool Acts => Act is Act.Open or Act.Url or Act.Click or Act.Set or Act.Type or Act.Keys or Act.Menu or Act.Scroll or Act.Drag;
+
+    /// <summary>An address that only ever opens a page of Settings. It changes nothing by itself.</summary>
+    static bool SettingsPage(string text) => text.StartsWith("ms-settings:", StringComparison.Ordinal) && text.Length is > 12 and < 80 && text[12..].All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
 
     public static Step Read(string line)
     {
@@ -67,10 +76,11 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
             if (x is not (>= 0 and <= 1000) || y is not (>= 0 and <= 1000)) throw new Refused($"{key} must be on the picture, 0 to 1000.");
             return new Spot(Math.Min(x / 1000, 0.999), Math.Min(y / 1000, 0.999));
         }
+        int? listed() => field("n") is not { } v ? null : v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n > 0 || v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out n) && n > 0 ? n : throw new Refused("n is a number from the list of controls.");
         Target target(string key)
         {
-            var found = new Target(words(key), spot("at"));
-            return found.Words is null && found.Spot is null ? throw new Refused($"Say what to use with \"{key}\", \"at\" or both.") : found;
+            var found = new Target(words(key), spot("at")) { Number = listed() };
+            return found.Words is null && found.Spot is null && found.Number is null ? throw new Refused($"Say what to use with \"{key}\", \"n\" or \"at\".") : found;
         }
         // An end of a drag: a label or a place.
         Target end(string key) => words(key) is { } label ? new Target(label) : spot(key) is { } place ? new Target(null, place) : throw new Refused("drag needs from and to.");
@@ -89,7 +99,8 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
                 act = new Act.Open(app); break;
             case "url":
                 var text = words("url") ?? "";
-                if (!Uri.TryCreate(text.Contains("://") ? text : "https://" + text, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") || url.Host.Length == 0) throw new Refused("url must be a web address.");
+                if (text.StartsWith("ms-settings", StringComparison.OrdinalIgnoreCase) && !SettingsPage(text)) throw new Refused("That isn't a page of Settings.");
+                if (!Uri.TryCreate(text.Contains("://") || SettingsPage(text) ? text : "https://" + text, UriKind.Absolute, out var url) || !(url.Scheme is "http" or "https" && url.Host.Length > 0 || SettingsPage(text))) throw new Refused("url must be a web address or a page of Settings.");
                 act = new Act.Url(url); break;
             case "click" when words("set") is { } state:
                 if (state is not ("on" or "off")) throw new Refused("set is on or off.");
@@ -98,8 +109,8 @@ public sealed record Step(Act Act, Check? Check = null, string Line = "")
             case "type":
                 var typed = raw("text") ?? "";
                 if (typed.Length > 20_000 || typed.Length == 0 && !flag("submit") && !flag("replace")) throw new Refused("There was no text, or too much.");
-                var into = new Target(words("into"), spot("at"));
-                act = new Act.Type(typed, into.Words is null && into.Spot is null ? null : into, flag("submit"), flag("replace")); break;
+                var into = new Target(words("into"), spot("at")) { Number = listed() };
+                act = new Act.Type(typed, into.Words is null && into.Spot is null && into.Number is null ? null : into, flag("submit"), flag("replace")); break;
             case "keys":
                 if (words("keys") is not { Length: <= 60 } keys) throw new Refused("Give keys, such as ctrl+n.");
                 act = new Act.Keys(keys.ToLowerInvariant(), (int)Math.Clamp(number("times") ?? 1, 1, 60)); break;

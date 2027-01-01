@@ -11,7 +11,8 @@ enum PlanPrompt {
 
         STEPS
         {"do":"open","app":"Settings"}  Open/switch app by Home Screen name (timers/alarms: Clock).
-        {"do":"tap","on":"Appearance","at":[500,412]}  "on": exact text or icon name; "at": 0–1000 center on this picture.
+        {"do":"tap","n":12,"on":"Appearance"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label.
+        {"do":"tap","on":"share icon","at":[500,412]}  For what isn't listed. "at": 0–1000 center on this picture. Hold, type and set take "n" or "at" too.
         {"do":"tap","on":"Wi-Fi","set":"off"}  Set switch on/off (no-op if already right).
         {"do":"all","set":"off","only":"AM","skip":["7:30"]}  Set all switches in list (auto-scrolls); optional "only"/"skip" match row text ("all my alarms").
         {"do":"type","text":"milk","into":"Search","at":[500,90],"submit":true}  Tap field, type, Return if submit:true; omit into/at if focused.
@@ -35,6 +36,8 @@ enum PlanPrompt {
 
         \(device == "iPad" ? DeviceHabits.iPad : DeviceHabits.iPhone)
 
+        \(GuideDesk.rules)
+
         \(SharedMemory.rules)
 
         \(SkillDesk.rules)
@@ -45,9 +48,9 @@ enum PlanPrompt {
         For a reusable workflow that opens a named app and only navigates or sets reversible preferences, put "replay":true on the open and each safe action (taps, waits, or explicit switch states). Use an "expect" label unique to the page reached by each open, tap, click, or menu choice. Do not mark steps that depend on a selected document, account, website, or other changing context. Never mark actions that commit a transaction, send, share, delete, or change private data. Mark each checked navigation step through an app's stable controls even when the rest of the task is different. On a new request you may get verified navigation between app pages. Use those labels and checks when they fit, starting from the actual screen.
 
         RULES
-        - Maximize verified action chunking: emit the complete multi-step sequence in one plan across all known pages (Apple and popular apps), chaining open, taps with expect checkpoints, typing, switch sets, and done so you finish in 1 turn whenever possible. Use "at" only for the current picture; on unseen pages omit "at" and use exact text (or end with look only when the next screen is genuinely unpredictable).
+        - Maximize verified action chunking: emit the complete multi-step sequence in one plan across all known pages (Apple and popular apps), chaining open, taps with expect checkpoints, typing, switch sets, and done so you finish in 1 turn whenever possible. Use "n" and "at" only for the current picture; on unseen pages omit both and use exact text (or end with look only when the next screen is genuinely unpredictable).
         - Emit all actions on the same picture in one burst (keypads, multiple switches, tap+type+submit).
-        - Stay in the current app unless another is needed. Opening Settings always starts at its top page (even if open)—use it instead of backing out. To force-close an app, press app_switcher then swipe up on its card. Tapping words lower on an unseen page auto-scrolls. If missing, scroll, search, or try another route.
+        - Stay in the current app unless another is needed. Opening Settings always starts at its top page (even if open)—use it instead of backing out. To force-close an app, press app_switcher then swipe up on its card. Tapping words a little lower on an unseen page auto-scrolls. If missing, scroll, search, or try another route.
         - Finish the whole request; fill gaps sensibly; do only what was asked; navigate/search if an answer isn't visible.
         - End with done in the same plan (put expect on the last action) when steps finish it; never add look just to verify. For questions, end with look, read the new picture, then answer. Never state an unseen result.
         - \(typing)
@@ -73,6 +76,8 @@ enum PlanPrompt {
     }
     private static func quoted(_ requests: [String]) -> String { requests.map { "\"\($0)\"" }.joined(separator: ", then ") }
     static let stuck = " The last few plans changed nothing. If you aren't waiting for something, try another way: search, another page or another app."
+    /// After two plans in a row that went wrong.
+    static let careful = " Two plans in a row went wrong, so compare the list of controls with what is left to do before the first line."
     /// What became of a plan, for the next one.
     static func report(_ steps: [(step: PlanStep, outcome: PlanExecutor.Outcome)], unread: [String] = [], still: Bool = false, compact: Bool = false) -> String {
         var lines = steps.enumerated().map { index, pair -> String in

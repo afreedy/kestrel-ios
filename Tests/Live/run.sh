@@ -14,8 +14,10 @@ rm -rf "$d/Live" "$d/Host"
 mkdir "$d/Live" "$d/Host"
 cp Tests/Live/*.swift iOS/App/KeyboardLayouts.json "$d/Live/"
 cp iOS/App/{DiveLog,PhoneMove,LaunchName,Channel,TypingLayout,FlightPolicy,LiveVoice,OwnerAsk,FlightFault,FlightOpening,ScreenPatch,ScreenFrame,ScreenPose,ThermalEnvelope}.swift "$d/Live/"
-cp iOS/App/Planner/{PlanStep,TaskHandoff,ScreenText,PlanExecutor,RouteMemory,NavigationMemory,PlanPrompt,Provider,MacLink,ChatGPTPlan,ModelLine,PlanCall,Skills,Steering}.swift "$d/Live/"
+cp iOS/App/Planner/{PlanStep,TaskHandoff,ScreenText,ScreenList,Guides,PlanExecutor,RouteMemory,NavigationMemory,PlanPrompt,Provider,MacLink,ChatGPTPlan,ModelLine,PlanCall,SharedMemory,Skills,Steering}.swift "$d/Live/"
 sed -i '' 's/Bundle\.main/Bundle(for: PhoneCapture.self)/' "$d/Live/TypingLayout.swift"
+# GUIDES=off leaves the guides out, to see what they change.
+cp iOS/App/Guides/guides-iphone.json "$d/Live/"; [[ "${GUIDES:-}" != off ]] || echo '{"system":"iOS","version":"27.3","guides":[]}' > "$d/Live/guides-iphone.json"
 sed -e '/^extension SoloAudio/d' -e '/^extension PhoneSession/,/^}$/d' iOS/App/PhoneCall.swift > "$d/Live/PhoneCall.swift"
 cat > "$d/Host/App.swift" <<'S'
 import SwiftUI

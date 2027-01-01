@@ -23,6 +23,11 @@ struct MacLook: @unchecked Sendable {
     var scene: MacScene? = nil
 }
 
+extension MacLook {
+    /// The same things by number, for the model.
+    var list: ScreenList { ScreenList(controls: items.filter(\.control), text: items.filter { !$0.control }, top: 0, most: 90) }
+}
+
 /// What came of one step.
 enum MacOutcome: Equatable, Sendable {
     case did(String), already(String)

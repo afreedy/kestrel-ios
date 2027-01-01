@@ -336,6 +336,26 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(restored == memory)
     }
 
+    @Test func theListGoesWithThePictureAndNotIntoTheHistory() async throws {
+        let body = FakeBody(), brain = FakeBrain(), state = CallState()
+        var look = FakeBody.makeLook()
+        look.items = [ScreenItem(words: "Save", box: CGRect(x: 0.5, y: 0.8, width: 0.1, height: 0.02), control: true)]
+        body.looks = [look]
+        var ran = [MacStep]()
+        body.runHandler = { ran.append($0); return ran.count == 1 ? .unsure("It didn't change.") : .did("") }
+        brain.handler = { _, turn in FakeBrain.lines(turn == 0 ? [#"{"do":"click","n":1}"#] : [#"{"do":"done","text":"Saved."}"#]) }
+        let guides = MacGuideDesk(desk: GuideDesk(GuidePack(system: "this Mac", version: "", guides: [.init(goal: "Save a copy", how: "cmd+shift+s")]), version: "27"))
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice(), recipeFile: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), guides: guides, names: { [] })
+        await call.start()
+        call.say("save a copy")
+        #expect(await waitUntil { brain.turns.count == 2 })
+        let first = brain.turns[0].messages.last!.text, second = brain.turns[1].messages
+        #expect(first.contains("1 Save 550,810") && first.contains("cmd+shift+s"))
+        #expect(second.first?.text.contains(ScreenList.title) == false && second.last?.text.contains(ScreenList.title) == true)
+        if case .click(let target, _)? = ran.first?.act { #expect(target.words == "Save") } else { Issue.record("No click") }
+        call.hangUp()
+    }
+
     @Test func aCallWritesWhatItDidAndThenNeedsNoModel() async throws {
         let body = FakeBody(), brain = FakeBrain(), state = CallState(), desk = SkillDesk(platform: "mac")
         body.acceptsLocalCommands = true

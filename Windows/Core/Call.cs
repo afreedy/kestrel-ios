@@ -4,7 +4,7 @@ namespace Kestrel;
 
 /// <summary>One call: words, a look, a streamed plan, its steps, and a new plan after any
 /// surprise. Everything here runs on one thread.</summary>
-public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, IVoice voice, Func<Frame, byte[]?> photo, Func<double>? clock = null, SkillDesk? skills = null)
+public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, IVoice voice, Func<Frame, byte[]?> photo, Func<double>? clock = null, SkillDesk? skills = null, GuideDesk? guides = null)
 {
     /// <summary>Timings and outcomes for --ask. Not set in ordinary use.</summary>
     public static Action<string>? OnNote;
@@ -20,6 +20,8 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
     Job? work; EarlyPlan? early; CancellationTokenSource live = new();
     List<ModelTurn.Message> history = []; List<string> job = [];
     readonly Notes notes = new(brain.MemoryAsync);
+    /// <summary>Where things normally are in Windows. Without a file nothing is kept.</summary>
+    readonly GuideDesk guides = guides ?? new();
     /// <summary>What Kestrel learned to do, here or on another device. Only a desk that is kept has its tasks reviewed.</summary>
     readonly SkillDesk skills = skills ?? new(_ => Task.FromResult<string?>(null)); readonly bool reviews = skills is not null; string front = "";
     readonly List<Echo> spoken = []; (Steer Steer, double At)? steered; EndGuard ends = new();
@@ -227,7 +229,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
 
     // MARK: Planning before the sentence is over
 
-    sealed record Ready(Channel<string> Lines, PlanReader Reader, CancellationTokenSource Stop, Look Look, string Text);
+    sealed record Ready(Channel<string> Lines, PlanReader Reader, CancellationTokenSource Stop, Look Look, string Text, ScreenList List);
     sealed record EarlyPlan(string Words, int Known, double At, CancellationTokenSource Stop, Task<Ready?> Prepared) { public void Cancel() => Stop.Cancel(); }
 
     static string Plain(string text)
@@ -253,14 +255,15 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
             {
                 var news = notes.RefreshAsync(); var look = await body.LookAsync(stop.Token); var image = await Task.Run(() => photo(look.Image), stop.Token); await news;
                 if (image is null) return null;
-                var text = Prompt.Asked(words, during) + (DrawingRequest.From(words).Guidance ? "" : skills.Hints(words, look.App).Text) + notes.News(before) + "\n" + Prompt.Context(look);
-                return Ask([.. before, new(true, text, image)], look, text, stop);
+                var text = Prompt.Asked(words, during) + (DrawingRequest.From(words).Guidance ? "" : Known(words, look.App, [], [])) + notes.News(before) + "\n" + Prompt.Context(look);
+                var list = new ScreenList(look.Items);
+                return Ask([.. before, new(true, text + list.Told(), image)], look, text, list, stop);
             }
             catch (Exception e) when (e is OperationCanceledException or Trouble) { return null; }
         }
     }
     /// <summary>Lines are kept as they come, so a slow step never holds up the reading.</summary>
-    Ready Ask(IReadOnlyList<ModelTurn.Message> messages, Look look, string text, CancellationTokenSource stop)
+    Ready Ask(IReadOnlyList<ModelTurn.Message> messages, Look look, string text, ScreenList list, CancellationTokenSource stop)
     {
         var lines = Channel.CreateUnbounded<string>(); var reader = new PlanReader();
         _ = Task.Run(async () =>
@@ -273,7 +276,14 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
             }
             catch (Exception e) { lines.Writer.TryComplete(e); }
         });
-        return new(lines, reader, stop, look, text);
+        return new(lines, reader, stop, look, text, list);
+    }
+    /// <summary>What was learned, and where the guide says it is when nobody did it here before. What was given is added to the lists.</summary>
+    string Known(string words, string app, List<string> offered, List<Guide> guided)
+    {
+        var learned = skills.Hints(words, app); var guide = guides.Hints(words, app, known: skills.Proven(learned.Given, words));
+        offered.AddRange(learned.Given); guided.AddRange(guide.Given);
+        return learned.Text + guide.Text;
     }
     async Task<Ready?> TakeEarly(string words)
     {
@@ -316,7 +326,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
 
     async Task Serve(string words, List<string> during, bool wasPaused, CancellationToken stop)
     {
-        var did = new List<SkillDesk.Did>(); var offered = new List<string>(); var ending = SkillDesk.End.Stopped; bool whole0 = during.Count == 0; string? study = null;
+        var did = new List<SkillDesk.Did>(); var offered = new List<string>(); var guided = new List<Guide>(); var looked = new List<(string Label, bool Fine, bool Missing)>(); int misses = 0; var ending = SkillDesk.End.Stopped; bool whole0 = during.Count == 0; string? study = null;
         var text = Prompt.Asked(words, during); bool kept = false, answered = false; ModelTurn.Message? request = null;
         try
         {
@@ -361,7 +371,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
             early?.Cancel(); early = null;
             if (!drawing.Guidance)
             {
-                skills.Sync(); var found = skills.Hints(words, front); offered.AddRange(found.Given); text += found.Text;
+                skills.Sync(); text += Known(words, front, offered, guided);
                 if (study is not null) { text += SkillDesk.Studying(study); ready?.Stop.Cancel(); ready = null; }
             }
             if (ready is null) { await notes.RefreshAsync(); text += notes.News(history); }
@@ -382,7 +392,9 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                     var image = await Task.Run(() => photo(look.Image), stop);
                     if (image is null) { answered = true; Fail("I couldn’t read the screen."); return; }
                     var sentText = text + "\n" + Prompt.Context(look);
-                    plan = Ask([.. history, new(true, sentText, image)], look, sentText, CancellationTokenSource.CreateLinkedTokenSource(live.Token));
+                    // The list goes with this picture only, so the history keeps the words without it.
+                    var list = new ScreenList(look.Items);
+                    plan = Ask([.. history, new(true, sentText + list.Told(), image)], look, sentText, list, CancellationTokenSource.CreateLinkedTokenSource(live.Token));
                 }
                 else { lookEpoch++; prewarmed = null; }
                 var picture = plan.Look.Image; front = plan.Look.App;
@@ -397,7 +409,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                         if (first) { first = false; OnNote?.Invoke($"first line after {(Now - asking) * 1000:0} ms"); }
                         wrote.Add(raw);
                         Step step;
-                        try { step = Step.Read(raw); }
+                        try { step = plan.List.Named(Step.Read(raw)); }
                         catch (Refused e) { trace.Add((new(new Act.LookAgain(), null, raw), Outcome.Held(e.Message))); break; }
                         if (drawing.Guidance && (step.Acts || step.Act is Act.Remember or Act.Forget or Act.Learn))
                         {
@@ -430,7 +442,8 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                             _ => await body.RunAsync(step, stop),
                         };
                         if (step.Act is Act.Open opened && outcome.Fine) front = opened.App;
-                        did.Add(new(raw, step.Acts, outcome.Fine, outcome.Note, front));
+                        if (step.Label is { } label) looked.Add((label, outcome.Fine, !outcome.Fine && outcome.Note.Contains(Finder.Missing)));
+                        did.Add(new(step.Line, step.Acts, outcome.Fine, outcome.Note, front));
                         OnNote?.Invoke($"{outcome.Kind} in {(Now - began) * 1000:0} ms: {raw}{(outcome.Note.Length > 0 ? "  · " + outcome.Note : "")}");
                         if (step.Acts || step.Told is not null) state.Steps++;
                         if (outcome.Fine && step.Act is Act.Draw { Ink.Shape: not "label" }) marked = true;
@@ -501,12 +514,19 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                         text = "The owner didn't ask to end the call.";
                         continue;
                 }
+                misses = trace.All(t => t.Outcome.Fine) && !headway.Stalled ? 0 : misses + 1;
                 bool sent = trace.Any(t => t.Step.Acts);
-                text = Prompt.Report(trace, sent && lastSteps.Count == 0) + (headway.Stalled ? Prompt.Stuck : "");
+                text = Prompt.Report(trace, sent && lastSteps.Count == 0) + (headway.Stalled ? Prompt.Stuck : misses > 1 ? Prompt.Careful : "");
                 if (!drawing.Guidance && trace.LastOrDefault(t => t.Step.Acts) is { Step: { } last } act)
                 {
                     var more = skills.Hints(act.Outcome.Fine ? words : $"{words} {last.Told}", front, offered, !act.Outcome.Fine); offered.AddRange(more.Given);
                     if (more.Text.Length > 0) text = more.Text[1..] + "\n" + text;
+                    // The words of the step that failed may be what the guide calls something else.
+                    if (!act.Outcome.Fine)
+                    {
+                        var guide = guides.Hints($"{words} {last.Label}", front, guided); guided.AddRange(guide.Given);
+                        if (guide.Text.Length > 0) text = guide.Text[1..] + "\n" + text;
+                    }
                 }
             }
         }
@@ -514,7 +534,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         {
             if (kept && !answered) history.Add(dropped);
             // What the steps teach is written down however this ends.
-            if (did.Count > 0) { skills.Finish(words, did, ending, offered, whole0 && study is null); if (reviews) skills.ReviewAll(turn => brain.AskAsync(turn, default)); }
+            if (did.Count > 0) { guides.Learn(guided, looked, ending is not SkillDesk.End.Stopped); skills.Finish(words, did, ending, offered, whole0 && study is null); if (reviews) skills.ReviewAll(turn => brain.AskAsync(turn, default)); }
         }
     }
 

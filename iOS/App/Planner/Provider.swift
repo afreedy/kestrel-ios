@@ -181,6 +181,8 @@ struct ModelTurn: Sendable {
     var rules: String
     var messages: [Message]
     var session: String? = nil
+    /// The last plans failed, so this one is worth a little more thought.
+    var harder = false
 
     /// Prefix-cache-friendly compaction: preserves byte-identical history until the
     /// high-water mark (`> 60`), then drops an even-aligned block of old turns so

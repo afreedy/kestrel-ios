@@ -284,7 +284,7 @@ sealed class Body : IBody
             if (!found.None) break;
         }
         if (found.One is { } one) return of(one);
-        throw new Refused(found.None ? $"\"{words}\" wasn't found on the screen." : Finder.Several(words, found.Items));
+        throw new Refused(found.None ? Finder.NotThere(words, controls) : Finder.Several(words, found.Items));
     }
 
     // MARK: Checking

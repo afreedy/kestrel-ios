@@ -45,6 +45,15 @@ public static class Finder
     static readonly Dictionary<string, string[]> spoken = new() { ["+"] = ["plus", "add"], ["-"] = ["minus", "subtract"], ["×"] = ["multiply by", "multiply"], ["÷"] = ["divide by", "divide"], ["="] = ["equals"], ["%"] = ["percent"] };
     static readonly string[] digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 
+    /// <summary>Said when nothing on the screen has those words.</summary>
+    public const string Missing = "wasn't found on the screen";
+    public static string NotThere(string words, IEnumerable<ScreenItem> items)
+    {
+        var wanted = SkillText.Terms(words);
+        var close = items.Where(i => i.Words.Length <= 60).Select(i => (i.Words, Alike: SkillText.Alike(wanted, SkillText.Terms(i.Words)))).Where(i => i.Alike >= 0.5).OrderByDescending(i => i.Alike).Select(i => i.Words).Distinct().Take(3).ToList();
+        return $"\"{words}\" {Missing}." + (close.Count == 0 ? "" : " Close to it: " + string.Join(", ", close.Select(c => $"\"{c}\"")) + ".");
+    }
+
     /// <summary>The whole label, then letters that look alike, then nearly all of it from the start.</summary>
     public static Found Find(string words, IEnumerable<ScreenItem> items, Spot? near = null)
     {

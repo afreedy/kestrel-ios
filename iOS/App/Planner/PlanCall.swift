@@ -25,6 +25,8 @@ import Foundation
     private let notes: SharedMemory
     /// What Kestrel learned to do, here or on another device.
     private let skills: SkillDesk
+    /// Where things are in this system.
+    private let guides: GuideDesk
     private let sendHandoff: @Sendable (TaskHandoff) async -> HandoffResponse
     private let claimHandoff: @Sendable (String?) async -> TaskHandoff?
     private static let liveHandoff: @Sendable (TaskHandoff) async -> HandoffResponse = { package in
@@ -54,12 +56,14 @@ import Foundation
         book: ProviderBook = .saved,
         notes: SharedMemory = .phone,
         skills: SkillDesk = .phone,
+        guides: GuideDesk = .phone,
         sendHandoff: @escaping @Sendable (TaskHandoff) async -> HandoffResponse = PlanCall.liveHandoff,
         claimHandoff: @escaping @Sendable (String?) async -> TaskHandoff? = PlanCall.liveClaimHandoff
     ) {
         line = ModelLine(book)
         self.notes = notes
         self.skills = skills
+        self.guides = guides
         self.sendHandoff = sendHandoff
         self.claimHandoff = claimHandoff
     }
@@ -565,7 +569,7 @@ import Foundation
         let words: String
         let known: Int
         let startedAt: Double
-        let prepared: Task<(queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, promptText: String)?, Never>
+        let prepared: Task<(queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, list: ScreenList, promptText: String)?, Never>
         func cancel() {
             prepared.cancel()
             let t = prepared
@@ -612,16 +616,19 @@ import Foundation
         if before.last?.owner == true { before.append(Self.dropped) }
         let asked = PlanPrompt.asked(words, during: during)
         let startedAt = now
-        let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, promptText: String)? in
+        let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, list: ScreenList, promptText: String)? in
             guard let self else { return nil }
             async let news: Void = self.notes.refresh()
-            let image = await self.picture()
+            async let listed = self.listing()
+            let image = await self.picture(), list = await listed
             await news
             guard let image, !Task.isCancelled else { return nil }
             let hints = during.isEmpty ? self.navigationHints(words) : []
-            let promptText = asked + NavigationMemory.context(hints) + self.skills.hints(words, app: self.appName).text + self.notes.news(after: before) + "\nThe screen now:"
+            let learned = self.skills.hints(words, app: self.appName)
+            let guide = self.guides.hints(words, app: self.appName, known: self.skills.proven(learned.given, for: words))
+            let promptText = asked + NavigationMemory.context(hints) + learned.text + guide.text + self.notes.news(after: before) + "\nThe screen now:"
             let turn = ModelTurn(rules: PlanPrompt.rules(folds: self.capture?.pose?.folds == true, device: DeviceForm.name),
-                                 messages: before + [.init(owner: true, promptText, image: image.small)])
+                                 messages: before + [.init(owner: true, promptText + list.told(), image: image.small)])
             let stream = self.line.ask(turn)
             let queue = PlanLineQueue()
             let producer = Task {
@@ -636,13 +643,13 @@ import Foundation
                     await queue.finish(stray: reader.stray, error: error)
                 }
             }
-            return (queue, producer, image.full, promptText)
+            return (queue, producer, image.full, list, promptText)
         }
         early = EarlyPlan(words: Self.plain(words), known: before.count, startedAt: startedAt, prepared: prepared)
     }
     private static let dropped = ModelTurn.Message(owner: false, #"{"do":"say","text":"I stopped there, because the owner said something new."}"#)
     /// The early answer to exactly these words, once, if nothing was done since.
-    private func takeEarly(_ words: String) async -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, promptText: String)? {
+    private func takeEarly(_ words: String) async -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, list: ScreenList, promptText: String)? {
         guard let kept = early else { return nil }
         early = nil
         let expected = history.last?.owner == true ? history.count + 1 : history.count
@@ -812,10 +819,12 @@ import Foundation
         var navigator = NavigationMemory.Cursor()
         var navigationChanged = false
         // What the steps teach is written down however this ends.
-        var did = [SkillDesk.Did](), offered = [String](), ending = SkillDesk.End.stopped, app = appName
+        var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), misses = 0, ending = SkillDesk.End.stopped, app = appName
+        var looked = [(label: String, fine: Bool, missing: Bool)]()
         let study = during.isEmpty && canActLocally ? await studied(words) : nil
         defer {
             if learns, !did.isEmpty {
+                guides.learn(guided, from: looked, finished: ending != .stopped)
                 skills.finish(words, did, end: ending, given: offered, whole: unfinished.isEmpty && canActLocally && study == nil)
                 skills.reviewAll(line.book)
             }
@@ -916,6 +925,10 @@ import Foundation
                 text += found.text
                 offered += found.given
                 counters["skillHints", default: 0] += found.given.count
+                let guide = guides.hints(words, app: app, known: skills.proven(found.given, for: words))
+                text += guide.text
+                guided += guide.given
+                counters["guideHints", default: 0] += guide.given.count
             }
             if let study { text += SkillDesk.studying(study) }
         }
@@ -979,6 +992,7 @@ import Foundation
                     // if the same screen is still current when the wait ends.
                     let revision = changedAt, token = epoch
                     async let prepared = preparePicture()
+                    if ThermalEnvelope.shared.policy.allowPreemptive { Task { _ = await listing() } }
                     await hands.settle(since: revision - 0.001, least: 0, most: 0.38, rest: 0.085)
                     let candidate = await prepared
                     if revision == changedAt, token == epoch { image = candidate }
@@ -993,7 +1007,10 @@ import Foundation
                 }
             }
             headway.sees()
-            hands.saw(given?.image ?? image?.full)
+            // Read beside the picture, and of the same moment.
+            let list = if let given { given.list } else { await listing() }
+            counters["listed", default: 0] += list.items.count
+            hands.saw(given?.image ?? image?.full, list)
             let unseen = (given?.image ?? image?.full).map { screens.new(ScreenPatch.outline($0)) } ?? true
             let asking = now
             // Keep the exact sent prompt text byte-identical in history so automatic
@@ -1010,7 +1027,7 @@ import Foundation
                 }
                 wrote.append(raw)
                 let step: PlanStep
-                do { step = try PlanStep.read(raw) } catch {
+                do { step = try PlanStep.read(raw).named(by: list) } catch {
                     trace.append((PlanStep(act: .look, line: raw), .held((error as? PlanStep.Refused)?.why ?? "It couldn't be read.")))
                     stop = true
                     return
@@ -1034,7 +1051,7 @@ import Foundation
                     // It can still be the last app that is named here for a moment.
                     if let now = foregroundBundle?(), now != bundle { skills.opened(name, as: now) }
                 } else if !appName.isEmpty { app = appName }
-                did.append(.init(line: raw, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
+                did.append(.init(line: step.line, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
                 if canActLocally, during.isEmpty, active, !Task.isCancelled {
                     let action: NavigationMemory.Cursor.Action = switch step.act {
                     case .open(let app): .open(app)
@@ -1051,6 +1068,7 @@ import Foundation
                         saveMemory()
                     }
                 }
+                if let label = step.label { looked.append((label, outcome.fine, !outcome.fine && outcome.note.contains(PlanExecutor.missing))) }
                 trace.append((step, outcome))
                 if !outcome.fine || trace.count >= 90 { stop = true }
             }
@@ -1063,7 +1081,7 @@ import Foundation
                     producer = given.producer
                 } else {
                     let turn = ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true, device: DeviceForm.name),
-                                         messages: history + [.init(owner: true, sentPrompt, image: image?.small)])
+                                         messages: history + [.init(owner: true, sentPrompt + list.told(), image: image?.small)], harder: misses > 1)
                     let answer = line.ask(turn)
                     let q = PlanLineQueue()
                     queue = q
@@ -1183,13 +1201,21 @@ import Foundation
                 default: break
                 }
             }
+            misses = trace.allSatisfy(\.outcome.fine) && !headway.stalled ? 0 : misses + 1
             let sent = trace.last { $0.step.acts } != nil, still = sent && changedAt < asking
-            text = PlanPrompt.report(trace, still: still, compact: true) + (headway.stalled ? PlanPrompt.stuck : "")
+            text = PlanPrompt.report(trace, still: still, compact: true) + (headway.stalled ? PlanPrompt.stuck : misses > 1 ? PlanPrompt.careful : "")
             if learns, let last = trace.last(where: { $0.step.acts }) {
                 text += DeviceHabits.hint(last.step.line, fine: last.outcome.fine, still: still, platform: skills.platform)
                 let more = skills.hints(last.outcome.fine ? words : "\(words) \(last.step.told ?? "")", app: app, leaving: Set(offered), stuck: !last.outcome.fine)
                 offered += more.given
                 if !more.text.isEmpty { text = more.text.dropFirst() + "\n" + text }
+                // The words of the step that failed may be what the guide calls something else.
+                if !last.outcome.fine {
+                    let guide = guides.hints("\(words) \(last.step.label ?? "")", app: app, leaving: guided)
+                    guided += guide.given
+                    counters["guideHints", default: 0] += guide.given.count
+                    if !guide.text.isEmpty { text = guide.text.dropFirst() + "\n" + text }
+                }
             }
         }
     }
@@ -1381,6 +1407,22 @@ import Foundation
             cachedPhoto = nil
         }
         wakeFrameWaiters()
+    }
+    /// The controls that go with the picture, or none if the screen moved meanwhile.
+    /// Reading the picture is quick and always answers. iOS may be slow, so it isn't waited for long.
+    private func listing() async -> ScreenList {
+        let at = changedAt, token = epoch, started = now
+        let known = Task { await controls() }
+        let read = await text(fast: ThermalEnvelope.shared.policy.preferFastOCR)
+        let (first, came) = AsyncStream<[ScreenItem]>.makeStream()
+        Task { came.yield(await known.value ?? []); came.finish() }
+        let late = Task { try? await Task.sleep(for: .milliseconds(Int(max(0.06, 0.32 - (now - started)) * 1000))); came.yield([]); came.finish() }
+        defer { late.cancel() }
+        var described = [ScreenItem]()
+        for await items in first { described = items; break }
+        guard at == changedAt, token == epoch else { return ScreenList() }
+        counters["listMS", default: 0] += Int((now - started) * 1000)
+        return ScreenList(controls: described, text: read, top: DeviceForm.pad ? 0.026 : 0.055)
     }
     private func preparePicture() async -> (full: CGImage, small: Data)? {
         guard ThermalEnvelope.shared.policy.allowPreemptive, alive else { return nil }

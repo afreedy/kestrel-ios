@@ -390,6 +390,15 @@ enum SkillSteps {
         return ("\nSkills Kestrel learned that may help\(stuck ? " now" : ""):\n" + found.map(told).joined(separator: "\n"), found.map(\.id))
     }
 
+    /// Whether one of these did the same thing here before, so nobody has to look up how.
+    func proven(_ given: [String], for request: String) -> Bool {
+        let asked = SkillText.terms(request)
+        return given.contains { id in
+            guard let skill = kept.skills[id], skill.kind == "task", let way = best(skill, on: platform), way.worked > way.failed else { return false }
+            return ([skill.goal] + skill.say).contains { SkillText.alike(asked, SkillText.terms($0)) >= 0.75 }
+        }
+    }
+
     struct Command { var skill: String, way: String, lines: [String] }
     /// Steps that have earned running without a model. Only the exact request they were learned from, with other words in its blanks.
     func command(_ request: String, app: String) -> Command? {

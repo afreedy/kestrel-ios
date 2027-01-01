@@ -330,6 +330,13 @@ public sealed class SkillDesk
         var found = Find(request, app, stuck ? 3 : 5, leaving ?? [], stuck);
         return found.Count == 0 ? ("", []) : ($"\nSkills Kestrel learned that may help{(stuck ? " now" : "")}:\n" + string.Join('\n', found.Select(Told)), [.. found.Select(s => s.Id)]);
     }
+    /// <summary>Whether one of these did the same thing here before, so nobody has to look up how.</summary>
+    public bool Proven(IReadOnlyCollection<string> given, string request)
+    {
+        var asked = SkillText.Terms(request);
+        return given.Any(id => kept.Skills.GetValueOrDefault(id) is { Kind: "task" } skill && (skill.Ways.GetValueOrDefault(platform) ?? []).Values.Any(w => w.Net() > 0)
+            && skill.Say.Append(skill.Goal).Any(p => SkillText.Alike(asked, SkillText.Terms(p)) >= 0.75));
+    }
     /// <summary>Steps that have earned running without a model. Only the exact request they were learned from, with other words in its blanks.</summary>
     public Command? Ready(string request, string app)
     {

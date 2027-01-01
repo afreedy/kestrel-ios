@@ -98,6 +98,7 @@ import XCTest
         while LinkBox.clock - start < limit, call.busyAt > LinkBox.clock - 0.05 || LinkBox.clock - start < 0.3, fault == nil { try? await Task.sleep(for: .milliseconds(20)) }
         let spent = LinkBox.clock - start
         print("LIVE | \(words) | \(String(format: "%.1f", spent)) s | \((call.counters["pictures"] ?? 0) - before) model turns | \(moves.count) inputs | \(said.joined(separator: " / ")) | \(fault?.message ?? "")")
+        print("LIVE   listed \(call.counters["listed"] ?? 0), reading the list \(call.counters["listMS"] ?? 0) ms in all")
         print("LIVE   " + call.timings.suffix(14).joined(separator: ", "))
         for message in call.history.suffix(8) { print("LIVE   " + (message.owner ? "> " : "< ") + message.text.replacingOccurrences(of: "\n", with: "\nLIVE     ")) }
         XCTAssertNil(fault)
@@ -142,6 +143,13 @@ import XCTest
     func testReduceMotion() async {
         _ = await ask("turn on reduce motion")
         XCTAssertTrue(elements()?.contains { $0.on == true && $0.words == "Reduce Motion" } == true)
+    }
+    /// Places that moved in iOS 27, or that go by another name than the one asked for.
+    func testFindsItsWay() async {
+        _ = await ask("can you turn on subtitles", within: 150)
+        XCTAssertTrue(elements()?.contains { $0.on == true && $0.words.contains("Closed Captions") } == true)
+        _ = await ask("swap google for duckduckgo in safari", within: 150)
+        XCTAssertTrue(elements()?.contains { $0.words.contains("DuckDuckGo") } == true)
     }
     /// Up to 1.0 (32) every request ended after sixteen answers.
     func testManyAnswers() async {

@@ -14,8 +14,8 @@ enum MacPrompt {
 
         STEPS
         {"do":"open","app":"Safari"}  Open or bring an app to the front by name.
-        {"do":"url","url":"https://example.com"}  Open a web address directly in the default browser.
-        {"do":"click","on":"Save","at":[500,412]}  "on": exact label/text; "at": 0–1000 center on this picture; optional "kind":"left"|"right"|"double" (default "left").
+        {"do":"url","url":"https://example.com"}  Open a web address directly in the default browser. An x-apple.systempreferences: address from a guide opens that page of System Settings.
+        {"do":"click","n":12,"on":"Save"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label. For what isn't listed use "on" and "at", its 0–1000 center on this picture. Set and type take "n" too. Optional "kind":"left"|"right"|"double" (default "left").
         {"do":"click","on":"Wi-Fi","set":"off"}  Set a checkbox or switch on/off (no-op if already right).
         {"do":"type","text":"milk","into":"Search","at":[500,90],"submit":true,"replace":true}  Click field, optionally clear it if replace:true, type, Return if submit:true; omit into/at if already focused.
         {"do":"keys","keys":"cmd+t"}  Keyboard shortcut or key (e.g. cmd+l, cmd+n, cmd+w, cmd+f, cmd+s, cmd+shift+n, escape, return, tab); optional "times":N.
@@ -50,7 +50,9 @@ enum MacPrompt {
         - In browsers, use "url" to go straight to known sites, or "keys":"cmd+t" (new tab) and "keys":"cmd+l" (address bar) then "type" with "submit":true.
         - Use "open" to switch apps instead of clicking the Dock.
         \(DeviceHabits.mac)
-        - Use "at" only for the current picture; on unseen screens omit "at" and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
+        - Use "n" and "at" only for the current picture; on unseen screens omit both and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
+
+        \(GuideDesk.rules)
 
         \(SharedMemory.rules)
 

@@ -160,10 +160,11 @@ static class Apps
     }
     public static async Task<Outcome> OpenUrl(Uri url, CancellationToken stop)
     {
-        var browser = Native.BrowserPath(); nint before = Native.GetForegroundWindow(); var title = Native.Title(before);
+        // A page of Settings opens in Settings, not in the browser.
+        bool settings = url.Scheme == "ms-settings"; var browser = settings ? null : Native.BrowserPath(); nint before = Native.GetForegroundWindow(); var title = Native.Title(before);
         try { using var _ = Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); }
         catch (System.ComponentModel.Win32Exception) { return Outcome.Held("Couldn't open the address."); }
-        bool its(nint w) => browser is null || string.Equals(Native.ExePath(Native.ProcessOf(w)), browser, StringComparison.OrdinalIgnoreCase);
+        bool its(nint w) => settings ? Path.GetFileName(Native.ExePath(Native.ProcessOf(w)) ?? "").ToLowerInvariant() is "systemsettings.exe" or "applicationframehost.exe" : browser is null || string.Equals(Native.ExePath(Native.ProcessOf(w)), browser, StringComparison.OrdinalIgnoreCase);
         var began = Stopwatch.StartNew();
         bool ok = await Until(6, stop, () =>
         {
@@ -172,7 +173,7 @@ static class Apps
             if (now != 0 && its(now) && (now != before || Native.Title(now) != title || began.ElapsedMilliseconds > 900)) return true;
             return began.ElapsedMilliseconds > 1500 && Windows().FirstOrDefault(its) is not 0 and var w && Activate(w);
         });
-        return ok ? Outcome.Did($"Opened {url.AbsoluteUri}.") : Outcome.Unsure("Opened the address, but the browser didn't come to the front.");
+        return ok ? Outcome.Did($"Opened {url.AbsoluteUri}.") : Outcome.Unsure(settings ? "Opened that page, but Settings didn't come to the front." : "Opened the address, but the browser didn't come to the front.");
     }
     static async Task<bool> Until(double seconds, CancellationToken stop, Func<bool> done)
     {

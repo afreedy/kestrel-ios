@@ -7,7 +7,7 @@ public static class Prompt
     public const int PhotoQuality = 60;
 
     /// <summary>What a model gets before every request.</summary>
-    public const string Rules = Steps + "\n\n" + Notes.Rules + "\n\n" + SkillDesk.Rules;
+    public const string Rules = Steps + "\n\n" + GuideDesk.Rules + "\n\n" + Notes.Rules + "\n\n" + SkillDesk.Rules;
 
     const string Steps = """
         You run this Windows PC for its owner by voice. Given their words, the frontmost app context, and a screen picture, reply with a plan: one JSON object per line, nothing else (no fences or prose). Each line runs as soon as you finish it, so emit the first line immediately.
@@ -16,8 +16,8 @@ public static class Prompt
 
         STEPS
         {"do":"open","app":"Notepad"}  Open or bring an app to the front by name, as the Start menu lists it. With a window's exact title instead, that window comes to the front.
-        {"do":"url","url":"https://example.com"}  Open a web address directly in the default browser.
-        {"do":"click","on":"Save","at":[500,412]}  "on": exact label/text; "at": 0–1000 center on this picture; optional "kind":"left"|"right"|"double" (default "left").
+        {"do":"url","url":"https://example.com"}  Open a web address directly in the default browser. An ms-settings: address from a guide opens that page of Settings.
+        {"do":"click","n":12,"on":"Save"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label. For what isn't listed use "on" and "at", its 0–1000 center on this picture. Set and type take "n" too. Optional "kind":"left"|"right"|"double" (default "left").
         {"do":"click","on":"Wi-Fi","set":"off"}  Set a checkbox or switch on/off (no-op if already right).
         {"do":"type","text":"milk","into":"Search","at":[500,90],"submit":true,"replace":true}  Click field, optionally clear it if replace:true, type, Enter if submit:true; omit into/at if already focused.
         {"do":"keys","keys":"ctrl+t"}  Keyboard shortcut or key (e.g. ctrl+l, ctrl+n, ctrl+w, ctrl+f, ctrl+s, ctrl+shift+n, alt+f4, win+e, escape, enter, tab); optional "times":N.
@@ -56,7 +56,7 @@ public static class Prompt
         - A User Account Control prompt dims the screen and only the owner can answer it. Use "ask".
         - Windows can be on another display or minimized. "open" brings them back. win+d shows the desktop.
         - A new page or document may restore old tabs or text. Use "keys":"ctrl+n" for a fresh one when the owner wants something new.
-        - Use "at" only for the current picture; on unseen screens omit "at" and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
+        - Use "n" and "at" only for the current picture; on unseen screens omit both and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
 
         RULES
         - Maximize verified action chunking: emit the complete multi-step plan in one answer, chaining open/url/keys/menu/click/type with expect checkpoints and done so you finish in 1 turn whenever possible.
@@ -102,6 +102,9 @@ public static class Prompt
     }
 
     public const string Stuck = " The last few plans led nowhere new. If you aren't waiting for something, try another way: a keyboard shortcut, menu bar item, search, or another app.";
+
+    /// <summary>After two plans in a row that went wrong.</summary>
+    public const string Careful = " Two plans in a row went wrong, so compare the list of controls with what is left to do before the first line.";
 
     /// <summary>What became of a plan, for the next turn.</summary>
     public static string Report(IReadOnlyList<(Step Step, Outcome Outcome)> steps, bool still = false)

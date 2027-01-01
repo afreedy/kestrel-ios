@@ -1,4 +1,5 @@
 import CoreGraphics
+import AppKit
 import Foundation
 import os
 
@@ -54,6 +55,9 @@ import os
     private let notes: SharedMemory
     /// What Kestrel learned to do, here or on another device.
     private let skills: SkillDesk
+    private let guides: MacGuideDesk
+    /// Off in tests, which have a pretend Mac.
+    private let readsMac: Bool
     /// Only a desk that is kept has its tasks reviewed.
     private let reviews: Bool
     private var lastScroll: (way: MacStep.Way, token: String, at: Double)?
@@ -75,6 +79,7 @@ import os
         rules: @escaping () -> String = { MacPrompt.rules() },
         recipeFile: URL = RouteMemory.file,
         skills: SkillDesk? = nil,
+        guides: MacGuideDesk? = nil,
         handoffCloseDelay: Double = 2.0,
         names: @escaping @Sendable () async -> [String] = {
             let apps = await Task.detached(priority: .userInitiated) { MacApps.shared.names() }.value
@@ -94,6 +99,8 @@ import os
         self.recipeFile = recipeFile
         self.reviews = skills != nil
         self.skills = skills ?? SkillDesk(platform: "mac")
+        self.guides = guides ?? MacGuideDesk(desk: GuideDesk(.none, version: ""))
+        readsMac = guides != nil
         self.names = names
         self.recipes = RouteMemory.load(from: recipeFile)
     }
@@ -175,6 +182,7 @@ import os
                 await self.ears.prewarm()
                 return
             }
+            self.readFront()
             async let warmModel: Void = self.brain.warm(rules: rules)
             async let warmEars: Void = self.ears.prewarm()
             async let firstLook: MacLook? = try? await self.body.planningLook()
@@ -520,6 +528,18 @@ import os
 
     private var appName: String { skills.name(body.foregroundBundle) }
 
+    /// What was learned, and where the guide says it is when nobody did it here before.
+    private func known(_ words: String, app: String) -> (text: String, offered: [String], guided: [Guide]) {
+        let learned = skills.hints(words, app: app)
+        let guide = guides.desk.hints(words, app: app, known: skills.proven(learned.given, for: words))
+        return (learned.text + guide.text, learned.given, guide.given)
+    }
+    /// Menus are read beside the call, so a request never waits for them.
+    private func readFront() {
+        guard readsMac, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier, let name = app.localizedName else { return }
+        guides.front(name, pid: app.processIdentifier, version: app.bundleURL.flatMap { Bundle(url: $0)?.infoDictionary?["CFBundleShortVersionString"] as? String } ?? "")
+    }
+
     private func navigationHints(_ words: String) -> String {
         let edges = recipes.map.relevant(to: words, foreground: navigationApp, mac: true)
         Self.onNote?("Navigation hints: \(edges.count)")
@@ -544,6 +564,7 @@ import os
             return
         }
         early?.cancel()
+        readFront()
         let guidance = MacDrawing.guidanceOnly(words)
         let during = work == nil || guidance ? [] : job
         var before = history
@@ -557,9 +578,10 @@ import os
             guard let encoded = await self.encode(look), !Task.isCancelled else { return nil }
             await news
             let hints = during.isEmpty && !guidance ? self.navigationHints(words) : ""
-            let learned = guidance ? "" : self.skills.hints(words, app: look.app).text
+            let list = look.list
+            let learned = guidance ? "" : self.known(words, app: look.app).text
             let promptText = MacPrompt.asked(words, during: during) + hints + learned + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
-            let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText, image: encoded.data)])
+            let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText + list.told(), image: encoded.data)])
             let stream = self.brain.ask(turn)
             let queue = PlanLineQueue()
             let producer = Task {
@@ -735,10 +757,12 @@ import os
         var navigator = NavigationMemory.Cursor()
         let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
         // What the steps teach is written down however this ends.
-        var did = [SkillDesk.Did](), offered = [String](), ending = SkillDesk.End.stopped, app = appName
+        var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), misses = 0, ending = SkillDesk.End.stopped, app = appName
+        var looked = [(label: String, fine: Bool, missing: Bool)]()
         let study = standalone ? await studied(words) : nil
         defer {
             if !did.isEmpty {
+                guides.desk.learn(guided, from: looked, finished: ending != .stopped)
                 skills.finish(words, did, end: ending, given: offered, whole: standalone && study == nil)
                 let brain = brain
                 if reviews { skills.review { brain.ask($0) } }
@@ -797,9 +821,10 @@ import os
         }
         if !guidance {
             skills.sync()
-            let found = skills.hints(words, app: app)
+            let found = known(words, app: app)
             text += found.text
-            offered += found.given
+            offered += found.offered
+            guided += found.guided
             if let study { text += SkillDesk.studying(study) }
         }
         var kept = false, answered = false
@@ -869,6 +894,8 @@ import os
             let somewhereNew = trail.leads(to: look, outline: outline, after: lastSteps)
 
             let asking = now
+            // It goes with this picture only, so the history keeps the words without it.
+            let list = look.list
             let sentPrompt = given?.promptText ?? (text + "\n" + MacPrompt.context(look))
             var trace: Trace = []
             var wrote = [String]()
@@ -888,7 +915,7 @@ import os
                 wrote.append(raw)
                 let step: MacStep
                 do {
-                    step = try MacStep.read(raw)
+                    step = try MacStep.read(raw).named(by: list)
                 } catch {
                     let reason = (error as? MacStep.Refused)?.why ?? "It couldn't be read."
                     trace.append((MacStep(act: .look, line: raw), .held(reason)))
@@ -954,7 +981,8 @@ import os
                     app = name
                     if before != body.foregroundToken { skills.opened(name, as: body.foregroundBundle) }
                 } else if !appName.isEmpty { app = appName } else if app.isEmpty { app = look.app }
-                did.append(.init(line: raw, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
+                if let label = step.label { looked.append((label, outcome.fine, !outcome.fine && outcome.note.contains(MacFinder.missing))) }
+                did.append(.init(line: step.line, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
                 if standalone, during.isEmpty, active, !Task.isCancelled {
                     let action: NavigationMemory.Cursor.Action = switch step.act {
                     case .open(let app): .open(app)
@@ -987,7 +1015,7 @@ import os
                 } else {
                     let turn = ModelTurn(
                         rules: rulesProvider(),
-                        messages: history + [.init(owner: true, sentPrompt, image: jpegData)]
+                        messages: history + [.init(owner: true, sentPrompt + list.told(), image: jpegData)]
                     )
                     let stream = brain.ask(turn)
                     let q = PlanLineQueue()
@@ -1138,13 +1166,20 @@ import os
                 }
             }
 
+            misses = trace.allSatisfy(\.outcome.fine) && !headway.stalled ? 0 : misses + 1
             let sent = !guidance && trace.contains { $0.step.acts }
-            text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : "")
+            text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : misses > 1 ? PlanPrompt.careful : "")
             if !guidance, let last = trace.last(where: { $0.step.acts }) {
                 text += DeviceHabits.hint(last.step.line, fine: last.outcome.fine, still: !actedOK, platform: "mac")
                 let more = skills.hints(last.outcome.fine ? words : "\(words) \(last.step.told ?? "")", app: app, leaving: Set(offered), stuck: !last.outcome.fine)
                 offered += more.given
                 if !more.text.isEmpty { text = more.text.dropFirst() + "\n" + text }
+                // The words of the step that failed may be what the guide calls something else.
+                if !last.outcome.fine {
+                    let guide = guides.desk.hints("\(words) \(last.step.label ?? "")", app: app, leaving: guided)
+                    guided += guide.given
+                    if !guide.text.isEmpty { text = guide.text.dropFirst() + "\n" + text }
+                }
             }
         }
     }

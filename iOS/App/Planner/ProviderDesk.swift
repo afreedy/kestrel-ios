@@ -116,3 +116,11 @@ extension SharedMemory {
         return try await SharedMemory.ask(ask, through: pair)
     }
 }
+
+extension GuideDesk {
+    /// The guide to this iPhone or iPad. It came with the app, and nothing is looked up online.
+    static let phone: GuideDesk = {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        return .kept(.named(DeviceForm.pad ? "ipad" : "iphone"), version: "\(version.majorVersion).\(version.minorVersion)")
+    }()
+}

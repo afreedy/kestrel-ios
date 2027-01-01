@@ -9,6 +9,7 @@ Kestrel for iPhone has no server of its own, no analytics and no accounts. What 
 | Your voice | Turned into text on the iPhone. The sound isn't sent. |
 | Your words, as text | The AI you chose |
 | Pictures of the whole screen, including notifications | The AI you chose |
+| The labels and positions of the controls in that picture | The AI you chose |
 | What was done so far in the request | The AI you chose |
 
 If you set a backup, it gets the same when it takes over. With **Your computer**, everything goes sealed to your own Mac or PC first, then to the service that Claude Code, Codex or Antigravity uses. Each service has its own rules on keeping and training on data.
@@ -19,6 +20,7 @@ The code also contains two older ways to run a call, Skydive and an OpenRouter m
 
 - The pairing, keys and sign-ins are in the Keychain.
 - Workflow memory holds app names, UI labels, action types and checks from completed requests. Kestrel keeps it on the device, or between your iPhone and iPad with [Shared memory](#shared-memory) on, and uses it as context for the chosen AI when a matching request needs planning. It omits screenshots, coordinates, typed text, URLs and final replies.
+- Kestrel looks up its [guides](Docs/Planner.md#what-it-goes-by) on the device. It counts there which of them worked, by name and system version, and sends the count nowhere. The PC does the same.
 - With **Use names from Contacts** on, which it isn't at first, Kestrel reads the names in Contacts to write them right when you say them. It keeps no copy and sends the list nowhere. A name you say is part of your words.
 - Reports you copy from **Details** hold fixed words and numbers, not names, screen contents or what you typed.
 
@@ -34,6 +36,8 @@ The code also contains two older ways to run a call, Skydive and an OpenRouter m
 ## On the Mac
 
 The Mac app keeps learned workflows in `~/Library/Application Support/Kestrel/routes.json`. Each device indexes routes by a fingerprint of your normalized request. It saves the same workflow details as the iPhone and iPad and supplies them to the chosen AI when needed. Mac workflows stay on the Mac. iPhone and iPad share theirs only while Shared memory is on.
+
+To find the right command, Kestrel reads the names of the settings on your Mac and the menus of the app in front. That happens on the Mac. Menus that list your own things, such as History, Bookmarks and recent files, are left out. Up to three names that fit your request go to the AI with it.
 
 The bridge keeps its key, and one key for each paired device with its name, in `~/Library/Application Support/Mobile Dive`. On a PC that is `%LOCALAPPDATA%\Kestrel\Phone`. The iPhone gets the names, email addresses and plans of your signed-in accounts so you can pick one. It never gets their tokens.
 
