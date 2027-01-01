@@ -52,6 +52,10 @@ import os
     private let names: @Sendable () async -> [String]
     /// What the owner told Kestrel, here or on another device.
     private let notes: SharedMemory
+    /// What Kestrel learned to do, here or on another device.
+    private let skills: SkillDesk
+    /// Only a desk that is kept has its tasks reviewed.
+    private let reviews: Bool
     private var lastScroll: (way: MacStep.Way, token: String, at: Double)?
     private var spoken = [Echo]()
     private var interimSteered: (steer: Steer, at: Double)?
@@ -70,6 +74,7 @@ import os
         clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
         rules: @escaping () -> String = { MacPrompt.rules() },
         recipeFile: URL = RouteMemory.file,
+        skills: SkillDesk? = nil,
         handoffCloseDelay: Double = 2.0,
         names: @escaping @Sendable () async -> [String] = {
             let apps = await Task.detached(priority: .userInitiated) { MacApps.shared.names() }.value
@@ -87,6 +92,8 @@ import os
         self.rulesProvider = rules
         self.handoffCloseDelay = handoffCloseDelay
         self.recipeFile = recipeFile
+        self.reviews = skills != nil
+        self.skills = skills ?? SkillDesk(platform: "mac")
         self.names = names
         self.recipes = RouteMemory.load(from: recipeFile)
     }
@@ -511,6 +518,8 @@ import os
 
     private var navigationApp: NavigationMemory.App? { .foreground(body.foregroundBundle, mac: true) }
 
+    private var appName: String { skills.name(body.foregroundBundle) }
+
     private func navigationHints(_ words: String) -> String {
         let edges = recipes.map.relevant(to: words, foreground: navigationApp, mac: true)
         Self.onNote?("Navigation hints: \(edges.count)")
@@ -530,7 +539,7 @@ import os
         }
         if work == nil, !ends.waiting, body.acceptsLocalCommands,
            !MacDrawing.guidanceOnly(words),
-           MacCommand.read(words) != nil || MacRecipes.recall(words, from: recipes) != nil {
+           MacCommand.read(words) != nil || MacRecipes.recall(words, from: recipes) != nil || skills.command(words, app: appName) != nil {
             early?.cancel(); early = nil
             return
         }
@@ -548,7 +557,8 @@ import os
             guard let encoded = await self.encode(look), !Task.isCancelled else { return nil }
             await news
             let hints = during.isEmpty && !guidance ? self.navigationHints(words) : ""
-            let promptText = MacPrompt.asked(words, during: during) + hints + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
+            let learned = guidance ? "" : self.skills.hints(words, app: look.app).text
+            let promptText = MacPrompt.asked(words, during: during) + hints + learned + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
             let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText, image: encoded.data)])
             let stream = self.brain.ask(turn)
             let queue = PlanLineQueue()
@@ -650,6 +660,11 @@ import os
         return result
     }
 
+    private func studied(_ words: String) async -> String? {
+        guard let verb = SkillText.Request(words).words.first, ["learn", "explore", "study", "get"].contains(verb) else { return nil }
+        return SkillDesk.study(words, apps: await names(), here: appName)
+    }
+
     private func recordStep(_ step: MacStep, _ outcome: MacOutcome) {
         guard step.acts, let label = step.told else { return }
         let status: TaskHandoff.StepStatus = switch outcome {
@@ -719,7 +734,22 @@ import os
         var completed = Trace()
         var navigator = NavigationMemory.Cursor()
         let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
-        let route = standalone ? MacRecipes.recall(words, from: recipes) : nil
+        // What the steps teach is written down however this ends.
+        var did = [SkillDesk.Did](), offered = [String](), ending = SkillDesk.End.stopped, app = appName
+        let study = standalone ? await studied(words) : nil
+        defer {
+            if !did.isEmpty {
+                skills.finish(words, did, end: ending, given: offered, whole: standalone && study == nil)
+                let brain = brain
+                if reviews { skills.review { brain.ask($0) } }
+            }
+        }
+        var command: SkillDesk.Command?
+        var route = standalone ? MacRecipes.recall(words, from: recipes) : nil
+        if standalone, study == nil, route == nil, let found = skills.command(words, app: app) {
+            let steps = (found.lines + [#"{"do":"done"}"#]).compactMap { try? MacStep.read($0) }
+            if steps.count == found.lines.count + 1 { command = found; route = steps }
+        }
         if route == nil, standalone, let command = MacCommand.read(words) {
             early?.cancel(); early = nil
             switch await local(command) {
@@ -734,9 +764,9 @@ import os
         if let route {
             early?.cancel(); early = nil
             var foreground: String?
-            for step in route {
+            for (index, step) in route.enumerated() {
                 if case .done = step.act {
-                    recipes.result(words, worked: true); recipes.save(to: recipeFile)
+                    if let command { skills.ran(command, worked: true) } else { recipes.result(words, worked: true); recipes.save(to: recipeFile) }
                     recordLocal(words)
                     return
                 }
@@ -747,6 +777,9 @@ import os
                 let outcome: MacOutcome
                 if let foreground, body.foregroundToken != foreground {
                     outcome = .held("The foreground app changed during replay.")
+                } else if let command, SkillSteps.object(step.line).map(SkillSteps.commits) == true,
+                          !SkillDesk.cleared(command.lines, at: index, request: words, screen: (try? await body.look())?.items.map(\.words) ?? []) {
+                    outcome = .held("What this is about isn't on the screen. Check it first.")
                 } else {
                     outcome = await body.runLocal(.step(step))
                 }
@@ -759,8 +792,15 @@ import os
                 if !outcome.fine { break }
                 state.steps += 1
             }
-            recipes.result(words, worked: false); recipes.save(to: recipeFile)
+            if let command { skills.ran(command, worked: false) } else { recipes.result(words, worked: false); recipes.save(to: recipeFile) }
             text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
+        }
+        if !guidance {
+            skills.sync()
+            let found = skills.hints(words, app: app)
+            text += found.text
+            offered += found.given
+            if let study { text += SkillDesk.studying(study) }
         }
         var kept = false, answered = false
         defer {
@@ -893,10 +933,16 @@ import os
                 state.step = step.told ?? ""
                 let stepStart = now
                 let before = body.foregroundToken
+                if study != nil, let why = SkillDesk.studyHolds(raw) {
+                    trace.append((step, .held(why)))
+                    stop = true
+                    return
+                }
                 let outcome: MacOutcome = switch step.act {
                 case .draw(let drawing): await body.annotate(drawing, in: look)
                 case .remember(let fact): await notes.remember(fact).map { .held($0) } ?? .did("")
                 case .forget(let id): await notes.forget(id).map { .held($0) } ?? .did("")
+                case .learn(let line): skills.learn(line).map { .held($0) } ?? .did("")
                 default: await body.run(step)
                 }
                 recordStep(step, outcome)
@@ -904,6 +950,11 @@ import os
                     if case .draw(let drawing) = step.act, drawing.shape != .label { marked = true }
                     if case .clearDrawings = step.act { marked = false }
                 }
+                if case .open(let name) = step.act, outcome.fine {
+                    app = name
+                    if before != body.foregroundToken { skills.opened(name, as: body.foregroundBundle) }
+                } else if !appName.isEmpty { app = appName } else if app.isEmpty { app = look.app }
+                did.append(.init(line: raw, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
                 if standalone, during.isEmpty, active, !Task.isCancelled {
                     let action: NavigationMemory.Cursor.Action = switch step.act {
                     case .open(let app): .open(app)
@@ -1040,6 +1091,7 @@ import os
                         recipes.save(to: recipeFile)
                     }
                     answered = true
+                    ending = trace.last { $0.step.acts }?.outcome.fine == false ? .stopped : .done
                     if !said.isEmpty { tell(said) }
                     return
                 case .answer(let said):
@@ -1049,6 +1101,7 @@ import os
                         continue
                     }
                     answered = true
+                    ending = .answered
                     tell(said)
                     return
                 case .ask(let said):
@@ -1087,6 +1140,12 @@ import os
 
             let sent = !guidance && trace.contains { $0.step.acts }
             text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : "")
+            if !guidance, let last = trace.last(where: { $0.step.acts }) {
+                text += DeviceHabits.hint(last.step.line, fine: last.outcome.fine, still: !actedOK, platform: "mac")
+                let more = skills.hints(last.outcome.fine ? words : "\(words) \(last.step.told ?? "")", app: app, leaving: Set(offered), stuck: !last.outcome.fine)
+                offered += more.given
+                if !more.text.isEmpty { text = more.text.dropFirst() + "\n" + text }
+            }
         }
     }
 
@@ -1259,6 +1318,7 @@ import os
         case .say: "say"
         case .remember: "remember"
         case .forget: "forget"
+        case .learn: "learn"
         case .ask: "ask"
         case .answer: "answer"
         case .done: "done"

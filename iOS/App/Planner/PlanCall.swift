@@ -23,6 +23,8 @@ import Foundation
     private let line: ModelLine
     /// What the owner told Kestrel, here or on another device.
     private let notes: SharedMemory
+    /// What Kestrel learned to do, here or on another device.
+    private let skills: SkillDesk
     private let sendHandoff: @Sendable (TaskHandoff) async -> HandoffResponse
     private let claimHandoff: @Sendable (String?) async -> TaskHandoff?
     private static let liveHandoff: @Sendable (TaskHandoff) async -> HandoffResponse = { package in
@@ -51,11 +53,13 @@ import Foundation
     init(
         book: ProviderBook = .saved,
         notes: SharedMemory = .phone,
+        skills: SkillDesk = .phone,
         sendHandoff: @escaping @Sendable (TaskHandoff) async -> HandoffResponse = PlanCall.liveHandoff,
         claimHandoff: @escaping @Sendable (String?) async -> TaskHandoff? = PlanCall.liveClaimHandoff
     ) {
         line = ModelLine(book)
         self.notes = notes
+        self.skills = skills
         self.sendHandoff = sendHandoff
         self.claimHandoff = claimHandoff
     }
@@ -121,6 +125,7 @@ import Foundation
         let outcome: PlanExecutor.Outcome = switch step.act {
         case .remember(let fact): await notes.remember(fact).map { .held($0) } ?? .did("")
         case .forget(let id): await notes.forget(id).map { .held($0) } ?? .did("")
+        case .learn(let raw): skills.learn(raw).map { .held($0) } ?? .did("")
         default: await hands.run(step, next: next)
         }
         // Where the time goes, for the report: the steps here and the model below.
@@ -575,7 +580,7 @@ import Foundation
         guard ThermalEnvelope.shared.policy.allowPreemptive,
               alive, ahead == nil, early?.words != Self.plain(words),
               Steer.read(words) == nil, PhoneMove.opening(words) == nil else { return }
-        if work == nil, memory.recall(words) != nil || (instantEnabled && RouteMemory.settingsNavigation(words) != nil) {
+        if work == nil, memory.recall(words) != nil || skills.command(words, app: appName) != nil || (instantEnabled && RouteMemory.settingsNavigation(words) != nil) {
             early?.cancel(); early = nil
             return
         }
@@ -614,7 +619,7 @@ import Foundation
             await news
             guard let image, !Task.isCancelled else { return nil }
             let hints = during.isEmpty ? self.navigationHints(words) : []
-            let promptText = asked + NavigationMemory.context(hints) + self.notes.news(after: before) + "\nThe screen now:"
+            let promptText = asked + NavigationMemory.context(hints) + self.skills.hints(words, app: self.appName).text + self.notes.news(after: before) + "\nThe screen now:"
             let turn = ModelTurn(rules: PlanPrompt.rules(folds: self.capture?.pose?.folds == true, device: DeviceForm.name),
                                  messages: before + [.init(owner: true, promptText, image: image.small)])
             let stream = self.line.ask(turn)
@@ -747,10 +752,25 @@ import Foundation
         }
     }
 
+    /// What the app in front is called, as far as Kestrel has opened it before.
+    private var appName: String { skills.name(foregroundBundle?()) }
+    private var learns: Bool {
+        #if DEBUG
+        !checkingLocalCommands
+        #else
+        true
+        #endif
+    }
+
     private var navigationApp: NavigationMemory.App? { .foreground(foregroundBundle?()) }
 
     private func navigationHints(_ words: String) -> [NavigationMemory.Edge] {
         memory.map.relevant(to: words, foreground: navigationApp)
+    }
+
+    private func studied(_ words: String) async -> String? {
+        guard learns, let verb = SkillText.words(words).first(where: { !["please", "kestrel", "hey", "ok", "okay"].contains($0) }), ["learn", "explore", "study", "get"].contains(verb) else { return nil }
+        return SkillDesk.study(words, apps: await names?() ?? [], here: appName)
     }
 
     private func rememberLocal(_ words: String) {
@@ -791,12 +811,26 @@ import Foundation
         var all: Trace = []
         var navigator = NavigationMemory.Cursor()
         var navigationChanged = false
+        // What the steps teach is written down however this ends.
+        var did = [SkillDesk.Did](), offered = [String](), ending = SkillDesk.End.stopped, app = appName
+        let study = during.isEmpty && canActLocally ? await studied(words) : nil
+        defer {
+            if learns, !did.isEmpty {
+                skills.finish(words, did, end: ending, given: offered, whole: unfinished.isEmpty && canActLocally && study == nil)
+                skills.reviewAll(line.book)
+            }
+        }
         defer { if navigationChanged { shareRoutes(afterLearning: true) } }
         let scroll = localScroll(words)
         lastScroll = nil
         let standalone = during.isEmpty && canActLocally && ahead == nil
         let instant = instantEnabled
-        let route = standalone ? memory.recall(words) ?? (instant ? RouteMemory.settingsNavigation(words) : nil) : nil
+        var command: SkillDesk.Command?
+        var route = standalone ? memory.recall(words) ?? (instant ? RouteMemory.settingsNavigation(words) : nil) : nil
+        if standalone, learns, study == nil, route == nil, let found = skills.command(words, app: app) {
+            let steps = (found.lines + [#"{"do":"done"}"#]).compactMap { try? PlanStep.read($0) }
+            if steps.count == found.lines.count + 1 { command = found; route = steps }
+        }
         // A page name like "open general settings" is not an app name.
         if instant, standalone, route == nil,
            let gesture = scroll.map(PhoneMove.scrollGesture) ?? PhoneMove.instant(words) {
@@ -876,6 +910,14 @@ import Foundation
                 text += notes.news(after: history)
                 notesApplied = true
             }
+            if learns {
+                skills.sync()
+                let found = skills.hints(words, app: app)
+                text += found.text
+                offered += found.given
+                counters["skillHints", default: 0] += found.given.count
+            }
+            if let study { text += SkillDesk.studying(study) }
         }
         defer { notesTask?.cancel() }
         if let route {
@@ -884,16 +926,20 @@ import Foundation
             hands.remembered = true
             dive = DiveLog(asked: words)
             hands.saw(nil)
-            for step in route {
+            for (index, step) in route.enumerated() {
                 if case .done(let said) = step.act {
                     keep(text)
                     history.append(.init(owner: false, route.map(\.line).joined(separator: "\n")))
                     answered = true
-                    memory.result(words, worked: true); saveMemory()
+                    if let command { skills.ran(command, worked: true); counters["commands", default: 0] += 1 } else { memory.result(words, worked: true); saveMemory() }
                     note("recalled \(route.count) steps", since: started)
                     onStep?(.success)
                     if !said.isEmpty { tell(said) }
                     return
+                }
+                if let command, !SkillDesk.cleared(command.lines, at: index, request: words, screen: SkillSteps.object(step.line).map(SkillSteps.commits) == true ? await self.text().map(\.words) : []) {
+                    all.append((step, .held("What this is about isn't on the screen. Check it first.")))
+                    break
                 }
                 let outcome = await run(step, hands)
                 guard !Task.isCancelled else { return }
@@ -906,7 +952,7 @@ import Foundation
                 }
             }
             hands.remembered = false
-            if alive { memory.result(words, worked: false); saveMemory() }
+            if alive { if let command { skills.ran(command, worked: false) } else { memory.result(words, worked: false); saveMemory() } }
             text += "\nKestrel started from what worked last time. " + PlanPrompt.report(all) + notes.news(after: history)
             all.append((PlanStep(act: .look), .held("")))
         }
@@ -976,8 +1022,19 @@ import Foundation
                 if case .look = step.act { stop = true; whole = true }
                 if step.ends { trace.append((step, .did(""))); stop = true; whole = true; return }
                 let upcoming = nextRaw.flatMap { try? PlanStep.read($0) }
-                let before = view
+                let before = view, bundle = foregroundBundle?()
+                if study != nil, let why = SkillDesk.studyHolds(raw) {
+                    trace.append((step, .held(why)))
+                    stop = true
+                    return
+                }
                 let outcome = await run(step, hands, next: upcoming)
+                if case .open(let name) = step.act, outcome.fine {
+                    app = name
+                    // It can still be the last app that is named here for a moment.
+                    if let now = foregroundBundle?(), now != bundle { skills.opened(name, as: now) }
+                } else if !appName.isEmpty { app = appName }
+                did.append(.init(line: raw, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
                 if canActLocally, during.isEmpty, active, !Task.isCancelled {
                     let action: NavigationMemory.Cursor.Action = switch step.act {
                     case .open(let app): .open(app)
@@ -1080,6 +1137,7 @@ import Foundation
                         continue
                     }
                     answered = true
+                    ending = .done
                     let kept = all.filter { if case .look = $0.step.act { !$0.outcome.fine } else { true } }
                     // Half a request, or two mixed together, is no route to repeat.
                     if canActLocally, unfinished.isEmpty {
@@ -1099,6 +1157,7 @@ import Foundation
                         continue
                     }
                     answered = true
+                    ending = .answered
                     tell(said)
                     return
                 case .ask(let said): answered = true; tell(said, question: true); return
@@ -1124,8 +1183,14 @@ import Foundation
                 default: break
                 }
             }
-            let sent = trace.last { $0.step.acts } != nil
-            text = PlanPrompt.report(trace, still: sent && changedAt < asking, compact: true) + (headway.stalled ? PlanPrompt.stuck : "")
+            let sent = trace.last { $0.step.acts } != nil, still = sent && changedAt < asking
+            text = PlanPrompt.report(trace, still: still, compact: true) + (headway.stalled ? PlanPrompt.stuck : "")
+            if learns, let last = trace.last(where: { $0.step.acts }) {
+                text += DeviceHabits.hint(last.step.line, fine: last.outcome.fine, still: still, platform: skills.platform)
+                let more = skills.hints(last.outcome.fine ? words : "\(words) \(last.step.told ?? "")", app: app, leaving: Set(offered), stuck: !last.outcome.fine)
+                offered += more.given
+                if !more.text.isEmpty { text = more.text.dropFirst() + "\n" + text }
+            }
         }
     }
 
@@ -1195,7 +1260,7 @@ import Foundation
     private static func kind(_ act: PlanStep.Act) -> String {
         switch act {
         case .open: "open"; case .tap: "tap"; case .set: "set"; case .hold: "hold"; case .type: "type"; case .move: "move"; case .wait: "wait"
-        case .all: "all"; case .look: "look"; case .say: "say"; case .remember: "remember"; case .forget: "forget"; case .ask: "ask"; case .answer: "answer"
+        case .all: "all"; case .look: "look"; case .say: "say"; case .remember: "remember"; case .forget: "forget"; case .learn: "learn"; case .ask: "ask"; case .answer: "answer"
         case .done: "done"; case .ignore: "ignore"; case .hangUp: "hangup"; case .handoff: "handoff"
         }
     }

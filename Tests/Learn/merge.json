@@ -1,0 +1,503 @@
+[
+ {
+  "name": "the newer words win and phrases add up",
+  "a": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [
+    "b",
+    "a"
+   ],
+   "know": "old",
+   "at": 10,
+   "gone": 0,
+   "ways": {}
+  },
+  "b": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [
+    "c",
+    "a"
+   ],
+   "know": "new",
+   "at": 20,
+   "gone": 0,
+   "ways": {}
+  },
+  "out": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [
+    "a",
+    "b",
+    "c"
+   ],
+   "know": "new",
+   "at": 20,
+   "gone": 0,
+   "ways": {}
+  }
+ },
+ {
+  "name": "a tie is settled by the words",
+  "a": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "x",
+   "at": 10,
+   "gone": 0,
+   "ways": {}
+  },
+  "b": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "y",
+   "at": 10,
+   "gone": 0,
+   "ways": {}
+  },
+  "out": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "y",
+   "at": 10,
+   "gone": 0,
+   "ways": {}
+  }
+ },
+ {
+  "name": "each device keeps its own count",
+  "a": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "iphone": {
+     "cccccccc": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        2,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   }
+  },
+  "b": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "iphone": {
+     "cccccccc": {
+      "how": "Account tab",
+      "steps": [],
+      "version": "",
+      "at": 20,
+      "seen": {
+       "11111111": [
+        1,
+        0,
+        0
+       ],
+       "22222222": [
+        0,
+        2,
+        2
+       ]
+      }
+     }
+    }
+   }
+  },
+  "out": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "iphone": {
+     "cccccccc": {
+      "how": "Account tab",
+      "steps": [],
+      "version": "",
+      "at": 20,
+      "seen": {
+       "11111111": [
+        2,
+        0,
+        0
+       ],
+       "22222222": [
+        0,
+        2,
+        2
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "different ways and devices are all kept",
+  "a": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "iphone": {
+     "cccccccc": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        1,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   }
+  },
+  "b": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "iphone": {
+     "dddddddd": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        3,
+        0,
+        0
+       ]
+      }
+     }
+    },
+    "mac": {
+     "cccccccc": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "22222222": [
+        1,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   }
+  },
+  "out": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "iphone": {
+     "dddddddd": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        3,
+        0,
+        0
+       ]
+      }
+     },
+     "cccccccc": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        1,
+        0,
+        0
+       ]
+      }
+     }
+    },
+    "mac": {
+     "cccccccc": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "22222222": [
+        1,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "a deletion survives an older copy",
+  "a": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 15,
+   "ways": {}
+  },
+  "b": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 12,
+   "gone": 0,
+   "ways": {}
+  },
+  "out": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 12,
+   "gone": 15,
+   "ways": {}
+  }
+ },
+ {
+  "name": "only the four best ways stay",
+  "a": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "mac": {
+     "11111111": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        1,
+        0,
+        0
+       ]
+      }
+     },
+     "22222222": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        2,
+        0,
+        0
+       ]
+      }
+     },
+     "33333333": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        3,
+        0,
+        0
+       ]
+      }
+     },
+     "44444444": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        4,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   }
+  },
+  "b": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "mac": {
+     "55555555": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        9,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   }
+  },
+  "out": {
+   "id": "aaaaaaaaaaaaaaaa",
+   "kind": "task",
+   "app": "Shopee",
+   "goal": "see my orders",
+   "say": [],
+   "know": "",
+   "at": 10,
+   "gone": 0,
+   "ways": {
+    "mac": {
+     "55555555": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        9,
+        0,
+        0
+       ]
+      }
+     },
+     "44444444": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        4,
+        0,
+        0
+       ]
+      }
+     },
+     "33333333": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        3,
+        0,
+        0
+       ]
+      }
+     },
+     "22222222": {
+      "how": "Me tab",
+      "steps": [],
+      "version": "",
+      "at": 10,
+      "seen": {
+       "11111111": [
+        2,
+        0,
+        0
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+]

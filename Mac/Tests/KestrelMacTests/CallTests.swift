@@ -336,6 +336,28 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(restored == memory)
     }
 
+    @Test func aCallWritesWhatItDidAndThenNeedsNoModel() async throws {
+        let body = FakeBody(), brain = FakeBrain(), state = CallState(), desk = SkillDesk(platform: "mac")
+        body.acceptsLocalCommands = true
+        brain.handler = { turn, _ in
+            turn.rules == SkillDesk.reviewRules ? FakeBrain.lines([#"{"nothing":"known"}"#])
+                : FakeBrain.lines([#"{"do":"open","app":"Shopee"}"#, #"{"do":"click","on":"My Purchase","expect":"To Ship"}"#, #"{"do":"done","text":"Here."}"#])
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice(),
+                           recipeFile: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), skills: desk, names: { [] })
+        await call.start()
+        for turn in 1...3 {
+            call.say("Show my orders")
+            #expect(await waitUntil { brain.turns.count == turn * 2 && desk.waiting == 0 })
+            #expect(desk.skills.first?.ways["mac"]?.values.first?.worked == turn)
+        }
+        body.ran = []
+        call.say("Show my orders")
+        #expect(await waitUntil { desk.skills.first?.ways["mac"]?.values.first?.worked == 4 })
+        #expect(body.ran.count == 2 && brain.turns.count == 6)
+        call.hangUp()
+    }
+
     @Test func workflowsInOtherAppsKeepGuardedReplay() throws {
         let finder = [
             #"{"do":"open","app":"Finder","expect":"Favorites","replay":true}"#,

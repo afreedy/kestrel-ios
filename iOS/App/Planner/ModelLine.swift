@@ -30,6 +30,9 @@ import Foundation
         MacLink.closeIdle()
     }
 
+    /// Lets what is under way end, and asks nothing more. Other calls keep their connection.
+    func retire() { warmTask?.cancel(); http.finishTasksAndInvalidate() }
+
     /// Pre-warms the Mac bridge (TCP + engine spare pool) or caches the default model list ahead of the first request.
     func prewarm(rules: String? = nil) {
         warmTask?.cancel()

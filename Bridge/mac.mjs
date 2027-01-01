@@ -19,6 +19,8 @@ import { Claude } from './claude.mjs';
 import { Codex } from './codex.mjs';
 import { Antigravity } from './antigravity.mjs';
 import { sharedMemory } from './memory.mjs';
+import { SkillStore } from './skills.mjs';
+import { Peer } from './peer.mjs';
 import { handoffBroker } from './handoff.mjs';
 import { pairedDevices } from './devices.mjs';
 import { awayAddress } from './away.mjs';
@@ -42,7 +44,7 @@ let planned = 0;
  * `away` gives the internet address the phone is told, an empty one once it is off, or nothing. `outside` is for the door
  * that faces it. `reach` turns that address on and off.
  */
-export function serve(key, engines, { log = () => {}, used = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, handoff, devices, link, reach, sign, ready } = {}) {
+export function serve(key, engines, { log = () => {}, used = () => {}, away = () => undefined, outside = false, door = new Door(key), patience = strangerTime, memory, handoff, skills, devices, link, reach, sign, ready } = {}) {
   const unknown = new Set(), resting = new Map();
   let busy = 0;
   const server = createServer(socket => {
@@ -247,6 +249,9 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
       } else if (ask.kind === 'memory') {
         if (!memory) throw new Error('service');
         say({ text: memory(ask.messages?.[0]?.text) });
+      } else if (ask.kind === 'skills') {
+        if (!skills) throw new Error('service');
+        say({ text: skills.exchange(ask.messages?.[0]?.text) });
       } else if (ask.kind === 'handoff') {
         if (!handoff) throw new Error('service');
         const body = JSON.parse(ask.messages?.[0]?.text || '{}');
@@ -383,7 +388,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   let outer, server;
   const handoff = handoffBroker(folder, { hasDevices: () => devices.list().length > 0, log: line => log(`handoff: ${line}`) });
   const openOuter = (at = 0) => outer ??= new Promise((go, no) => {
-    const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, handoff, devices, ready });
+    const facing = serve(key, engines, { log: line => log(`away: ${line}`), used, away: () => reach.told(), outside: true, door, memory, handoff, skills, devices, ready });
     facing.on('error', error => { outer = undefined; no(error); });
     facing.listen(at, '127.0.0.1', () => go(facing.address().port));
   });
@@ -391,12 +396,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const fixed = process.env.AWAY || '';
   const reach = awayAddress(folder, { open: openOuter, fixed, changed: now => { log(`away: ${now.state}`); if (['on', 'off'].includes(now.state)) server?.renew(); if (app) tell({ away: now }); } });
   const memory = sharedMemory(folder, () => ({ host: address(), away: reach.name() }));
+  // A second computer hands on what its phones learned to the one with the main copy.
+  const skills = new SkillStore(folder, { changed: () => peer.soon() }), peer = new Peer(folder, skills, { log });
   const link = () => {
     const at = shown() ?? address(), away = reach.name();
     if (!at) throw new Error('network');
     return `mobiledive://mac?h=${encodeURIComponent(at)}&p=${port}&k=${devices.code().key}&i=${key.toString('base64url')}${away ? `&a=${encodeURIComponent(away)}` : ''}`;
   };
-  server = serve(key, engines, { log, used, away: () => reach.told(), door, memory, handoff, devices, link, reach, sign, ready });
+  server = serve(key, engines, { log, used, away: () => reach.told(), door, memory, handoff, skills, devices, link, reach, sign, ready });
   if (fixed) {
     const at = Number(process.env.AWAY_PORT || port + 1);
     openOuter(at).catch(error => { console.error(`Away port ${at}: ${error.message}`); process.exit(1); });
@@ -424,7 +431,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     console.log('Ready. Keep this window open.\n');
     if (!process.argv.includes('--quiet')) showLink();
   });
-  const end = () => { reach.close(); sign.close(); Object.values(engines).forEach(e => e.close()); process.exit(0); };
+  const end = () => { reach.close(); sign.close(); peer.close(); skills.close(); Object.values(engines).forEach(e => e.close()); process.exit(0); };
   for (const sign of ['SIGINT', 'SIGTERM']) process.on(sign, end);
   // It never outlives the app that started it.
   if (app) {

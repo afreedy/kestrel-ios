@@ -212,6 +212,7 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(updatingMemory)
+                    if let desk = memoryHost.desk { settingsCard(title: "Learned skills") { SkillsCard(brain: memoryHost, desk: desk) } }
                     settingsCard(title: "Device handoff") {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {

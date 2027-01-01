@@ -14,7 +14,7 @@ rm -rf "$d/Live" "$d/Host"
 mkdir "$d/Live" "$d/Host"
 cp Tests/Live/*.swift iOS/App/KeyboardLayouts.json "$d/Live/"
 cp iOS/App/{DiveLog,PhoneMove,LaunchName,Channel,TypingLayout,FlightPolicy,LiveVoice,OwnerAsk,FlightFault,FlightOpening,ScreenPatch,ScreenFrame,ScreenPose,ThermalEnvelope}.swift "$d/Live/"
-cp iOS/App/Planner/{PlanStep,ScreenText,PlanExecutor,RouteMemory,NavigationMemory,PlanPrompt,Provider,MacLink,ChatGPTPlan,ModelLine,PlanCall,Steering}.swift "$d/Live/"
+cp iOS/App/Planner/{PlanStep,TaskHandoff,ScreenText,PlanExecutor,RouteMemory,NavigationMemory,PlanPrompt,Provider,MacLink,ChatGPTPlan,ModelLine,PlanCall,Skills,Steering}.swift "$d/Live/"
 sed -i '' 's/Bundle\.main/Bundle(for: PhoneCapture.self)/' "$d/Live/TypingLayout.swift"
 sed -e '/^extension SoloAudio/d' -e '/^extension PhoneSession/,/^}$/d' iOS/App/PhoneCall.swift > "$d/Live/PhoneCall.swift"
 cat > "$d/Host/App.swift" <<'S'

@@ -367,16 +367,16 @@ enum MacLink {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
-                    let control = ["memory", "pair", "handoff", "handoff-watch", "handoff-reply"].contains(kind)
+                    let control = ["memory", "skills", "pair", "handoff", "handoff-watch", "handoff-reply"].contains(kind)
                     let accounts = control ? [:] : MacAccounts.saved.chosen
                     let firstTimeout: Double = switch kind {
-                    case "memory", "pair", "handoff-reply": 5
+                    case "memory", "skills", "pair", "handoff-reply": 5
                     case "handoff": 12
                     case "handoff-watch": 10
                     default: 75
                     }
                     let nextTimeout: Double = switch kind {
-                    case "memory", "pair", "handoff-reply": 5
+                    case "memory", "skills", "pair", "handoff-reply": 5
                     case "handoff": 12
                     case "handoff-watch": 45
                     default: 40

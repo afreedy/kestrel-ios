@@ -175,7 +175,7 @@ extension PlanPhone {
         case .all(let sweep): return await sweepAll(sweep, epoch: token)
         case .say(let text): phone.say(text)
         // The call itself does the remembering and device handoff.
-        case .look, .remember, .forget, .ask, .answer, .done, .ignore, .hangUp, .handoff: break
+        case .look, .remember, .forget, .learn, .ask, .answer, .done, .ignore, .hangUp, .handoff: break
         }
         if let check = step.check {
             if !exactLabel, case .on(let words) = check, case .tap(let target) = step.act, target.words == words,

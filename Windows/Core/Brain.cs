@@ -46,6 +46,9 @@ public sealed class BrainFault(string code) : Exception(code)
     public bool Fatal => Code is "allowance" or "key" or "account" or "model" or "slow" or "node" or "bridge";
 }
 
+/// <summary>Whether this PC shares skills with another computer, when it last did, and what is in the way.</summary>
+public sealed record PeerState(bool Linked, long At, string Trouble);
+
 public interface IBrain
 {
     void NewSession();
@@ -55,6 +58,7 @@ public interface IBrain
     void Close();
     /// <summary>One exchange with the owner's shared memory, or null when there is none.</summary>
     Task<string?> MemoryAsync(string ask) => Task.FromResult<string?>(null);
+    Task<string?> SkillsAsync(string ask) => Task.FromResult<string?>(null);
 }
 
 /// <summary>Plans with the Codex, Claude Code or Antigravity its owner is signed in to, through
@@ -185,9 +189,18 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
             if (said.TryGetProperty("text", out var text) && text.GetString() is { Length: > 0 } words) { any = true; yield return words; }
         if (!any) throw new BrainFault("service");
     }
-    public async Task<string?> MemoryAsync(string ask)
+    public Task<string?> MemoryAsync(string ask) => Text(new() { ["kind"] = "memory", ["text"] = ask });
+    public Task<string?> SkillsAsync(string ask) => Text(new() { ["kind"] = "skills", ["text"] = ask });
+    /// <summary>Joins the computer with the main copy of the skills, leaves it, or asks how that is going.</summary>
+    public async Task<PeerState?> PeerAsync(string? link = null, bool off = false)
     {
-        await foreach (var said in Request(new JsonObject { ["kind"] = "memory", ["text"] = ask }, default))
+        var body = new JsonObject { ["kind"] = "peer" };
+        if (off) body["off"] = true; else if (link is not null) body["link"] = link;
+        return await Text(body) is { } text ? System.Text.Json.JsonSerializer.Deserialize<PeerState>(text, Skill.Names) : null;
+    }
+    async Task<string?> Text(JsonObject body)
+    {
+        await foreach (var said in Request(body, default))
             if (said.TryGetProperty("text", out var text)) return text.GetString();
         return null;
     }

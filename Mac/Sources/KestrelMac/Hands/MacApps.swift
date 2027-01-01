@@ -35,6 +35,11 @@ final class MacApps: @unchecked Sendable {
             return name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name
         }.sorted()
     }
+    /// Which version is installed, or nothing for an app that isn't known.
+    static func version(_ name: String) -> String {
+        guard let url = shared.find(plain(name)) else { return "" }
+        return NSDictionary(contentsOf: url.appending(path: "Contents/Info.plist"))?["CFBundleShortVersionString"] as? String ?? ""
+    }
     private func known(_ wanted: String) -> URL? {
         entries.first { $0.name == wanted && FileManager.default.fileExists(atPath: $0.url.path) }?.url
     }

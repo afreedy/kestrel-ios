@@ -29,7 +29,7 @@
 - **Keeps your voice on the device.** Speech becomes text there, and noise that isn't a voice is ignored. The AI gets your words and pictures of the screen.
 - **Moves quickly.** The AI plans several steps at once, and the app does and checks each one. On iPhone, iPad and Mac, simple commands such as opening an app don't need the AI at all.
 - **Listens while it works.** Say “wait”, “continue” or “stop” at any time.
-- **Learns your routines** on iPhone, iPad and Mac. It can replay an exact request, and reuse steps it has checked in Clock and Settings.
+- **Gets better as you use it.** After each task it saves [what worked](Docs/Planner.md#learned-skills) and shares it with your other devices. Things you do often stop needing the AI.
 - **Remembers what you tell it**, on all your devices, once you turn on [Shared memory](Docs/Planner.md#shared-memory) on the computer.
 - **Draws on your screen** on Mac and Windows. Ask it to circle a button or sketch a cat. Available in alpha 8 and later.
 - **Stays up to date.** Mac and Windows update themselves. iPhone and iPad tell you when there is a new version.

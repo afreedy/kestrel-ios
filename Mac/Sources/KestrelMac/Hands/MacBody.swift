@@ -308,7 +308,7 @@ import Foundation
                 return .held("Look failed: \(error.localizedDescription)")
             }
 
-        case .say, .remember, .forget, .ask, .answer, .done, .ignore, .hangUp, .handoff:
+        case .say, .remember, .forget, .learn, .ask, .answer, .done, .ignore, .hangUp, .handoff:
             break
         }
 

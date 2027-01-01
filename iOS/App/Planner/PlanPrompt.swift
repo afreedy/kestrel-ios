@@ -33,7 +33,11 @@ enum PlanPrompt {
         Add "expect" to any step opening a page or changing state: "expect":"Appearance" (text only on next page), {"gone":"Cancel"}, {"on":"Dark"} (switch or selected option), {"off":"Wi-Fi"} (switch). Use sure text in the phone's language; without it, the plan proceeds once the screen settles.
         Steps run automatically until the first failure/surprise, then you get a report and new picture. Plan only what's left; never repeat a sent step.
 
+        \(device == "iPad" ? DeviceHabits.iPad : DeviceHabits.iPhone)
+
         \(SharedMemory.rules)
+
+        \(SkillDesk.rules)
 
         \(TaskHandoff.rules)
 

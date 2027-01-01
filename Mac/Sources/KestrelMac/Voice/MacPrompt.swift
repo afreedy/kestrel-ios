@@ -49,9 +49,12 @@ enum MacPrompt {
         - Prefer "keys" and "menu" over hunting for small toolbar buttons or nested menus.
         - In browsers, use "url" to go straight to known sites, or "keys":"cmd+t" (new tab) and "keys":"cmd+l" (address bar) then "type" with "submit":true.
         - Use "open" to switch apps instead of clicking the Dock.
+        \(DeviceHabits.mac)
         - Use "at" only for the current picture; on unseen screens omit "at" and use exact text, "keys", "menu", or "url" (or end with "look" only when the next screen is genuinely unpredictable).
 
         \(SharedMemory.rules)
+
+        \(SkillDesk.rules)
 
         \(TaskHandoff.macRules)
 

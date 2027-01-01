@@ -67,6 +67,14 @@ enum SelfCheck {
     }
     static func test(_ kind: ProviderKind) async -> String { "Works. First step after 1.2 seconds." }
 }
+extension SkillDesk {
+    static let phone: SkillDesk = {
+        let desk = SkillDesk(platform: "iphone")
+        desk.learn(kind: "task", app: "Shopee", goal: "see my orders", how: "Me tab, then My Purchases.")
+        desk.learn(kind: "os", app: "", goal: "close a sheet with no back button", how: "Swipe it down.")
+        return desk
+    }()
+}
 enum RouterVault { static func read() -> String? { nil } }
 enum RouterProbe {
     enum Outcome { case hit(seconds: Double), turned(pixels: Bool), missed, failed(String) }

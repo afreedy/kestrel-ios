@@ -34,6 +34,8 @@ Each code works once, for ten minutes. Treat it like a password until then. **Re
 
 **Shared memory**, off until you turn it on, lets Kestrel remember what you tell it on this PC and on the devices connected to it. See [Shared memory](../Docs/Planner.md#shared-memory).
 
+**Learned skills** shows what Kestrel worked out how to do. To share them with a Mac, copy a link on the Mac and choose **Paste link** here. See [Learned skills](../Docs/Planner.md#learned-skills).
+
 ## What stays on the PC
 
 Listening and the voices run on the PC. The names of your apps are used there to write them right. Each request sends a picture of the screen and the words on it to the AI account you picked. Kestrel's own windows are left out of that picture.

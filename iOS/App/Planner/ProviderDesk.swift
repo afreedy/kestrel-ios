@@ -87,6 +87,28 @@ import Foundation
     }
 }
 
+extension SkillDesk {
+    /// What a bridge that is too old for skills says is no answer.
+    nonisolated static func exchange(_ words: String, through pair: MacPair) async throws -> String {
+        let turn = ModelTurn(rules: "", messages: [.init(owner: true, words)])
+        for try await answer in MacLink.ask(pair, kind: "skills", turn, model: "", effort: nil) { if case .text(let json) = answer { return json } }
+        throw ProviderFault(kind: .service, code: "skills")
+    }
+    /// The one copy on this iPhone or iPad. iOS doesn't say which version an app has, so its own stands in.
+    static let phone = SkillDesk(platform: DeviceForm.pad ? "ipad" : "iphone", file: .applicationSupportDirectory.appending(path: "skills.json"),
+                                 version: { _ in "\(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)" }) { words in
+        guard let pair = MacPair.saved else { return nil }
+        return try await exchange(words, through: pair)
+    }
+    /// On a line of its own, so it never waits for a call or ends with one.
+    func reviewAll(_ book: ProviderBook = .saved) {
+        guard waiting > 0 else { return }
+        let line = ModelLine(book)
+        review { line.ask($0) }
+        Task { await reviewed(); line.retire() }
+    }
+}
+
 extension SharedMemory {
     /// The one copy on this iPhone or iPad, for calls and for Settings.
     static let phone = SharedMemory(file: .applicationSupportDirectory.appending(path: "memory.json")) { ask in
