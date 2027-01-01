@@ -256,7 +256,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                 var news = notes.RefreshAsync(); var look = await body.LookAsync(stop.Token); var image = await Task.Run(() => photo(look.Image), stop.Token); await news;
                 if (image is null) return null;
                 var text = Prompt.Asked(words, during) + (DrawingRequest.From(words).Guidance ? "" : Known(words, look.App, [], [])) + notes.News(before) + "\n" + Prompt.Context(look);
-                var list = new ScreenList(look.Items);
+                var list = new ScreenList(look);
                 return Ask([.. before, new(true, text + list.Told(), image)], look, text, list, stop);
             }
             catch (Exception e) when (e is OperationCanceledException or Trouble) { return null; }
@@ -326,7 +326,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
 
     async Task Serve(string words, List<string> during, bool wasPaused, CancellationToken stop)
     {
-        var did = new List<SkillDesk.Did>(); var offered = new List<string>(); var guided = new List<Guide>(); var looked = new List<(string Label, bool Fine, bool Missing)>(); int misses = 0; var ending = SkillDesk.End.Stopped; bool whole0 = during.Count == 0; string? study = null;
+        var did = new List<SkillDesk.Did>(); var offered = new List<string>(); var guided = new List<Guide>(); var looked = new List<(string Label, bool Verified, bool Missing)>(); int misses = 0; var ending = SkillDesk.End.Stopped; bool whole0 = during.Count == 0; string? study = null;
         var text = Prompt.Asked(words, during); bool kept = false, answered = false; ModelTurn.Message? request = null;
         try
         {
@@ -361,7 +361,9 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                         if (!result.Fine) break;
                         state.Steps++;
                     }
-                    bool worked = all.Count == command.Lines.Count && all[^1].Outcome.Fine; skills.Ran(command, worked);
+                    bool worked = all.Count == command.Lines.Count && all[^1].Outcome.Fine;
+                    // Sent without being seen to work counts neither for nor against it.
+                    if (!worked || all.Last(a => a.Step.Acts).Outcome.Verified) skills.Ran(command, worked);
                     if (worked) { history.Add(new(true, Prompt.Asked(words))); history.Add(new(false, """{"do":"done"}""")); history = ModelTurn.Shortened(history, null); return; }
                     text += "\nA saved route was tried. " + Prompt.Report(all);
                 }
@@ -393,10 +395,12 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                     if (image is null) { answered = true; Fail("I couldn’t read the screen."); return; }
                     var sentText = text + "\n" + Prompt.Context(look);
                     // The list goes with this picture only, so the history keeps the words without it.
-                    var list = new ScreenList(look.Items);
+                    var list = new ScreenList(look);
                     plan = Ask([.. history, new(true, sentText + list.Told(), image)], look, sentText, list, CancellationTokenSource.CreateLinkedTokenSource(live.Token));
                 }
                 else { lookEpoch++; prewarmed = null; }
+                // An early plan goes with the picture it was made from, not with the newest one.
+                body.Use(plan.Look);
                 var picture = plan.Look.Image; front = plan.Look.App;
                 bool newPlace = trail.Leads(plan.Look, await Task.Run(() => Patch.Outline(picture), stop), lastSteps);
 
@@ -442,8 +446,8 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                             _ => await body.RunAsync(step, stop),
                         };
                         if (step.Act is Act.Open opened && outcome.Fine) front = opened.App;
-                        if (step.Label is { } label) looked.Add((label, outcome.Fine, !outcome.Fine && outcome.Note.Contains(Finder.Missing)));
-                        did.Add(new(step.Line, step.Acts, outcome.Fine, outcome.Note, front));
+                        if (step.Label is { } label) looked.Add((label, outcome.Verified, !outcome.Fine && outcome.Note.Contains(Finder.Missing)));
+                        did.Add(new(step.Line, step.Acts, outcome.Fine, outcome.Verified, outcome.Note, front));
                         OnNote?.Invoke($"{outcome.Kind} in {(Now - began) * 1000:0} ms: {raw}{(outcome.Note.Length > 0 ? "  · " + outcome.Note : "")}");
                         if (step.Acts || step.Told is not null) state.Steps++;
                         if (outcome.Fine && step.Act is Act.Draw { Ink.Shape: not "label" }) marked = true;

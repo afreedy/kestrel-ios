@@ -690,11 +690,12 @@ import os
     private func recordStep(_ step: MacStep, _ outcome: MacOutcome) {
         guard step.acts, let label = step.told else { return }
         let status: TaskHandoff.StepStatus = switch outcome {
-        case .did, .already: .done
+        case .did, .already, .sent: .done
         case .held: .notDone
         case .unsure: .unsure
         }
-        let detail = outcome.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Older devices know only those three, so the rest is said in words.
+        let detail = [outcome.note.trimmingCharacters(in: .whitespacesAndNewlines), outcome.fine && !outcome.verified ? "Sent, not checked." : ""].filter { !$0.isEmpty }.joined(separator: " ")
         recentSteps.append(.init(action: label, status: status, note: detail.isEmpty ? nil : detail))
         if recentSteps.count > 30 { recentSteps.removeFirst(recentSteps.count - 30) }
     }
@@ -758,7 +759,7 @@ import os
         let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
         // What the steps teach is written down however this ends.
         var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), misses = 0, ending = SkillDesk.End.stopped, app = appName
-        var looked = [(label: String, fine: Bool, missing: Bool)]()
+        var looked = [(label: String, verified: Bool, missing: Bool)]()
         let study = standalone ? await studied(words) : nil
         defer {
             if !did.isEmpty {
@@ -777,7 +778,7 @@ import os
         if route == nil, standalone, let command = MacCommand.read(words) {
             early?.cancel(); early = nil
             switch await local(command) {
-            case .did, .already: recordLocal(words); return
+            case .did, .already, .sent: recordLocal(words); return
             case .unsure(let receipt): tell(receipt); return
             case .held(let why):
                 if case .repeatScroll = command { tell(why); return }
@@ -790,7 +791,10 @@ import os
             var foreground: String?
             for (index, step) in route.enumerated() {
                 if case .done = step.act {
-                    if let command { skills.ran(command, worked: true) } else { recipes.result(words, worked: true); recipes.save(to: recipeFile) }
+                    // Sent without being seen to work counts neither for nor against it.
+                    if completed.last(where: { $0.step.acts })?.outcome.verified == true {
+                        if let command { skills.ran(command, worked: true) } else { recipes.result(words, worked: true); recipes.save(to: recipeFile) }
+                    }
                     recordLocal(words)
                     return
                 }
@@ -889,6 +893,7 @@ import os
                 }
             }
             headway.sees()
+            body.use(look)
 
             let outline = look.outline ?? ScreenPatch.outline(look.image)
             let somewhereNew = trail.leads(to: look, outline: outline, after: lastSteps)
@@ -981,8 +986,8 @@ import os
                     app = name
                     if before != body.foregroundToken { skills.opened(name, as: body.foregroundBundle) }
                 } else if !appName.isEmpty { app = appName } else if app.isEmpty { app = look.app }
-                if let label = step.label { looked.append((label, outcome.fine, !outcome.fine && outcome.note.contains(MacFinder.missing))) }
-                did.append(.init(line: step.line, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
+                if let label = step.label { looked.append((label, outcome.verified, !outcome.fine && outcome.note.contains(MacFinder.missing))) }
+                did.append(.init(line: step.line, acts: step.acts, fine: outcome.fine, verified: outcome.verified, note: outcome.note, app: app))
                 if standalone, during.isEmpty, active, !Task.isCancelled {
                     let action: NavigationMemory.Cursor.Action = switch step.act {
                     case .open(let app): .open(app)
@@ -992,8 +997,8 @@ import os
                     default: step.acts ? .changed : .other
                     }
                     let label = if case .shows(let words) = step.check { words } else { nil as String? }
-                    if let edge = navigator.observe(action, in: navigationApp, showing: label, worked: outcome.fine),
-                       recipes.map.record(edge, worked: outcome.fine) {
+                    if let edge = navigator.observe(action, in: navigationApp, showing: label, worked: outcome.verified),
+                       outcome.verified || !outcome.fine, recipes.map.record(edge, worked: outcome.verified) {
                         recipes.save(to: recipeFile)
                         Self.onNote?("Navigation memory updated")
                     }
@@ -1114,7 +1119,8 @@ import os
                 case .done(let said):
                     if standalone, completed.contains(where: { $0.step.acts && $0.outcome.fine }) {
                         let confirmed = completed.filter { $0.outcome.fine }.map(\.step.line)
-                        let replay = completed.allSatisfy { $0.outcome.fine } && MacRecipes.replayable(completed.map(\.step))
+                        // Opening the app is shown by what comes after it. Every other step has to have been seen to work.
+                        let replay = completed.allSatisfy { $0.outcome.fine } && completed.dropFirst().allSatisfy { !$0.step.acts || $0.outcome.verified } && MacRecipes.replayable(completed.map(\.step))
                         recipes.store(words, lines: confirmed, replay: replay)
                         recipes.save(to: recipeFile)
                     }

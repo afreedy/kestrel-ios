@@ -84,6 +84,7 @@ sealed class App : Application
     {
         var flags = Flags.Read(args); if (flags.Log is { } path) log = new(path, false, new UTF8Encoding(false)) { AutoFlush = true };
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Note("crash: " + e.ExceptionObject);
+        if (args.Contains("--check-settings")) { Apps.CheckSettings().GetAwaiter().GetResult(); return 0; }
         using var once = new Mutex(true, "Local\\Kestrel", out bool first); using var knock = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\Kestrel.Open");
         if (!first && flags.Ask is null && !flags.Demo) { knock.Set(); return 0; }
         var app = new App(flags) { ShutdownMode = ShutdownMode.OnExplicitShutdown }; app.DispatcherUnhandledException += (_, e) => Note("crash: " + e.Exception);

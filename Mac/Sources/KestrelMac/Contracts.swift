@@ -21,28 +21,43 @@ struct MacLook: @unchecked Sendable {
     var jpeg: (data: Data, width: Int, height: Int)? = nil
     var outline: [UInt8]? = nil
     var scene: MacScene? = nil
+    /// Whether the app described everything it shows, at the moment of the picture.
+    var whole = true
+    /// What the hands keep with this picture, so a step is aimed by the one its plan was made from.
+    var source: AnyObject? = nil
 }
 
 extension MacLook {
     /// The same things by number, for the model.
-    var list: ScreenList { ScreenList(controls: items.filter(\.control), text: items.filter { !$0.control }, top: 0, most: 90) }
+    var list: ScreenList {
+        let list = ScreenList(controls: items.filter(\.control), text: items.filter { !$0.control }, top: 0, most: 90)
+        return whole ? list : list.partial()
+    }
 }
 
 /// What came of one step.
 enum MacOutcome: Equatable, Sendable {
+    /// Done, and the Mac itself showed it.
     case did(String), already(String)
+    /// It was sent. Nothing was there to check it by.
+    case sent(String)
     /// Nothing was sent.
     case held(String)
     /// It was sent, and the screen isn't what was expected.
     case unsure(String)
-    var fine: Bool { switch self { case .did, .already: true; default: false } }
-    var note: String { switch self { case .did(let n), .already(let n), .held(let n), .unsure(let n): n } }
+    /// The plan goes on.
+    var fine: Bool { switch self { case .did, .already, .sent: true; default: false } }
+    /// Seen to have worked. Only this teaches Kestrel anything.
+    var verified: Bool { switch self { case .did, .already: true; default: false } }
+    var note: String { switch self { case .did(let n), .already(let n), .sent(let n), .held(let n), .unsure(let n): n } }
 }
 
 /// Eyes and hands. Built in Hands/ as `MacBody`.
 @MainActor protocol MacBodyControl: AnyObject {
     func look() async throws -> MacLook
     func planningLook() async throws -> MacLook
+    /// The look the next steps were planned from. Another one may have been taken since.
+    func use(_ look: MacLook)
     /// Runs one step and its check. Stops quickly when the task is cancelled.
     func run(_ step: MacStep) async -> MacOutcome
     func annotate(_ drawing: MacDrawing, in look: MacLook?) async -> MacOutcome
@@ -58,6 +73,7 @@ enum MacOutcome: Equatable, Sendable {
 }
 extension MacBodyControl {
     func planningLook() async throws -> MacLook { try await look() }
+    func use(_ look: MacLook) {}
     func annotate(_ drawing: MacDrawing, in look: MacLook?) async -> MacOutcome { .held("Drawing is unavailable.") }
     func clearDrawings() {}
     var acceptsLocalCommands: Bool { false }

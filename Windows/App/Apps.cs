@@ -173,7 +173,38 @@ static class Apps
             if (now != 0 && its(now) && (now != before || Native.Title(now) != title || began.ElapsedMilliseconds > 900)) return true;
             return began.ElapsedMilliseconds > 1500 && Windows().FirstOrDefault(its) is not 0 and var w && Activate(w);
         });
-        return ok ? Outcome.Did($"Opened {url.AbsoluteUri}.") : Outcome.Unsure(settings ? "Opened that page, but Settings didn't come to the front." : "Opened the address, but the browser didn't come to the front.");
+        if (ok && settings) return await Landed(url.AbsoluteUri, stop);
+        // The browser is in front. Whether it shows that page, only a check can tell.
+        return ok ? Outcome.Sent($"Opened {url.AbsoluteUri}.") : Outcome.Unsure(settings ? "Opened that page, but Settings didn't come to the front." : "Opened the address, but the browser didn't come to the front.");
+    }
+    /// <summary>Settings is in front. Now its page has to be the one that was asked for.</summary>
+    static async Task<Outcome> Landed(string address, CancellationToken stop)
+    {
+        var time = Stopwatch.StartNew(); (SettingsPages.Landed Where, string? Shown) now = default;
+        do
+        {
+            nint w = Native.GetForegroundWindow(); var nodes = await Controls.Walk([w], Native.Bounds(w), 600, stop) ?? [];
+            now = SettingsPages.Read(address, nodes.Select(n => n.Item));
+            if (now.Where == SettingsPages.Landed.There) return Outcome.Did($"Settings shows {now.Shown}.");
+            await Task.Delay(80, stop);
+        } while (time.ElapsedMilliseconds < 2500);
+        return now.Where switch
+        {
+            SettingsPages.Landed.Home => Outcome.Unsure("Settings opened on its home page instead. This PC may not have that page."),
+            SettingsPages.Landed.Elsewhere => Outcome.Unsure($"Settings shows \"{now.Shown}\" instead. This PC may not have that page."),
+            _ => Outcome.Sent("Settings is open, but which page it shows couldn't be read."),
+        };
+    }
+    /// <summary>With --check-settings: opens every page the guides know, and writes down what came.</summary>
+    public static async Task CheckSettings()
+    {
+        foreach (var address in GuideDesk.Packed().Select(g => g.Open).OfType<string>().Append("ms-settings:no-such-page"))
+        {
+            var time = Stopwatch.StartNew(); var outcome = await OpenUrl(new(address), default); var took = time.ElapsedMilliseconds;
+            nint w = Native.GetForegroundWindow(); var bounds = Native.Bounds(w); var nodes = await Controls.Walk([w], bounds, 3000, default) ?? [];
+            App.Note($"{address} | {outcome.Kind} | {outcome.Note} | {took} ms | {nodes.Count} | {Native.Title(w)}");
+            if (outcome.Kind != Ended.Did) foreach (var n in nodes.Where(n => n.Item.Box.MidY < 0.35).Take(25)) App.Note($"    {n.Type} {(n.Item.Picked ? "*" : "")}\"{n.Item.Words}\" {n.Item.Box.X:0.000},{n.Item.Box.Y:0.000} {n.Item.Box.W:0.000}x{n.Item.Box.H:0.000} {n.Element.CurrentAutomationId}");
+        }
     }
     static async Task<bool> Until(double seconds, CancellationToken stop, Func<bool> done)
     {

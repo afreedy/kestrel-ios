@@ -58,4 +58,36 @@ public class GuideTests
         Assert.Equal("Save", Assert.IsType<Act.Click>(list.Named(Step.Read("""{"do":"click","n":9,"on":"Save"}""")).Act).On.Words);
         Assert.Equal("Save", Assert.IsType<Act.Click>(list.Named(Step.Read("""{"do":"click","n":1,"on":"Save"}""")).Act).On.Words);
     }
+    /// <summary>The same cases as in Tests/Flight/Plan.swift: one rule for a click, a switch and a field.</summary>
+    [Fact] public void ANumberAndALabelThatDisagree()
+    {
+        var list = new ScreenList([Item("Edit", 0.1, 0.1), Item("Alarm", 0.1, 0.2, on: false), Item("Alarm", 0.1, 0.3, on: false), Item("Snooze", 0.1, 0.4, on: false), Item("Don't Save", 0.1, 0.5), Item("Row", 0.1, 0.6), Item("Row", 0.1, 0.7)]);
+        foreach (var kind in (string[])["click", "set", "type"])
+        {
+            Target aim(string target)
+            {
+                var line = kind switch { "set" => "{\"do\":\"click\"," + target + ",\"set\":\"on\"}", "type" => "{\"do\":\"type\",\"text\":\"x\",\"into\":{" + target + "}}", _ => "{\"do\":\"click\"," + target + "}" };
+                if (kind == "type") line = "{\"do\":\"type\",\"text\":\"x\"," + target.Replace("\"on\"", "\"into\"") + "}";
+                return list.Named(Step.Read(line)).Act switch { Act.Click c => c.On, Act.Set s => s.On, Act.Type t => t.Into!, _ => throw new InvalidOperationException() };
+            }
+            Assert.Equal("Number 2 is \"Alarm\", not \"Delete all\".", Assert.Throws<Refused>(() => aim("\"n\":2,\"on\":\"Delete all\"")).Message);
+            Assert.EndsWith("Numbers 6 and 7 are.", Assert.Throws<Refused>(() => aim("\"n\":2,\"on\":\"Row\"")).Message);
+            Assert.Throws<Refused>(() => aim("\"n\":5,\"on\":\"Save\""));
+            Assert.Equal("Snooze", aim("\"n\":1,\"on\":\"Snooze\"").Words);
+            Assert.Equal(0.31, aim("\"n\":3,\"on\":\"Alarm\"").Spot!.Value.Y, 2);
+            Assert.Equal(0.31, aim("\"n\":3,\"on\":\"bell icon\"").Spot!.Value.Y, 2);
+            Assert.Equal("Edit", aim("\"n\":1,\"on\":\"Edit list\"").Words);
+            Assert.Null(aim("\"n\":3,\"on\":\"Alarm\"").Number);
+        }
+    }
+    [Fact] public void TheListSaysWhatItLacks()
+    {
+        var many = new ScreenList(Enumerable.Range(0, 120).Select(i => Item($"Row {i}", 0.1, i / 130.0)));
+        Assert.Equal(90, many.Items.Count); Assert.EndsWith("\nNot all of it: 30 more didn't fit.", many.Told());
+        Assert.Contains("didn't describe its controls in time", new ScreenList([Item("Save", 0.1, 0.1, false)], Said.None).Told());
+        Assert.Contains("only some of its controls", new ScreenList([Item("Save", 0.1, 0.1)], Said.Some).Told());
+        Assert.Contains("none could be read", new ScreenList([], Said.None).Told());
+        Assert.Equal("", new ScreenList([]).Told());
+        Assert.DoesNotContain("it isn't there: choose", Prompt.Rules); Assert.Contains("can be incomplete", Prompt.Rules); Assert.Contains("For what you see but isn't listed", Prompt.Rules);
+    }
 }

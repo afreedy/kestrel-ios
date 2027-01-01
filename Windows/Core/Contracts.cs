@@ -33,19 +33,27 @@ public sealed record ScreenItem(string Words, Box Box, bool Control = false, boo
 public sealed record Frame(int Width, int Height, byte[] Pixels) { public int Stride => Width * 4; }
 
 /// <summary>One look at the display Kestrel is working on. Others are the titles of the app's other windows.</summary>
-public sealed record Look(Frame Image, IReadOnlyList<ScreenItem> Items, Box Display, string App, string? Window, string? Focus, IReadOnlyList<string>? Others = null);
+public sealed record Look(Frame Image, IReadOnlyList<ScreenItem> Items, Box Display, string App, string? Window, string? Focus, IReadOnlyList<string>? Others = null, Said Described = Said.All);
 
-public enum Ended { Did, Already, Held, Unsure }
+/// <summary>How much an app said about its controls at the moment of the picture.</summary>
+public enum Said { All, Some, None }
 
-/// <summary>What came of one step. Held means nothing was sent. Unsure means it was
-/// sent, and the screen isn't what was expected.</summary>
+public enum Ended { Did, Already, Held, Unsure, Sent }
+
+/// <summary>What came of one step. Did means the PC itself showed it. Sent means nothing
+/// was there to check it by. Held means nothing was sent. Unsure means it was sent, and
+/// the screen isn't what was expected.</summary>
 public readonly record struct Outcome(Ended Kind, string Note)
 {
     public static Outcome Did(string note) => new(Ended.Did, note);
+    public static Outcome Sent(string note) => new(Ended.Sent, note);
     public static Outcome Already(string note) => new(Ended.Already, note);
     public static Outcome Held(string note) => new(Ended.Held, note);
     public static Outcome Unsure(string note) => new(Ended.Unsure, note);
-    public bool Fine => Kind is Ended.Did or Ended.Already;
+    /// <summary>The plan goes on.</summary>
+    public bool Fine => Kind is Ended.Did or Ended.Already or Ended.Sent;
+    /// <summary>Seen to have worked. Only this teaches Kestrel anything.</summary>
+    public bool Verified => Kind is Ended.Did or Ended.Already;
 }
 
 public enum Pointing { Move, Press, Drag, Type }
@@ -55,6 +63,8 @@ public interface IBody
 {
     void ClearDrawings();
     Task<Look> LookAsync(CancellationToken stop);
+    /// <summary>The look the next steps were planned from. Another one may have been taken since.</summary>
+    void Use(Look look) { }
     /// <summary>Runs one step and its check. Stops quickly when cancelled.</summary>
     Task<Outcome> RunAsync(Step step, CancellationToken stop);
     /// <summary>Where Kestrel's pointer is going, in screen pixels, before each click.</summary>

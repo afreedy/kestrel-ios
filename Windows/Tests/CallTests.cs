@@ -25,6 +25,7 @@ sealed class FakeBody : IBody
 {
     public void ClearDrawings() { }
     public Action<Spot, Pointing>? OnPoint { get; set; }
+    public readonly List<Look> Used = []; public void Use(Look look) => Used.Add(look);
     public readonly List<string> Ran = []; public Func<Step, CancellationToken, Task<Outcome>> Do = (_, _) => Task.FromResult(Outcome.Did("ok")); int looks;
     public Task<Look> LookAsync(CancellationToken stop) { looks++; return Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {looks}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null)); }
     public Task<Outcome> RunAsync(Step step, CancellationToken stop) { Ran.Add(step.Line); return Do(step, stop); }
@@ -73,6 +74,20 @@ public class CallTests
     }
     static async Task Until(Func<bool> done) { var late = DateTime.UtcNow.AddSeconds(8); while (!done()) { if (DateTime.UtcNow > late) throw new TimeoutException("It never came to that."); await Task.Delay(5); } }
 
+    /// <summary>The screen went on after the early plan's picture. Its numbers still mean that picture.</summary>
+    [Fact] public void AnEarlyPlanIsAimedByItsOwnPicture() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"click\",\"n\":1}\n{\"do\":\"look\"}", "{\"do\":\"done\",\"text\":\"Saved.\"}");
+        await s.Call.StartAsync();
+        s.Ears.Words.Writer.TryWrite(new("save it", false, true));
+        await Until(() => s.Brain.Turns.Count == 1);
+        var page = System.Text.RegularExpressions.Regex.Match(s.Brain.Turns[0].Messages[^1].Text, "1 (Page \\d+)").Groups[1].Value;
+        s.Ears.Say("save it");
+        await Until(() => s.State.Reply == "Saved.");
+        Assert.Equal(page, s.Body.Used[0].Items[0].Words); Assert.NotEqual(page, s.Body.Used[^1].Items[0].Words);
+        Assert.Contains($"\"on\":\"{page}\"", s.Body.Ran[0]);
+        s.Call.HangUp();
+    });
     [Fact] public void LocalInkSkipsBothPlans() => Pump.Run(async () =>
     {
         var set = new Set();

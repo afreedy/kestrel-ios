@@ -17,7 +17,7 @@ public static class Prompt
         STEPS
         {"do":"open","app":"Notepad"}  Open or bring an app to the front by name, as the Start menu lists it. With a window's exact title instead, that window comes to the front.
         {"do":"url","url":"https://example.com"}  Open a web address directly in the default browser. An ms-settings: address from a guide opens that page of Settings.
-        {"do":"click","n":12,"on":"Save"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label. For what isn't listed use "on" and "at", its 0–1000 center on this picture. Set and type take "n" too. Optional "kind":"left"|"right"|"double" (default "left").
+        {"do":"click","n":12,"on":"Save"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label. For what you see but isn't listed use "on" and "at", its 0–1000 center on this picture. Set and type take "n" too. Optional "kind":"left"|"right"|"double" (default "left").
         {"do":"click","on":"Wi-Fi","set":"off"}  Set a checkbox or switch on/off (no-op if already right).
         {"do":"type","text":"milk","into":"Search","at":[500,90],"submit":true,"replace":true}  Click field, optionally clear it if replace:true, type, Enter if submit:true; omit into/at if already focused.
         {"do":"keys","keys":"ctrl+t"}  Keyboard shortcut or key (e.g. ctrl+l, ctrl+n, ctrl+w, ctrl+f, ctrl+s, ctrl+shift+n, alt+f4, win+e, escape, enter, tab); optional "times":N.
@@ -104,14 +104,14 @@ public static class Prompt
     public const string Stuck = " The last few plans led nowhere new. If you aren't waiting for something, try another way: a keyboard shortcut, menu bar item, search, or another app.";
 
     /// <summary>After two plans in a row that went wrong.</summary>
-    public const string Careful = " Two plans in a row went wrong, so compare the list of controls with what is left to do before the first line.";
+    public const string Careful = " Two plans in a row went wrong, so compare the picture and its list of controls with what is left to do before the first line.";
 
     /// <summary>What became of a plan, for the next turn.</summary>
     public static string Report(IReadOnlyList<(Step Step, Outcome Outcome)> steps, bool still = false)
     {
         var lines = steps.Select((pair, i) =>
         {
-            var word = pair.Outcome.Kind switch { Ended.Did => "ok", Ended.Already => "already so", Ended.Held => "NOT DONE", _ => "SENT, NOT CONFIRMED" };
+            var word = pair.Outcome.Kind switch { Ended.Did => "ok", Ended.Already => "already so", Ended.Sent => "sent, not checked", Ended.Held => "NOT DONE", _ => "SENT, NOT CONFIRMED" };
             return $"{i + 1}. {pair.Step.Line}: {word}{(pair.Outcome.Note.Length == 0 ? "" : ". " + pair.Outcome.Note)}";
         });
         var header = steps.Count == 0 ? "" : "What happened:\n" + string.Join("\n", lines) + "\n";

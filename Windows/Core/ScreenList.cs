@@ -7,9 +7,15 @@ public sealed class ScreenList
     /// <summary>The bridge knows this line too, to leave the list out when it compares two turns.</summary>
     public const string Title = "CONTROLS ON THIS PICTURE";
     public IReadOnlyList<ScreenItem> Items { get; }
+    /// <summary>How many more there were than fit.</summary>
+    public int Left { get; }
+    /// <summary>How much the app said about its controls on this same picture.</summary>
+    public Said Described { get; }
 
-    public ScreenList(IEnumerable<ScreenItem> all, int most = 90)
+    public ScreenList(Look look) : this(look.Items, look.Described) { }
+    public ScreenList(IEnumerable<ScreenItem> all, Said said = Said.All, int most = 90)
     {
+        Described = said;
         static string clean(string words) { var one = string.Join(' ', words.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)); return one.Length <= 60 ? one : one[..(char.IsHighSurrogate(one[59]) ? 59 : 60)]; }
         static bool same(Box a, Box b) => Math.Abs(a.MidX - b.MidX) < 0.01 && Math.Abs(a.MidY - b.MidY) < 0.01;
         var kept = new List<ScreenItem>();
@@ -25,22 +31,51 @@ public sealed class ScreenList
             if (!described.Any(c => c.Box.Grow(0.01).Has(item.Middle) && (c.Label.Contains(name) || c.Label.Length > 2 && name.Contains(c.Label)))) kept.Add(item);
         }
         static int rank(ScreenItem i) => i.On is not null ? 0 : i.Control ? 1 : i.Words.Length < 32 ? 2 : 3;
-        if (kept.Count > most) kept = [.. kept.OrderBy(rank).Take(most)];
+        Left = Math.Max(0, kept.Count - most);
+        if (Left > 0) kept = [.. kept.OrderBy(rank).Take(most)];
         Items = [.. kept.OrderBy(i => (int)(i.Box.MidY * 60)).ThenBy(i => i.Box.MidX)];
     }
 
-    public string Told() => Items.Count == 0 ? "" : $"\n{Title} (number, label, middle)\n" + string.Join('\n', Items.Select((item, i) =>
-        $"{i + 1} {item.Words}{(item.On is { } on ? on ? " [on]" : " [off]" : item.Picked ? " [chosen]" : "")} {(int)(item.Middle.X * 1000)},{(int)(item.Middle.Y * 1000)}"));
-
-    /// <summary>What a number stands for. When the words beside it are another single thing on the list, those count.</summary>
-    Target? Resolve(Target? asked)
+    public string Told() => Items.Count == 0 ? Gaps.Length == 0 ? "" : $"\n{Title}: none could be read.{Gaps}" : $"\n{Title} (number, label, middle)\n" + string.Join('\n', Items.Select((item, i) =>
+        $"{i + 1} {item.Words}{(item.On is { } on ? on ? " [on]" : " [off]" : item.Picked ? " [chosen]" : "")} {(int)(item.Middle.X * 1000)},{(int)(item.Middle.Y * 1000)}")) + Gaps;
+    /// <summary>What the model can't know from the list itself.</summary>
+    string Gaps => (Left > 0 ? $"\nNot all of it: {Left} more didn't fit." : "") + Described switch
     {
-        if (asked?.Number is not { } number) return asked;
-        if (number > Items.Count) return asked.Words is null && asked.Spot is null ? throw new Refused($"There is no number {number} on that picture.") : asked with { Number = null };
-        var item = Items[number - 1];
-        if (asked.Words is { } words && Finder.Plain(words) is { Length: > 0 } wanted && wanted != Finder.Plain(item.Words) && Items.Where(i => Finder.Plain(i.Words) == wanted).ToList() is [var meant]) item = meant;
-        return new(item.Words, item.Middle);
+        Said.All => "",
+        Said.None => "\nNot all of it: the system didn't describe its controls in time, so icons and switches may be missing. Go by the picture.",
+        _ => "\nNot all of it: the system described only some of its controls, so icons and switches may be missing. Go by the picture.",
+    };
+
+    /// <summary>What a numbered target stands for, by the one rule of ScreenList.swift: the number counts when the label
+    /// agrees, a label that one other thing has counts more, and when nothing settles it nothing is touched.
+    /// Null when the number says nothing, and the words or the place have to do.</summary>
+    ScreenItem? Pick(Target asked)
+    {
+        int number = asked.Number!.Value; var item = number <= Items.Count ? Items[number - 1] : null;
+        if (asked.Words is not { } words || Finder.Plain(words) is not { Length: > 0 } wanted)
+            return item is null && asked.Spot is null ? throw new Refused($"There is no number {number} on that picture.") : item;
+        if (item is not null && Finder.Plain(item.Words) == wanted) return item;
+        var named = Items.Select((i, at) => (Item: i, Number: at + 1)).Where(i => Finder.Plain(i.Item.Words) == wanted).ToList();
+        if (named.Count == 1) return named[0].Item;
+        bool holds(ScreenItem i) => asked.Spot is { } spot && i.Box.Grow(0.005).Has(spot);
+        if (named.Select(n => n.Item).FirstOrDefault(holds) is { } under) return under;
+        if (item is null) return null;
+        if (named.Count == 0 && Near(words, item.Words) || holds(item)) return item;
+        throw new Refused($"Number {number} is \"{item.Words}\", not \"{words}\"." + (named.Count == 0 ? "" : $" Numbers {string.Join(" and ", named.Select(n => n.Number))} are."));
     }
+    static readonly HashSet<string> no = ["dont", "don", "not", "never", "without"], looks = ["icon", "symbol", "logo"];
+    /// <summary>Two names for one thing: part of its label, much the same words, or what an icon looks like.</summary>
+    public static bool Near(string words, string label)
+    {
+        var a = Finder.Plain(words).Split(' ', StringSplitOptions.RemoveEmptyEntries); var b = Finder.Plain(label).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // Nothing to compare it with, such as a label that is only a symbol.
+        if (a.Length == 0 || b.Length == 0) return true;
+        if (a.Any(no.Contains) != b.Any(no.Contains)) return false;
+        if (a.Any(looks.Contains)) return true;
+        string x = $" {string.Join(' ', a)} ", y = $" {string.Join(' ', b)} ";
+        return x.Contains(y, StringComparison.Ordinal) || y.Contains(x, StringComparison.Ordinal) || SkillText.Alike(SkillText.Terms(words), SkillText.Terms(label)) >= 0.5;
+    }
+    Target Resolve(Target? asked) => Pick(asked!) is { } item ? new(item.Words, item.Middle) : asked! with { Number = null };
 
     /// <summary>The step with the label of the number it names, which is all that is worth keeping: a number means nothing on another picture.</summary>
     public Step Named(Step step)

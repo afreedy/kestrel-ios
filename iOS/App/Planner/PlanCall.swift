@@ -144,11 +144,12 @@ import Foundation
     private func recordStep(_ step: PlanStep, _ outcome: PlanExecutor.Outcome) {
         guard step.acts, let label = step.told else { return }
         let status: TaskHandoff.StepStatus = switch outcome {
-        case .did, .already: .done
+        case .did, .already, .sent: .done
         case .held: .notDone
         case .unsure: .unsure
         }
-        let detail = outcome.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Older devices know only those three, so the rest is said in words.
+        let detail = outcome.note.isEmpty && !outcome.verified && outcome.fine ? "Sent, not checked." : outcome.note.trimmingCharacters(in: .whitespacesAndNewlines)
         recentSteps.append(.init(action: label, status: status, note: detail.isEmpty ? nil : detail))
         if recentSteps.count > 30 { recentSteps.removeFirst(recentSteps.count - 30) }
     }
@@ -165,7 +166,16 @@ import Foundation
     private var frameWaiters = [(id: UInt64, cont: CheckedContinuation<Void, Never>)]()
     private var unheldWaiters = [(id: UInt64, cont: CheckedContinuation<Void, Never>)]()
     private var nextWaitID: UInt64 = 1
-    private var cachedPhoto: (at: Double, side: Int, quality: Double, full: CGImage, small: Data)?
+    /// One look: a picture, what was on that very picture, and the page it was of.
+    private struct Sight {
+        let full: CGImage, small: Data, list: ScreenList
+        /// The page, and the moment the screen last looked different.
+        let view: UInt64, at: Double
+        let side: Int, quality: Double, taken: Double
+    }
+    private var lastSight: Sight?
+    /// The newest picture that `changedAt` speaks of, and the page in front when it came.
+    private var seenFrame: CGImage?, seenView: UInt64 = 0
     private var pump: Task<Void, Never>?
     private var ends = CallLine()
 
@@ -301,7 +311,8 @@ import Foundation
         reading = nil
         fastReading = nil
         cachedControls = nil
-        cachedPhoto = nil
+        lastSight = nil
+        seenFrame = nil
         recentSteps.removeAll()
         sessionRequests.removeAll()
         selectedHandoffID = nil
@@ -323,7 +334,7 @@ import Foundation
         view = revision
         reading = nil
         fastReading = nil
-        cachedPhoto = nil
+        lastSight = nil
         early?.cancel(); early = nil
         epoch &+= 1
         wakeFrameWaiters()
@@ -569,7 +580,7 @@ import Foundation
         let words: String
         let known: Int
         let startedAt: Double
-        let prepared: Task<(queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, list: ScreenList, promptText: String)?, Never>
+        let prepared: Task<(queue: PlanLineQueue, producer: Task<Void, Never>, sight: Sight, promptText: String)?, Never>
         func cancel() {
             prepared.cancel()
             let t = prepared
@@ -616,19 +627,18 @@ import Foundation
         if before.last?.owner == true { before.append(Self.dropped) }
         let asked = PlanPrompt.asked(words, during: during)
         let startedAt = now
-        let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, list: ScreenList, promptText: String)? in
+        let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, sight: Sight, promptText: String)? in
             guard let self else { return nil }
             async let news: Void = self.notes.refresh()
-            async let listed = self.listing()
-            let image = await self.picture(), list = await listed
+            let sight = await self.sight()
             await news
-            guard let image, !Task.isCancelled else { return nil }
+            guard let sight, !Task.isCancelled else { return nil }
             let hints = during.isEmpty ? self.navigationHints(words) : []
             let learned = self.skills.hints(words, app: self.appName)
             let guide = self.guides.hints(words, app: self.appName, known: self.skills.proven(learned.given, for: words))
             let promptText = asked + NavigationMemory.context(hints) + learned.text + guide.text + self.notes.news(after: before) + "\nThe screen now:"
             let turn = ModelTurn(rules: PlanPrompt.rules(folds: self.capture?.pose?.folds == true, device: DeviceForm.name),
-                                 messages: before + [.init(owner: true, promptText + list.told(), image: image.small)])
+                                 messages: before + [.init(owner: true, promptText + sight.list.told(), image: sight.small)])
             let stream = self.line.ask(turn)
             let queue = PlanLineQueue()
             let producer = Task {
@@ -643,13 +653,13 @@ import Foundation
                     await queue.finish(stray: reader.stray, error: error)
                 }
             }
-            return (queue, producer, image.full, list, promptText)
+            return (queue, producer, sight, promptText)
         }
         early = EarlyPlan(words: Self.plain(words), known: before.count, startedAt: startedAt, prepared: prepared)
     }
     private static let dropped = ModelTurn.Message(owner: false, #"{"do":"say","text":"I stopped there, because the owner said something new."}"#)
     /// The early answer to exactly these words, once, if nothing was done since.
-    private func takeEarly(_ words: String) async -> (queue: PlanLineQueue, producer: Task<Void, Never>, image: CGImage, list: ScreenList, promptText: String)? {
+    private func takeEarly(_ words: String) async -> (queue: PlanLineQueue, producer: Task<Void, Never>, sight: Sight, promptText: String)? {
         guard let kept = early else { return nil }
         early = nil
         let expected = history.last?.owner == true ? history.count + 1 : history.count
@@ -820,7 +830,7 @@ import Foundation
         var navigationChanged = false
         // What the steps teach is written down however this ends.
         var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), misses = 0, ending = SkillDesk.End.stopped, app = appName
-        var looked = [(label: String, fine: Bool, missing: Bool)]()
+        var looked = [(label: String, verified: Bool, missing: Bool)]()
         let study = during.isEmpty && canActLocally ? await studied(words) : nil
         defer {
             if learns, !did.isEmpty {
@@ -849,7 +859,7 @@ import Foundation
                 dive = DiveLog(asked: words)
                 dive.start(step.told ?? words)
                 dive.end(fine: true)
-                recordStep(step, .did(""))
+                recordStep(step, .sent(""))
                 counters["instant", default: 0] += 1
                 lastScroll = scroll.map { ($0.way, view, now) }
                 rememberLocal(words)
@@ -944,7 +954,9 @@ import Foundation
                     keep(text)
                     history.append(.init(owner: false, route.map(\.line).joined(separator: "\n")))
                     answered = true
-                    if let command { skills.ran(command, worked: true); counters["commands", default: 0] += 1 } else { memory.result(words, worked: true); saveMemory() }
+                    // Sent without being seen to work counts neither for nor against it.
+                    let shown = all.last { $0.step.acts }?.outcome.verified == true
+                    if let command { if shown { skills.ran(command, worked: true) }; counters["commands", default: 0] += 1 } else if shown { memory.result(words, worked: true); saveMemory() }
                     note("recalled \(route.count) steps", since: started)
                     onStep?(.success)
                     if !said.isEmpty { tell(said) }
@@ -984,22 +996,23 @@ import Foundation
             // A picture of a moving page would be out of date before it arrives.
             let given = ready
             ready = nil
-            var image: (full: CGImage, small: Data)?
+            // An early plan goes with the picture it was made from, not with the newest one.
+            var sight = given?.sight
             if given == nil {
                 let skipInitialSettle = promptOverride != nil && !kept
                 if !skipInitialSettle, !(now - changedAt >= 0.085 && seenAt >= changedAt) {
                     // Encode during the remaining settle interval. Only reuse it
                     // if the same screen is still current when the wait ends.
                     let revision = changedAt, token = epoch
-                    async let prepared = preparePicture()
-                    if ThermalEnvelope.shared.policy.allowPreemptive { Task { _ = await listing() } }
+                    let prepared = ThermalEnvelope.shared.policy.allowPreemptive ? Task { await self.sight() } : nil
                     await hands.settle(since: revision - 0.001, least: 0, most: 0.38, rest: 0.085)
-                    let candidate = await prepared
-                    if revision == changedAt, token == epoch { image = candidate }
+                    if revision == changedAt, token == epoch {
+                        if let ready = await prepared?.value, ready.at == changedAt, token == epoch { sight = ready }
+                    } else { prepared?.cancel() }
                 }
                 guard alive, !Task.isCancelled else { continue }
-                if image == nil { image = await picture() }
-                if image == nil { headway.blind(at: now); await waitFrame(until: now + 0.08); continue }
+                if sight == nil { sight = await self.sight() }
+                if sight == nil { headway.blind(at: now); await waitFrame(until: now + 0.08); continue }
                 if let notesTask, !notesApplied {
                     await notesTask.value
                     notesApplied = true
@@ -1007,11 +1020,10 @@ import Foundation
                 }
             }
             headway.sees()
-            // Read beside the picture, and of the same moment.
-            let list = if let given { given.list } else { await listing() }
+            let list = sight?.list ?? ScreenList()
             counters["listed", default: 0] += list.items.count
-            hands.saw(given?.image ?? image?.full, list)
-            let unseen = (given?.image ?? image?.full).map { screens.new(ScreenPatch.outline($0)) } ?? true
+            hands.saw(sight?.full, list, view: sight?.view)
+            let unseen = (sight?.full).map { screens.new(ScreenPatch.outline($0)) } ?? true
             let asking = now
             // Keep the exact sent prompt text byte-identical in history so automatic
             // prefix caching hits 100% on subsequent turns across all providers.
@@ -1051,7 +1063,7 @@ import Foundation
                     // It can still be the last app that is named here for a moment.
                     if let now = foregroundBundle?(), now != bundle { skills.opened(name, as: now) }
                 } else if !appName.isEmpty { app = appName }
-                did.append(.init(line: step.line, acts: step.acts, fine: outcome.fine, note: outcome.note, app: app))
+                did.append(.init(line: step.line, acts: step.acts, fine: outcome.fine, verified: outcome.verified, note: outcome.note, app: app))
                 if canActLocally, during.isEmpty, active, !Task.isCancelled {
                     let action: NavigationMemory.Cursor.Action = switch step.act {
                     case .open(let app): .open(app)
@@ -1061,14 +1073,14 @@ import Foundation
                     default: step.acts ? .changed : .other
                     }
                     let label = if case .shows(let words) = step.check { words } else { nil as String? }
-                    if let edge = navigator.observe(action, in: navigationApp, showing: label, worked: outcome.fine),
-                       memory.map.record(edge, worked: outcome.fine) {
+                    if let edge = navigator.observe(action, in: navigationApp, showing: label, worked: outcome.verified),
+                       outcome.verified || !outcome.fine, memory.map.record(edge, worked: outcome.verified) {
                         navigationChanged = true
                         counters["navigationUpdates", default: 0] += 1
                         saveMemory()
                     }
                 }
-                if let label = step.label { looked.append((label, outcome.fine, !outcome.fine && outcome.note.contains(PlanExecutor.missing))) }
+                if let label = step.label { looked.append((label, outcome.verified, !outcome.fine && outcome.note.contains(PlanExecutor.missing))) }
                 trace.append((step, outcome))
                 if !outcome.fine || trace.count >= 90 { stop = true }
             }
@@ -1081,7 +1093,7 @@ import Foundation
                     producer = given.producer
                 } else {
                     let turn = ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true, device: DeviceForm.name),
-                                         messages: history + [.init(owner: true, sentPrompt + list.told(), image: image?.small)], harder: misses > 1)
+                                         messages: history + [.init(owner: true, sentPrompt + list.told(), image: sight?.small)], harder: misses > 1)
                     let answer = line.ask(turn)
                     let q = PlanLineQueue()
                     queue = q
@@ -1305,8 +1317,8 @@ import Foundation
     // MARK: The phone
 
     var frame: CGImage? { capture?.latestFrame }
-    private var reading: (at: Double, taken: Double, work: Task<[ScreenItem], Never>)?
-    private var fastReading: (at: Double, taken: Double, work: Task<[ScreenItem], Never>)?
+    private var reading: (at: Double, taken: Double, image: CGImage, work: Task<[ScreenItem], Never>)?
+    private var fastReading: (at: Double, taken: Double, image: CGImage, work: Task<[ScreenItem], Never>)?
     private var cachedControls: (at: Double, view: UInt64, taken: Double, items: [ScreenItem])?
     private var readingControls: (at: Double, view: UInt64, id: UInt64, work: Task<[ScreenItem]?, Never>)?
     private var controlReadID: UInt64 = 0
@@ -1327,12 +1339,20 @@ import Foundation
             // If accurate OCR for this exact frame already finished or is running, reuse it.
             if let reading, reading.at == changedAt, now - reading.taken < 0.8 { return await reading.work.value }
             let work = Task.detached(priority: .userInitiated) { ScreenText.read(image, fast: true) }
-            fastReading = (changedAt, now, work)
+            fastReading = (changedAt, now, image, work)
             return await work.value
         }
         if let reading, reading.at == changedAt, now - reading.taken < 0.8 { return await reading.work.value }
         let work = Task.detached(priority: .userInitiated) { ScreenText.read(image, fast: false) }
-        reading = (changedAt, now, work)
+        reading = (changedAt, now, image, work)
+        return await work.value
+    }
+    /// The words on exactly this picture.
+    private func words(on image: CGImage, fast: Bool) async -> [ScreenItem] {
+        if let reading, reading.image === image { return await reading.work.value }
+        if fast, let fastReading, fastReading.image === image { return await fastReading.work.value }
+        let work = Task.detached(priority: .userInitiated) { ScreenText.read(image, fast: fast) }
+        if image === frame { if fast { fastReading = (changedAt, now, image, work) } else { reading = (changedAt, now, image, work) } }
         return await work.value
     }
     func controls() async -> [ScreenItem]? {
@@ -1383,7 +1403,7 @@ import Foundation
         cachedControls = nil
         reading = nil
         fastReading = nil
-        cachedPhoto = nil
+        lastSight = nil
         controlReadID &+= 1
         do {
             if try await perform(gesture) { return true }
@@ -1395,52 +1415,56 @@ import Foundation
     }
     private func follow() async {
         guard let capture, capture.lastFrameAt != seenAt, let image = capture.latestFrame else { return }
-        let at = capture.lastFrameAt
+        let at = capture.lastFrameAt, page = view
         let next = await Task.detached(priority: .userInitiated) { ScreenPatch.outline(image) }.value
         // The capture pump and a new request can finish out of order.
         guard active, at > seenAt, !next.isEmpty else { return }
         seenAt = at
+        seenFrame = image
+        seenView = page
         onFrame?()
         if ScreenPatch.differs(seen, next) {
             changedAt = at
             seen = next
-            cachedPhoto = nil
+            lastSight = nil
         }
         wakeFrameWaiters()
     }
-    /// The controls that go with the picture, or none if the screen moved meanwhile.
+    /// Takes one look. The words are read off the picture itself. iOS describes its
+    /// controls live, so those count only while the screen still is that picture.
     /// Reading the picture is quick and always answers. iOS may be slow, so it isn't waited for long.
-    private func listing() async -> ScreenList {
-        let at = changedAt, token = epoch, started = now
-        let known = Task { await controls() }
-        let read = await text(fast: ThermalEnvelope.shared.policy.preferFastOCR)
-        let (first, came) = AsyncStream<[ScreenItem]>.makeStream()
-        Task { came.yield(await known.value ?? []); came.finish() }
-        let late = Task { try? await Task.sleep(for: .milliseconds(Int(max(0.06, 0.32 - (now - started)) * 1000))); came.yield([]); came.finish() }
-        defer { late.cancel() }
-        var described = [ScreenItem]()
-        for await items in first { described = items; break }
-        guard at == changedAt, token == epoch else { return ScreenList() }
-        counters["listMS", default: 0] += Int((now - started) * 1000)
-        return ScreenList(controls: described, text: read, top: DeviceForm.pad ? 0.026 : 0.055)
-    }
-    private func preparePicture() async -> (full: CGImage, small: Data)? {
-        guard ThermalEnvelope.shared.policy.allowPreemptive, alive else { return nil }
-        return await picture()
-    }
-    private func picture() async -> (full: CGImage, small: Data)? {
+    private func sight() async -> Sight? {
+        await follow()
+        // Another page came to the front, and its first picture is on its way.
+        let limit = now + 0.15
+        while seenView != view, now < limit, alive, !Task.isCancelled { await waitFrame(until: limit); await follow() }
+        // No newer picture came, so this is what the page looks like.
+        seenView = view
         let policy = ThermalEnvelope.shared.policy
-        let side = policy.photoMaxSide, quality = policy.photoQuality
-        if let cached = cachedPhoto, cached.at == changedAt, cached.side == side, cached.quality == quality {
-            return (cached.full, cached.small)
-        }
-        let frameAt = changedAt, token = epoch
-        guard let image = frame, ScreenFrame.hasContrast(image),
-              let photo = await Task.detached(priority: .userInitiated, operation: { ScreenPatch.photo(image, tall: side, quality: quality) }).value else { return nil }
+        let side = policy.photoMaxSide, quality = policy.photoQuality, started = now
+        let at = changedAt, page = view, token = epoch
+        if let kept = lastSight, kept.at == at, kept.view == page, kept.side == side, kept.quality == quality, started - kept.taken < 1.5 { return kept }
+        guard let image = seenFrame, ScreenFrame.hasContrast(image) else { return nil }
+        async let photo = Task.detached(priority: .userInitiated) { ScreenPatch.photo(image, tall: side, quality: quality) }.value
+        let known = Task { await controls() }
+        let read = await words(on: image, fast: policy.preferFastOCR)
+        let (first, came) = AsyncStream<[ScreenItem]?>.makeStream()
+        Task { came.yield(await known.value); came.finish() }
+        let late = Task { try? await Task.sleep(for: .milliseconds(Int(max(0.06, 0.32 - (now - started)) * 1000))); came.yield(nil); came.finish() }
+        defer { late.cancel() }
+        var described: [ScreenItem]?
+        for await items in first { described = items; break }
+        counters["listMS", default: 0] += Int((now - started) * 1000)
+        guard let small = await photo?.data else { return nil }
+        await follow()
         guard active, token == epoch, !Task.isCancelled else { return nil }
-        if frameAt == changedAt { cachedPhoto = (frameAt, side, quality, image, photo.data) }
+        if at != changedAt { described = nil }
+        if described == nil { counters["partLists", default: 0] += 1 }
         counters["pictures", default: 0] += 1
-        return (image, photo.data)
+        let sight = Sight(full: image, small: small, list: ScreenList(controls: described, text: read, top: DeviceForm.pad ? 0.026 : 0.055),
+                          view: page, at: at, side: side, quality: quality, taken: now)
+        if at == changedAt { lastSight = sight }
+        return sight
     }
 }
 

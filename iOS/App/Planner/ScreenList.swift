@@ -10,9 +10,17 @@ struct ScreenList: Equatable, Sendable {
     private(set) var items = [ScreenItem]()
     /// Only what was read off the picture, so what its owner can see.
     private(set) var read = [ScreenItem]()
+    /// How many more there were than fit.
+    private(set) var left = 0
+    /// How much the system said about its controls on this same picture.
+    enum Told: Sendable { case all, some, none }
+    private(set) var described = Told.all
 
     init() {}
-    init(controls: [ScreenItem], text: [ScreenItem], top: Double, most: Int = 60) {
+    /// `controls` is nil when the system didn't answer in time, or spoke of another moment.
+    init(controls known: [ScreenItem]?, text: [ScreenItem], top: Double, most: Int = 60) {
+        described = known == nil ? .none : .all
+        let controls = known ?? []
         func clean(_ item: ScreenItem) -> ScreenItem? {
             var item = item
             item.words = String(item.words.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ").prefix(60))
@@ -27,11 +35,11 @@ struct ScreenList: Equatable, Sendable {
             let name = ScreenFinder.plain(item.words)
             if !kept.contains(where: { $0.on == item.on && ScreenFinder.plain($0.words) == name && Self.same($0.box, item.box) }) { kept.append(item) }
         }
-        let described = kept
+        let listed = kept
         for item in read {
             let name = " " + ScreenFinder.plain(item.words) + " "
             // Read off a control that is listed already.
-            let known = described.contains { control in
+            let known = listed.contains { control in
                 guard control.box.insetBy(dx: -0.01, dy: -0.01).contains(item.middle) else { return false }
                 let label = " " + ScreenFinder.plain(control.words) + " "
                 return label.contains(name) || name.contains(label) && label.count > 2
@@ -41,7 +49,8 @@ struct ScreenList: Equatable, Sendable {
         // A keyboard is typed on, not read.
         let keys = kept.filter { $0.words.count == 1 && $0.words.first?.isLetter == true }.count
         if keys > 14 { kept.removeAll { $0.words.count == 1 && $0.words.first?.isLetter == true } }
-        if kept.count > most {
+        left = max(0, kept.count - most)
+        if left > 0 {
             func rank(_ item: ScreenItem) -> Int { item.on != nil ? 0 : item.control ? 1 : item.words.count < 32 ? 2 : 3 }
             kept = Array(kept.enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.prefix(most).map(\.element))
         }
@@ -51,29 +60,65 @@ struct ScreenList: Equatable, Sendable {
             return x == y ? a.box.midX < b.box.midX : x < y
         }
     }
+    /// The same list, when the system ran out of time or some of it belonged to another moment.
+    func partial() -> ScreenList { var list = self; if list.described == .all { list.described = .some }; return list }
     private static func same(_ a: CGRect, _ b: CGRect) -> Bool { abs(a.midX - b.midX) < 0.01 && abs(a.midY - b.midY) < 0.01 }
 
     subscript(number: Int) -> ScreenItem? { items.indices.contains(number - 1) ? items[number - 1] : nil }
 
     /// `size` is what the model counts places in.
     func told(size: CGSize = CGSize(width: 1000, height: 1000)) -> String {
-        guard !items.isEmpty else { return "" }
+        let gaps = self.gaps
+        guard !items.isEmpty else { return gaps.isEmpty ? "" : "\n\(Self.title): none could be read." + gaps }
         return "\n\(Self.title) (number, label, middle)\n" + items.enumerated().map { index, item in
             let state = item.on.map { $0 ? " [on]" : " [off]" } ?? (item.picked ? " [chosen]" : "")
             return "\(index + 1) \(item.words)\(state) \(Int(item.middle.x * size.width)),\(Int(item.middle.y * size.height))"
-        }.joined(separator: "\n")
+        }.joined(separator: "\n") + gaps
+    }
+    /// What the model can't know from the list itself.
+    private var gaps: String {
+        (left > 0 ? "\nNot all of it: \(left) more didn't fit." : "")
+            + (described == .all ? "" : "\nNot all of it: the system " + (described == .none ? "didn't describe its controls in time" : "described only some of its controls")
+                + ", so icons and switches may be missing. Go by the picture.")
     }
 
-    /// What a numbered target stands for, or nil when it has no number. Two that
-    /// disagree: the label counts if it is there. An icon is often called something else.
-    func resolve(_ asked: PlanStep.Target) throws -> PlanStep.Target? {
+    /// What a numbered target stands for. Taps, switches, holds and fields all go by
+    /// this one rule. The number counts when the label agrees with it. A label that
+    /// one other listed thing has counts more than the number. When they disagree
+    /// and nothing settles it, nothing is touched.
+    /// Nil when the number says nothing, and the words or the place have to do.
+    func pick(_ asked: PlanStep.Target) throws -> ScreenItem? {
         guard let number = asked.number else { return nil }
-        guard let item = self[number] else {
-            guard asked.words != nil || asked.spot != nil else { throw PlanStep.Refused(why: "There is no number \(number) on that picture.") }
-            return .init(words: asked.words, spot: asked.spot)
+        let item = self[number]
+        guard let words = asked.words, !ScreenFinder.plain(words).isEmpty else {
+            guard item != nil || asked.spot != nil else { throw PlanStep.Refused(why: "There is no number \(number) on that picture.") }
+            return item
         }
-        let meant = asked.words.flatMap { ScreenFinder.plain($0) == ScreenFinder.plain(item.words) ? nil : exactly($0) } ?? item
-        return .init(words: meant.words, spot: meant.press(pad: DeviceForm.pad))
+        let wanted = ScreenFinder.plain(words)
+        if let item, ScreenFinder.plain(item.words) == wanted { return item }
+        let named = items.enumerated().filter { ScreenFinder.plain($0.element.words) == wanted }
+        if named.count == 1 { return named[0].element }
+        func holds(_ spot: CGPoint?, _ item: ScreenItem) -> Bool { spot.map(item.box.insetBy(dx: -0.005, dy: -0.005).contains) == true }
+        if let under = named.first(where: { holds(asked.spot, $0.element) }) { return under.element }
+        guard let item else { return nil }
+        if named.isEmpty, Self.near(words, item.words) || holds(asked.spot, item) { return item }
+        throw PlanStep.Refused(why: "Number \(number) is \"\(item.words)\", not \"\(words)\"." + (named.isEmpty ? "" : " Numbers \(named.map { String($0.offset + 1) }.joined(separator: " and ")) are."))
+    }
+    /// The same as a target without its number, or nil when it has none.
+    func resolve(_ asked: PlanStep.Target) throws -> PlanStep.Target? {
+        guard asked.number != nil else { return nil }
+        return try pick(asked).map { .init(words: $0.words, spot: $0.press(pad: DeviceForm.pad)) } ?? .init(words: asked.words, spot: asked.spot)
+    }
+    /// Two names for one thing: part of its label, much the same words, or what an icon looks like.
+    static func near(_ words: String, _ label: String) -> Bool {
+        let a = ScreenFinder.plain(words).split(separator: " ").map(String.init), b = ScreenFinder.plain(label).split(separator: " ").map(String.init)
+        // Nothing to compare it with, such as a label that is only a symbol.
+        guard !a.isEmpty, !b.isEmpty else { return true }
+        let no: Set<String> = ["dont", "don", "not", "never", "without"]
+        guard a.contains(where: no.contains) == b.contains(where: no.contains) else { return false }
+        if a.contains(where: ["icon", "symbol", "logo"].contains) { return true }
+        let (x, y) = (" " + a.joined(separator: " ") + " ", " " + b.joined(separator: " ") + " ")
+        return x.contains(y) || y.contains(x) || SkillText.alike(SkillText.terms(words), SkillText.terms(label)) >= 0.5
     }
     /// The one listed thing with exactly this label.
     func exactly(_ words: String) -> ScreenItem? {
@@ -110,8 +155,11 @@ extension PlanStep {
     /// keeping: a number means nothing on another picture.
     func named(by list: ScreenList) -> PlanStep {
         func filled(_ target: Target) -> Target? {
-            guard let number = target.number, target.words == nil, let item = list[number] else { return nil }
-            return Target(words: item.words, spot: target.spot, number: number)
+            guard target.number != nil, let item = try? list.pick(target) else { return nil }
+            // The name it was given is kept where it says the same.
+            if let words = target.words, ScreenFinder.plain(words) == ScreenFinder.plain(item.words)
+                || (" " + ScreenFinder.plain(item.words) + " ").contains(" " + ScreenFinder.plain(words) + " ") { return nil }
+            return Target(words: item.words, spot: target.spot, number: list.items.firstIndex(of: item).map { $0 + 1 })
         }
         var step = self, key = "on"
         let label: String?

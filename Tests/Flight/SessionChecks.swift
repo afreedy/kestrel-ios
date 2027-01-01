@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 import CoreText
 
-@main struct SessionChecks {
+@main @MainActor struct SessionChecks {
     static func sample(_ lines: [(String, CGFloat)], light: Bool = false) -> CGImage {
         let context = CGContext(data: nil, width: 704, height: 1536, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -400,7 +400,7 @@ struct RTCDataBuffer {
     let data:Data
     init(data:Data,isBinary:Bool){ self.data=data }
 }
-final class Sink {
+@MainActor final class Sink {
     var messages=[[String]]() {didSet {if messages.isEmpty {times=[]}}}
     var times=[Double](),texts=[String]()
     enum State {case open,closed}
@@ -413,7 +413,7 @@ final class Sink {
         return true
     }
 }
-final class TestDriver {
+@MainActor final class TestDriver {
     enum Outcome {case changed,uncertain,sent}
     var reads=0,attempts=0,result=Outcome.sent,times=[Double]()
     func issue(_ c:Gesture,app:String?,before:Double)async->Outcome {
@@ -422,7 +422,9 @@ final class TestDriver {
     func resolve(_ name:String)async->String?{nil}
     func current()async->FlightScene?{ reads+=1;return FlightScene(ok:true,pid:42) }
 }
-final class TestSession {
+// On the main actor like PhoneSession. Without it a delayed send ran beside the
+// checks, and now and then emptied the outbox under a packet that was leaving.
+@MainActor final class TestSession {
     var counters=[String:Int]()
     var onStep:((SessionStep)->Void)?
     var scrolling=false

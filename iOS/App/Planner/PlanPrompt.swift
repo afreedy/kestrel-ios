@@ -12,7 +12,7 @@ enum PlanPrompt {
         STEPS
         {"do":"open","app":"Settings"}  Open/switch app by Home Screen name (timers/alarms: Clock).
         {"do":"tap","n":12,"on":"Appearance"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label.
-        {"do":"tap","on":"share icon","at":[500,412]}  For what isn't listed. "at": 0–1000 center on this picture. Hold, type and set take "n" or "at" too.
+        {"do":"tap","on":"share icon","at":[500,412]}  For what you see but isn't listed. "at": 0–1000 center on this picture. Hold, type and set take "n" or "at" too.
         {"do":"tap","on":"Wi-Fi","set":"off"}  Set switch on/off (no-op if already right).
         {"do":"all","set":"off","only":"AM","skip":["7:30"]}  Set all switches in list (auto-scrolls); optional "only"/"skip" match row text ("all my alarms").
         {"do":"type","text":"milk","into":"Search","at":[500,90],"submit":true}  Tap field, type, Return if submit:true; omit into/at if focused.
@@ -77,11 +77,11 @@ enum PlanPrompt {
     private static func quoted(_ requests: [String]) -> String { requests.map { "\"\($0)\"" }.joined(separator: ", then ") }
     static let stuck = " The last few plans changed nothing. If you aren't waiting for something, try another way: search, another page or another app."
     /// After two plans in a row that went wrong.
-    static let careful = " Two plans in a row went wrong, so compare the list of controls with what is left to do before the first line."
+    static let careful = " Two plans in a row went wrong, so compare the picture and its list of controls with what is left to do before the first line."
     /// What became of a plan, for the next one.
     static func report(_ steps: [(step: PlanStep, outcome: PlanExecutor.Outcome)], unread: [String] = [], still: Bool = false, compact: Bool = false) -> String {
         var lines = steps.enumerated().map { index, pair -> String in
-            let word = switch pair.outcome { case .did: "ok"; case .already: "already so"; case .held: "NOT DONE"; case .unsure: "SENT, NOT CONFIRMED" }
+            let word = switch pair.outcome { case .did: "ok"; case .already: "already so"; case .sent: "sent, not checked"; case .held: "NOT DONE"; case .unsure: "SENT, NOT CONFIRMED" }
             let step = compact || pair.step.line.isEmpty ? (pair.step.told ?? "Step") : pair.step.line
             return "\(index + 1). \(step): \(word)\(pair.outcome.note.isEmpty ? "" : ". " + pair.outcome.note)"
         }

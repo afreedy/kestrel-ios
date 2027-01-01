@@ -15,7 +15,7 @@ enum MacPrompt {
         STEPS
         {"do":"open","app":"Safari"}  Open or bring an app to the front by name.
         {"do":"url","url":"https://example.com"}  Open a web address directly in the default browser. An x-apple.systempreferences: address from a guide opens that page of System Settings.
-        {"do":"click","n":12,"on":"Save"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label. For what isn't listed use "on" and "at", its 0–1000 center on this picture. Set and type take "n" too. Optional "kind":"left"|"right"|"double" (default "left").
+        {"do":"click","n":12,"on":"Save"}  "n": its number in the list of controls that comes with this picture. Always use it when the thing is listed; "on" is then its label. For what you see but isn't listed use "on" and "at", its 0–1000 center on this picture. Set and type take "n" too. Optional "kind":"left"|"right"|"double" (default "left").
         {"do":"click","on":"Wi-Fi","set":"off"}  Set a checkbox or switch on/off (no-op if already right).
         {"do":"type","text":"milk","into":"Search","at":[500,90],"submit":true,"replace":true}  Click field, optionally clear it if replace:true, type, Return if submit:true; omit into/at if already focused.
         {"do":"keys","keys":"cmd+t"}  Keyboard shortcut or key (e.g. cmd+l, cmd+n, cmd+w, cmd+f, cmd+s, cmd+shift+n, escape, return, tab); optional "times":N.
@@ -118,6 +118,7 @@ enum MacPrompt {
             let word = switch pair.outcome {
             case .did: "ok"
             case .already: "already so"
+            case .sent: "sent, not checked"
             case .held: "NOT DONE"
             case .unsure: "SENT, NOT CONFIRMED"
             }

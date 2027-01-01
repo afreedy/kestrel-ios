@@ -50,13 +50,19 @@ extension PlanPhone {
 /// reached the phone is never sent again.
 @MainActor final class PlanExecutor {
     enum Outcome: Equatable, Sendable {
+        /// Done, and the screen or the switch itself showed it.
         case did(String), already(String)
+        /// It reached the phone. Nothing was there to check it by.
+        case sent(String)
         /// Nothing was sent for this step.
         case held(String)
         /// It was sent, and the screen isn't what was expected.
         case unsure(String)
-        var fine: Bool { switch self { case .did, .already: true; default: false } }
-        var note: String { switch self { case .did(let n), .already(let n), .held(let n), .unsure(let n): n } }
+        /// The plan goes on.
+        var fine: Bool { switch self { case .did, .already, .sent: true; default: false } }
+        /// Seen to have worked. Only this teaches Kestrel anything.
+        var verified: Bool { switch self { case .did, .already: true; default: false } }
+        var note: String { switch self { case .did(let n), .already(let n), .sent(let n), .held(let n), .unsure(let n): n } }
     }
     private unowned let phone: any PlanPhone
     /// The picture the model saw, and the app or page it was of.
@@ -74,8 +80,9 @@ extension PlanPhone {
     nonisolated static let missing = "isn't on the screen"
     init(_ phone: any PlanPhone) { self.phone = phone }
 
-    func saw(_ image: CGImage?, _ list: ScreenList = ScreenList()) {
-        picture = image.map { ($0, phone.view) }
+    /// `view` is the page the picture was taken of, which may not be in front anymore.
+    func saw(_ image: CGImage?, _ list: ScreenList = ScreenList(), view: UInt64? = nil) {
+        picture = image.map { ($0, view ?? phone.view) }
         self.list = image == nil ? ScreenList() : list
         left = false
         acted = false
@@ -131,7 +138,7 @@ extension PlanPhone {
             } else if step.check == nil {
                 await settle(since: before, least: 0.07, most: 0.8, rest: 0.09)
                 // Sent isn't the same as worked. Without a check this is all that is known.
-                if let inputAfter, phone.seenAt > inputAfter, phone.changedAt < inputAfter { return .did("Nothing on the screen changed after it.") }
+                if let inputAfter, phone.seenAt > inputAfter, phone.changedAt < inputAfter { return .sent("Nothing on the screen changed after it.") }
             }
         case .hold(let target, let seconds):
             switch await place(target) {
@@ -187,7 +194,7 @@ extension PlanPhone {
         if let check = step.check {
             if !exactLabel, case .on(let words) = check, case .tap(let target) = step.act, target.words == words,
                await chosen(words, since: before, shown: shown) {
-                return .did("The screen changed. iOS doesn't say whether \"\(words)\" is on.")
+                return .sent("The screen changed. iOS doesn't say whether \"\(words)\" is on.")
             }
             var limit = 2.5
             if step.opens { limit = 5 }
@@ -200,8 +207,9 @@ extension PlanPhone {
             if case .shows = check, next?.acts == true {
                 await settle(since: max(before, phone.changedAt - 0.001), least: 0.06, most: 0.35, rest: 0.10)
             }
+            return .did("")
         }
-        return .did("")
+        return step.acts ? .sent("") : .did("")
     }
 
     /// Parses an unambiguous single-step on-screen command ("tap General",
@@ -270,7 +278,7 @@ extension PlanPhone {
                 return inputUnconfirmed ? deliveryFailure("The tap did not confirm.") : nil
             }
             await settle(since: before, least: 0.08, most: 0.6, rest: 0.08)
-            return .did("")
+            return .sent("")
         case .set(let target, let on):
             guard let words = target.words, let found = toggle(words, in: await phone.controls()),
                   revision == phone.changedAt, token == phone.epoch else { return nil }
@@ -327,17 +335,31 @@ extension PlanPhone {
     }
 
     private struct Lost: Error { let why: String }
+    /// What a step points at, by its number, its words and its place together.
+    private func meaning(_ asked: PlanStep.Target) -> Result<(target: PlanStep.Target, item: ScreenItem?), Lost> {
+        let current = !left && picture?.view == phone.view
+        if let number = asked.number {
+            guard current else {
+                guard asked.words != nil else { return .failure(Lost(why: "Number \(number) was on an earlier picture. Use its words, or look.")) }
+                return .success((.init(words: asked.words, spot: asked.spot), nil))
+            }
+            do {
+                if let item = try list.pick(asked) { return .success((.init(words: item.words, spot: item.press(pad: DeviceForm.pad)), item)) }
+            } catch { return .failure(Lost(why: (error as? PlanStep.Refused)?.why ?? "It couldn't be read.")) }
+            return .success((.init(words: asked.words, spot: asked.spot), nil))
+        }
+        if current, let words = asked.words, let spot = asked.spot, let item = list.misplaced(spot, for: words) {
+            return .success((.init(words: words, spot: item.press(pad: DeviceForm.pad)), nil))
+        }
+        return .success((asked, nil))
+    }
     /// A place on the picture counts while that part still looks the same. After
     /// that, or on a page the model hasn't seen, only words can find it.
     private func place(_ asked: PlanStep.Target, exact: Bool = false) async -> Result<CGPoint, Lost> {
-        var target = asked
-        if let number = asked.number {
-            let current = !left && picture?.view == phone.view
-            if current, list[number] != nil, let meant = try? list.resolve(asked) { target = meant } else if asked.words == nil, asked.spot == nil || !current {
-                return .failure(Lost(why: current ? "There is no number \(number) on that picture." : "Number \(number) was on an earlier picture. Use its words, or look."))
-            }
-        } else if let words = asked.words, let spot = asked.spot, !left, picture?.view == phone.view, let meant = list.misplaced(spot, for: words) {
-            target.spot = meant.press(pad: DeviceForm.pad)
+        let target: PlanStep.Target
+        switch meaning(asked) {
+        case .failure(let why): return .failure(why)
+        case .success(let meant): target = meant.target
         }
         if let spot = target.spot, !left, let picture, picture.view == phone.view, let frame = phone.frame,
            let change = ScreenPatch.change(picture.image, frame, x: spot.x, y: spot.y), change <= 34 {
@@ -431,11 +453,13 @@ extension PlanPhone {
         return named.min { abs($0.box.midY - y) < abs($1.box.midY - y) }.flatMap { abs($0.box.midY - y) < 0.05 ? $0 : nil }
     }
     private func flip(_ asked: PlanStep.Target, on: Bool, epoch: UInt64) async -> Outcome {
-        var target = asked
-        // A switch named by its number: there may be several with one label.
-        if let number = asked.number, !left, picture?.view == phone.view, let item = list[number], item.on != nil {
-            target = .init(words: item.words, spot: item.press(pad: DeviceForm.pad))
-            if let found = toggle(item.words, in: await phone.controls(), y: item.box.midY) { return await flip(found, item.words, on: on, epoch: epoch) }
+        let target: PlanStep.Target
+        switch meaning(asked) {
+        case .failure(let why): return .held(why.why)
+        case .success(let meant):
+            target = meant.target
+            // There may be several switches with one label.
+            if let item = meant.item, let found = toggle(item.words, in: await phone.controls(), y: item.box.midY) { return await flip(found, item.words, on: on, epoch: epoch) }
         }
         guard let words = target.words, let found = toggle(words, in: await phone.controls()) else {
             // Without its state, tapping could turn it the wrong way.

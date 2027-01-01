@@ -76,6 +76,7 @@ import Foundation
         let status: String
         switch outcome {
         case .did: status = "did"
+        case .sent: status = "sent"
         case .already: status = "already"
         case .held: status = "held"
         case .unsure: status = "unsure"

@@ -269,6 +269,8 @@ enum SkillSteps {
         var steps: [String]
         var saved: String?
         var given: [String]
+        /// Whether its result was seen. Nil in what was kept before this was known.
+        var shown: Bool?
         var tries = 0
     }
     struct Receipt: Codable, Equatable { var at: Int, text: String }
@@ -368,7 +370,7 @@ enum SkillSteps {
         if !skill.know.isEmpty { line += " \(skill.know)" }
         if let way = best(skill, on: platform) {
             let route = way.how.isEmpty ? SkillSteps.told(way.steps.compactMap(SkillSteps.object)) : way.how
-            line += " Here: \(route) (worked \(way.worked)x\(way.failed > 0 ? ", failed \(way.failed)x" : ""))"
+            line += " Here: \(route) (\(way.worked == 0 ? "not confirmed yet" : "worked \(way.worked)x")\(way.failed > 0 ? ", failed \(way.failed)x" : ""))"
         } else if let other = Skill.platforms.first(where: { best(skill, on: $0) != nil }), let way = best(skill, on: other) {
             line += " Learned on \(["iphone": "iPhone", "ipad": "iPad", "mac": "a Mac", "windows": "a PC"][other]!), not tried here, so adapt it: \(way.how.isEmpty ? SkillSteps.told(way.steps.compactMap(SkillSteps.object)) : way.how)"
         }
@@ -471,7 +473,10 @@ enum SkillSteps {
         return learn(kind: the("app").isEmpty ? "os" : body["task"] as? Bool == false ? "app" : "task", app: the("app"), goal: the("goal"), how: the("how"), know: the("know"), say: body["say"] as? [String] ?? [])
     }
 
-    struct Did { var line: String, acts: Bool, fine: Bool, note: String, app: String }
+    /// One step. `verified` is whether it was seen to have worked, which is more than having been sent.
+    struct Did { var line: String, acts: Bool, fine: Bool, verified: Bool, note: String, app: String }
+    /// Whether a task worked: its last act was seen to have, and nothing before it went wrong.
+    static func shown(_ steps: [Did]) -> Bool { steps.allSatisfy(\.fine) && steps.last(where: \.acts)?.verified == true }
     enum End: String { case done, answered, stopped }
 
     /// Called once after every request that touched the device. The steps are saved
@@ -486,10 +491,13 @@ enum SkillSteps {
             return
         }
         // Skills it said it followed.
-        var tagged = [String: Bool]()
-        for step in steps where step.acts { if let tag = SkillSteps.tag(step.line) { tagged[tag] = (tagged[tag] ?? true) && step.fine } }
+        var tagged = [String: [Did]]()
+        for step in steps where step.acts { if let tag = SkillSteps.tag(step.line) { tagged[tag, default: []].append(step) } }
         let saved = end == .stopped || !whole ? nil : keep(request, steps, answered: end == .answered)
-        for (tag, worked) in tagged {
+        for (tag, followed) in tagged {
+            let worked = Self.shown(followed)
+            // Sent and not seen to work says nothing, either way.
+            guard worked || followed.contains(where: { !$0.fine }) else { continue }
             guard let skill = kept.skills.values.first(where: { $0.short == tag }), skill.id != saved,
                   let way = skill.ways[platform]?.max(by: { $0.value.worked - $0.value.failed < $1.value.worked - $1.value.failed }) else { continue }
             // Steps only earn trust by running just as they are kept.
@@ -497,8 +505,8 @@ enum SkillSteps {
             count(skill.id, way.key, worked)
         }
         let app = steps.last { !$0.app.isEmpty }?.app ?? ""
-        let lines = steps.suffix(40).enumerated().map { "\($0.offset + 1). \(SkillText.cut($0.element.line, 300)): \($0.element.fine ? "ok" : "FAILED")\($0.element.fine || $0.element.note.isEmpty ? "" : ". " + SkillText.cut($0.element.note, 160))" }
-        kept.reviews.append(Review(request: SkillText.cut(request, 400), app: app, result: end.rawValue, steps: lines, saved: saved, given: given))
+        let lines = steps.suffix(40).enumerated().map { "\($0.offset + 1). \(SkillText.cut($0.element.line, 300)): \(!$0.element.fine ? "FAILED" : $0.element.acts && !$0.element.verified ? "sent, not checked" : "ok")\($0.element.fine || $0.element.note.isEmpty ? "" : ". " + SkillText.cut($0.element.note, 160))" }
+        kept.reviews.append(Review(request: SkillText.cut(request, 400), app: app, result: end.rawValue, steps: lines, saved: saved, given: given, shown: end != .stopped && steps.last(where: \.acts)?.verified == true))
         kept.reviews = Array(kept.reviews.suffix(20))
         save(); sync()
     }
@@ -509,12 +517,13 @@ enum SkillSteps {
         // Opening one app by name is no skill.
         guard !app.isEmpty, app.count <= 80, !SkillText.terms(request).isEmpty, asked.words.count <= 30, bodies.contains(where: { ["tap", "click", "type", "menu", "keys", "url", "all", "hold"].contains($0["do"] as? String ?? "") }) else { return nil }
         let made = SkillSteps.template(asked, bodies.map(SkillSteps.bare)), lines = made.steps.map(SkillSteps.line)
-        let clean = !answered && steps.allSatisfy(\.fine) && bodies.allSatisfy(SkillSteps.repeats) && SkillSteps.runs(lines) && lines.allSatisfy { $0.count <= 600 }
+        let shown = steps.last(where: \.acts)?.verified == true
+        let clean = !answered && shown && steps.allSatisfy(\.fine) && bodies.allSatisfy(SkillSteps.repeats) && SkillSteps.runs(lines) && lines.allSatisfy { $0.count <= 600 }
         guard made.goal.count <= 200 else { return nil }
         let id = SkillText.id("task", app, made.goal), way = SkillText.hash(SkillSteps.gist(made.steps) + (clean ? "" : "|hint"), 8), at = clock()
         let mine = kept.skills[id]?.ways[platform]?[way]?.seen[kept.device] ?? [0, 0, 0]
         var skill = Skill(id: id, kind: "task", app: app, goal: made.goal, know: kept.skills[id].map { $0.alive ? $0.know : "" } ?? "", at: at)
-        skill.ways[platform] = [way: Skill.Way(how: kept.skills[id]?.ways[platform]?[way]?.how ?? SkillSteps.told(made.steps), steps: clean ? lines : [], version: version(app), at: at, seen: [kept.device: [mine[0] + 1, mine[1], 0]])]
+        skill.ways[platform] = [way: Skill.Way(how: kept.skills[id]?.ways[platform]?[way]?.how ?? SkillSteps.told(made.steps), steps: clean ? lines : [], version: version(app), at: at, seen: shown ? [kept.device: [mine[0] + 1, mine[1], 0]] : mine == [0, 0, 0] ? [:] : [kept.device: mine])]
         write(kept.skills[id].map { Skill.merge($0, skill) } ?? skill, "Saved “\(made.goal)” in \(app)")
         return id
     }
@@ -581,7 +590,7 @@ enum SkillSteps {
             kept.receipts.append(Receipt(at: clock(), text: "Nothing new in “\(SkillText.cut(task.request, 60))”"))
             return true
         }
-        if let kind = body["save"] as? String { return learn(kind: kind, app: the("app").isEmpty ? task.app : the("app"), goal: the("goal"), how: the("how"), know: the("know"), say: say, worked: task.result != End.stopped.rawValue) == nil }
+        if let kind = body["save"] as? String { return learn(kind: kind, app: the("app").isEmpty ? task.app : the("app"), goal: the("goal"), how: the("how"), know: the("know"), say: say, worked: task.shown == true) == nil }
         if var skill = listed("improve") {
             guard !SkillText.secret(([the("how"), the("know")] + say).joined(separator: " ")), !the("how").isEmpty || !the("know").isEmpty || !say.isEmpty else { return false }
             skill.at = max(clock(), skill.at + 1)
