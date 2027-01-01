@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 model="${1:-claude:sonnet}"; [[ $# -gt 0 ]] && shift
 # One simulator, kept between runs so the Mac isn't busy booting. Remove it with:
 # xcrun simctl delete "Mobile Dive live"
-d="$PWD/build/Live"; bridge=
+d="${DIR:-$PWD/build/Live}"; bridge=
 trap '[[ -z "$bridge" ]] || kill $bridge 2>/dev/null || true' EXIT
 trap 'exit 1' ALRM TERM INT
 mkdir -p "$d"
@@ -17,14 +17,16 @@ cp iOS/App/{DiveLog,PhoneMove,LaunchName,Channel,TypingLayout,FlightPolicy,LiveV
 cp iOS/App/Planner/{PlanStep,TaskHandoff,ScreenText,ScreenList,Guides,PlanExecutor,RouteMemory,NavigationMemory,PlanPrompt,Provider,MacLink,ChatGPTPlan,ModelLine,PlanCall,SharedMemory,Skills,Steering}.swift "$d/Live/"
 sed -i '' 's/Bundle\.main/Bundle(for: PhoneCapture.self)/' "$d/Live/TypingLayout.swift"
 # GUIDES=off leaves the guides out, to see what they change.
-cp iOS/App/Guides/guides-iphone.json "$d/Live/"; [[ "${GUIDES:-}" != off ]] || echo '{"system":"iOS","version":"27.3","guides":[]}' > "$d/Live/guides-iphone.json"
+cp "iOS/App/Guides/guides-${DEVICE:-iphone}.json" "$d/Live/guides-iphone.json"; [[ "${GUIDES:-}" != off ]] || echo '{"system":"iOS","version":"27.3","guides":[]}' > "$d/Live/guides-iphone.json"
 sed -e '/^extension SoloAudio/d' -e '/^extension PhoneSession/,/^}$/d' iOS/App/PhoneCall.swift > "$d/Live/PhoneCall.swift"
 cat > "$d/Host/App.swift" <<'S'
 import SwiftUI
 @main struct Host: App { var body: some Scene { WindowGroup { Color.white } } }
 S
 port=${PORT:-$((20000 + RANDOM % 20000))}
-key=$(node -e 'console.log(crypto.randomBytes(32).toString("base64url"))')
+key=${KEY:-$(node -e 'console.log(crypto.randomBytes(32).toString("base64url"))')}
+# More tests to build in, which may use what LiveChecks has.
+[[ -z "${EXTRA:-}" ]] || { cp $EXTRA "$d/Live/"; sed -i '' 's/^    private /    /' "$d/Live/Live.swift"; }
 link="mobiledive://mac?h=127.0.0.1&p=$port&k=$key"
 # AWAY=name:port asks over the internet route only: the local address leads nowhere.
 # PORT says where that route hands on to on this Mac.
@@ -47,11 +49,11 @@ enum ProviderVault {
 }
 extension LiveChecks { static var book: ProviderBook { var book = ProviderBook(); book.chosen = .mac; book[.mac].model = "$model"; return book } }
 S
-sed -i '' 's/PlanCall(book: ProviderBook.saved)/PlanCall(book: Self.book)/' "$d/Live/Live.swift"
+sed -i '' 's/PlanCall(book: ProviderBook.saved,/PlanCall(book: Self.book,/' "$d/Live/Live.swift"
 cat > "$d/project.yml" <<'S'
 name: Live
 options: {deploymentTarget: {iOS: '27.0'}}
-settings: {base: {SWIFT_VERSION: '5.0', SWIFT_STRICT_CONCURRENCY: minimal, GENERATE_INFOPLIST_FILE: YES, SUPPORTED_PLATFORMS: iphonesimulator, PRODUCT_BUNDLE_IDENTIFIER: 'test.$(TARGET_NAME)', TARGETED_DEVICE_FAMILY: '1'}}
+settings: {base: {SWIFT_VERSION: '5.0', SWIFT_STRICT_CONCURRENCY: minimal, GENERATE_INFOPLIST_FILE: YES, SUPPORTED_PLATFORMS: iphonesimulator, PRODUCT_BUNDLE_IDENTIFIER: 'test.$(TARGET_NAME)', TARGETED_DEVICE_FAMILY: '1,2'}}
 targets:
   Host: {type: application, platform: iOS, sources: [Host]}
   LiveChecks: {type: bundle.ui-testing, platform: iOS, sources: [Live], dependencies: [{target: Host}]}
@@ -60,7 +62,7 @@ S
 cd "$d"
 xcodegen generate >/dev/null
 runtime=$(xcrun simctl list runtimes | grep -oE 'com.apple.CoreSimulator.SimRuntime.iOS-27-[0-9]+' | tail -1)
-sim=$(xcrun simctl list devices | grep "Mobile Dive live (" | grep -oE '[0-9A-F-]{36}' | head -1 || true)
+sim=${SIM:-$(xcrun simctl list devices | grep "Mobile Dive live (" | grep -oE '[0-9A-F-]{36}' | head -1 || true)}
 [[ -n "$sim" ]] || sim=$(xcrun simctl create "Mobile Dive live" com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro "$runtime")
 xcrun simctl bootstatus "$sim" -b >/dev/null
 [[ "${BOOT_ONLY:-}" ]] && exit

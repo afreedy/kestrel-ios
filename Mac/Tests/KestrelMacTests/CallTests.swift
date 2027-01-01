@@ -338,6 +338,21 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(restored == memory)
     }
 
+    @Test func doneIsOnlySaidAfterSomethingWasSeen() async {
+        for (outcome, asked) in [(MacOutcome.sent(""), 2), (.did("Saved."), 1)] {
+            let state = CallState(), brain = FakeBrain(), body = FakeBody(), voice = FakeVoice()
+            body.runHandler = { _ in outcome }
+            brain.handler = { _, index in FakeBrain.lines(index == 0 ? [#"{"do":"keys","keys":"cmd+option+d"}"#, #"{"do":"done","text":"The Dock hides now."}"#] : [#"{"do":"done","text":"I pressed it, but couldn't see a change."}"#]) }
+            let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: voice)
+            await call.start()
+            call.say("hide the dock")
+            #expect(await waitUntil { state.phase == .listening && !state.reply.isEmpty })
+            #expect(brain.turns.count == asked)
+            #expect(state.reply == (asked == 2 ? "I pressed it, but couldn't see a change." : "The Dock hides now."))
+            if asked == 2 { #expect(brain.turns[1].messages.last?.text.contains("Nothing shows that the last step did anything") == true) }
+            call.hangUp()
+        }
+    }
     @Test func theListGoesWithThePictureAndNotIntoTheHistory() async throws {
         let body = FakeBody(), brain = FakeBrain(), state = CallState()
         var look = FakeBody.makeLook()
@@ -934,7 +949,8 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         await call.start()
         for turn in 1...4 {
             call.say("Show my orders in Shopee")
-            #expect(await waitUntil { brain.turns.count == turn * 2 && desk.waiting == 0 })
+            // Once more each time: nothing showed that the click did anything.
+            #expect(await waitUntil { brain.turns.count >= turn * 2 && state.phase == .listening && desk.waiting == 0 })
         }
         #expect(desk.skills.first?.ways["mac"]?.values.allSatisfy { $0.worked == 0 && $0.failed == 0 && $0.steps.isEmpty } == true)
         #expect(desk.command("Show my orders in Shopee", app: "") == nil)

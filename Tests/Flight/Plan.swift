@@ -480,6 +480,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
             func aim(_ target: String) async -> (PlanExecutor.Outcome, Double?) { let hands = await second(); let got = await run(hands, line(kind, target)); return (got, touched()) }
             var got = await aim(#""n":4,"on":"Delete all""#)
             if case .held(let why) = got.0 { check(got.1 == nil && why == #"Number 4 is "Alarm", not "Delete all"."#, "\(kind): a number and a label that disagree touch nothing: \(why)") } else { check(false, "\(kind) conflict: \(got)") }
+            check(ScreenList.near("Add", "十") && !ScreenList.near("Add", "9") && !ScreenList.near("八", "十"), "a plus that is read as a letter is no other name")
             got = await aim(#""n":4,"on":"Row""#)
             if case .held(let why) = got.0 { check(got.1 == nil && why.hasSuffix("Numbers 8 and 9 are."), "\(kind): says which ones it could be: \(why)") } else { check(false, "\(kind) ambiguous: \(got)") }
             got = await aim(#""n":7,"on":"Save""#)

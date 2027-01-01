@@ -70,6 +70,8 @@ public sealed class ScreenList
         var a = Finder.Plain(words).Split(' ', StringSplitOptions.RemoveEmptyEntries); var b = Finder.Plain(label).Split(' ', StringSplitOptions.RemoveEmptyEntries);
         // Nothing to compare it with, such as a label that is only a symbol.
         if (a.Length == 0 || b.Length == 0) return true;
+        // A plus is read off the picture as 十. One such character is a drawing, not another name.
+        if (label.Length == 1 && !char.IsAscii(label[0]) && words.Length > 1) return true;
         if (a.Any(no.Contains) != b.Any(no.Contains)) return false;
         if (a.Any(looks.Contains)) return true;
         string x = $" {string.Join(' ', a)} ", y = $" {string.Join(' ', b)} ";

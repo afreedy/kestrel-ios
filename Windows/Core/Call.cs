@@ -331,7 +331,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         try
         {
             var drawing = DrawingRequest.From(words);
-            bool marked = false, corrected = false;
+            bool marked = false, corrected = false, endChecked = false;
             if (drawing.Direct is { } direct)
             {
                 early?.Cancel(); early = null;
@@ -501,6 +501,10 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
 
                 switch (trace.LastOrDefault().Step?.Act)
                 {
+                    // It was written before the last step ran. If nothing shows that step did anything, it has to look first.
+                    case Act.Done when !endChecked && trace.LastOrDefault(t => t.Step.Acts) is { Step: { Check: null }, Outcome.Kind: Ended.Sent } && await Same(plan.Look, stop):
+                        endChecked = true; text = Prompt.Report(trace[..^1], still: true) + Prompt.Unseen;
+                        continue;
                     case Act.Done done: answered = true; ending = trace.LastOrDefault(t => t.Step.Acts) is { Step: not null, Outcome.Fine: false } ? SkillDesk.End.Stopped : SkillDesk.End.Done; if (done.Text.Length > 0) Tell(done.Text); return;
                     case Act.Answer when trace.Any(t => t.Step.Acts):
                         // An answer is only good from a picture it has seen.
@@ -542,6 +546,12 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         }
     }
 
+    /// <summary>Whether the screen still is what the plan was made from, in the picture and in its list.</summary>
+    async Task<bool> Same(Look was, CancellationToken stop)
+    {
+        Look now; try { now = await body.LookAsync(stop); } catch (Exception e) when (e is not OperationCanceledException) { return false; }
+        return now.App == was.App && now.Window == was.Window && now.Focus == was.Focus && now.Items.SequenceEqual(was.Items) && !await Task.Run(() => Patch.Differs(Patch.Outline(was.Image), Patch.Outline(now.Image)), stop);
+    }
     async Task<Look?> Capture(bool allowPrewarmed, CancellationToken stop)
     {
         lookEpoch++; var had = prewarmed; prewarmed = null;

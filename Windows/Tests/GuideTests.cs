@@ -71,6 +71,7 @@ public class GuideTests
                 return list.Named(Step.Read(line)).Act switch { Act.Click c => c.On, Act.Set s => s.On, Act.Type t => t.Into!, _ => throw new InvalidOperationException() };
             }
             Assert.Equal("Number 2 is \"Alarm\", not \"Delete all\".", Assert.Throws<Refused>(() => aim("\"n\":2,\"on\":\"Delete all\"")).Message);
+            Assert.True(ScreenList.Near("Add", "十")); Assert.False(ScreenList.Near("Add", "9")); Assert.False(ScreenList.Near("八", "十"));
             Assert.EndsWith("Numbers 6 and 7 are.", Assert.Throws<Refused>(() => aim("\"n\":2,\"on\":\"Row\"")).Message);
             Assert.Throws<Refused>(() => aim("\"n\":5,\"on\":\"Save\""));
             Assert.Equal("Snooze", aim("\"n\":1,\"on\":\"Snooze\"").Words);

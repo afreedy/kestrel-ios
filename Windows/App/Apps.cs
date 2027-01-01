@@ -180,20 +180,20 @@ static class Apps
     /// <summary>Settings is in front. Now its page has to be the one that was asked for.</summary>
     static async Task<Outcome> Landed(string address, CancellationToken stop)
     {
-        var time = Stopwatch.StartNew(); (SettingsPages.Landed Where, string? Shown) now = default;
-        do
+        var time = Stopwatch.StartNew(); (SettingsPages.Landed Where, string? Shown) now = default; string? last = null; long since = 0;
+        while (true)
         {
             nint w = Native.GetForegroundWindow(); var nodes = await Controls.Walk([w], Native.Bounds(w), 600, stop) ?? [];
-            now = SettingsPages.Read(address, nodes.Select(n => n.Item));
+            now = SettingsPages.Read(address, [.. nodes.Select(n => n.Item)]);
             if (now.Where == SettingsPages.Landed.There) return Outcome.Did($"Settings shows {now.Shown}.");
+            if (now.Shown != last) { last = now.Shown; since = time.ElapsedMilliseconds; }
+            // A page with a name nobody knows won't get one by waiting.
+            if (time.ElapsedMilliseconds > 2500 || now.Where == SettingsPages.Landed.Unknown && last is not null && time.ElapsedMilliseconds - since > 600) break;
             await Task.Delay(80, stop);
-        } while (time.ElapsedMilliseconds < 2500);
-        return now.Where switch
-        {
-            SettingsPages.Landed.Home => Outcome.Unsure("Settings opened on its home page instead. This PC may not have that page."),
-            SettingsPages.Landed.Elsewhere => Outcome.Unsure($"Settings shows \"{now.Shown}\" instead. This PC may not have that page."),
-            _ => Outcome.Sent("Settings is open, but which page it shows couldn't be read."),
-        };
+        }
+        return now.Where == SettingsPages.Landed.Elsewhere
+            ? Outcome.Unsure($"Settings shows \"{now.Shown}\" instead. This PC may not have that page.")
+            : Outcome.Sent(now.Shown is { } shown ? $"Settings shows \"{shown}\". Whether that is the right page wasn't checked." : "Settings is open, but which page it shows couldn't be read.");
     }
     /// <summary>With --check-settings: opens every page the guides know, and writes down what came.</summary>
     public static async Task CheckSettings()

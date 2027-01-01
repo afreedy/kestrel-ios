@@ -30,6 +30,14 @@ sealed class FakeBody : IBody
     public Task<Look> LookAsync(CancellationToken stop) { looks++; return Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {looks}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null)); }
     public Task<Outcome> RunAsync(Step step, CancellationToken stop) { Ran.Add(step.Line); return Do(step, stop); }
 }
+/// <summary>A screen that only changes when a step changes it.</summary>
+sealed class StillBody(Outcome outcome, bool changes) : IBody
+{
+    int page; public void ClearDrawings() { }
+    public Action<Spot, Pointing>? OnPoint { get; set; }
+    public Task<Look> LookAsync(CancellationToken stop) => Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {page}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null));
+    public Task<Outcome> RunAsync(Step step, CancellationToken stop) { if (changes) page++; return Task.FromResult(outcome); }
+}
 sealed class FakeBrain(params object[] plans) : IBrain
 {
     readonly Queue<object> plans = new(plans); public readonly List<ModelTurn> Turns = [];
@@ -199,6 +207,18 @@ public class CallTests
     [Fact] public void SaysWhySomethingFailed() => Pump.Run(async () =>
     {
         var s = new Set(new BrainFault("allowance")); await s.Call.StartAsync(); s.Call.Say("hi"); await Until(() => s.State.Phase == Phase.Failed); Assert.Equal(Brain.Told(new BrainFault("allowance")), s.State.Trouble);
+    });
+    [Fact] public void DoneIsOnlySaidAfterSomethingWasSeen() => Pump.Run(async () =>
+    {
+        foreach (var (outcome, changes, asked) in new[] { (Outcome.Sent(""), false, 2), (Outcome.Sent(""), true, 1), (Outcome.Did("Saved."), false, 1) })
+        {
+            var state = new CallState(); var brain = new FakeBrain("{\"do\":\"keys\",\"keys\":\"ctrl+s\"}\n{\"do\":\"done\",\"text\":\"It is saved.\"}", "{\"do\":\"done\",\"text\":\"I couldn't see a change.\"}");
+            var call = new Call(new StillBody(outcome, changes), state, brain, new FakeEars(), new LateVoice(), _ => [1]);
+            await call.StartAsync(); call.Say("save it"); await Until(() => state.Reply.Length > 0);
+            Assert.Equal(asked, brain.Turns.Count); Assert.Equal(asked == 2 ? "I couldn't see a change." : "It is saved.", state.Reply);
+            if (asked == 2) Assert.Contains("Nothing shows that the last step did anything", brain.Turns[1].Messages[^1].Text);
+            call.HangUp();
+        }
     });
     [Fact] public void OnlyAGoodbyeHangsUp() => Pump.Run(async () =>
     {

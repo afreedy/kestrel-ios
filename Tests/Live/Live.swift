@@ -6,19 +6,25 @@ import XCTest
 /// toward the plan the bridge is signed in to, so they never run by themselves.
 @MainActor final class LiveChecks: XCTestCase {
     private let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    private var front: XCUIApplication!
+    private var front: XCUIApplication! { didSet { if let front { used.append(front) } } }
     private var call: PlanCall!, capture: PhoneCapture!, line: Task<Void, Error>?, camera: Task<Void, Never>?
     /// As if the app itself was on screen, where nothing can be done.
     private var inFront = false, sentBack = 0
+    /// Apps that were in front, for the benchmark.
+    private var used = [XCUIApplication]()
     private var said = [String](), moves = [String](), fault: FlightFault?
     private static let apps = ["settings": "com.apple.Preferences", "contacts": "com.apple.MobileAddressBook", "reminders": "com.apple.reminders", "calendar": "com.apple.mobilecal",
                                "safari": "com.apple.mobilesafari", "maps": "com.apple.Maps", "photos": "com.apple.mobileslideshow", "messages": "com.apple.MobileSMS", "files": "com.apple.DocumentsApp"]
 
     override func setUp() async throws {
         continueAfterFailure = true
+        await begin()
+    }
+    /// A call of its own, which knows nothing of the one before.
+    func begin(skills: SkillDesk = .phone, guides: GuideDesk = .phone) async {
         front = home
         XCUIDevice.shared.press(.home)
-        let eye = PhoneCapture(), planner = PlanCall(book: ProviderBook.saved)
+        let eye = PhoneCapture(), planner = PlanCall(book: ProviderBook.saved, skills: skills, guides: guides)
         eye.take()
         capture = eye
         call = planner
@@ -35,7 +41,8 @@ import XCTest
         camera = Task { while !Task.isCancelled { eye.take(); try? await Task.sleep(for: .milliseconds(60)) } }
         await fulfillment(of: [ready], timeout: 10)
     }
-    override func tearDown() async throws { camera?.cancel(); call.close(); line?.cancel() }
+    override func tearDown() async throws { end() }
+    func end() { camera?.cancel(); call.close(); line?.cancel() }
 
     private func elements() -> [ScreenItem]? {
         guard let root = try? front.snapshot(), root.frame.width > 1 else { return nil }

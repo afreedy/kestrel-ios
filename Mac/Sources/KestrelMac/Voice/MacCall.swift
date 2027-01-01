@@ -534,6 +534,12 @@ import os
         let guide = guides.desk.hints(words, app: app, known: skills.proven(learned.given, for: words))
         return (learned.text + guide.text, learned.given, guide.given)
     }
+    /// Whether the screen still is what the plan was made from, in the picture and in its list.
+    private func sameAs(_ look: MacLook, _ outline: [UInt8]) async -> Bool {
+        guard let now = try? await body.planningLook() else { return false }
+        return now.app == look.app && now.window == look.window && now.focus == look.focus && now.items == look.items
+            && !ScreenPatch.differs(outline, now.outline ?? ScreenPatch.outline(now.image))
+    }
     /// Menus are read beside the call, so a request never waits for them.
     private func readFront() {
         guard readsMac, let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != ProcessInfo.processInfo.processIdentifier, let name = app.localizedName else { return }
@@ -843,6 +849,7 @@ import os
         }
 
         var visualRetries = 0
+        var endChecked = false
         var marked = false
         var strikes = 0, blanks = Blanks()
         var headway = Headway(at: now), trail = Trail(), lastSteps = [String]()
@@ -1117,6 +1124,13 @@ import os
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
                 case .done(let said):
+                    // It was written before the last step ran. If nothing shows that step did anything, it has to look first.
+                    if !endChecked, let end = trace.last(where: { $0.step.acts }), case .sent = end.outcome, end.step.check == nil, await sameAs(look, outline) {
+                        guard !Task.isCancelled, active else { return }
+                        endChecked = true
+                        text = MacPrompt.report(Array(trace.dropLast()), still: true, compact: true) + PlanPrompt.unseen
+                        continue
+                    }
                     if standalone, completed.contains(where: { $0.step.acts && $0.outcome.fine }) {
                         let confirmed = completed.filter { $0.outcome.fine }.map(\.step.line)
                         // Opening the app is shown by what comes after it. Every other step has to have been seen to work.

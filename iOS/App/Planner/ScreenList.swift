@@ -114,6 +114,8 @@ struct ScreenList: Equatable, Sendable {
         let a = ScreenFinder.plain(words).split(separator: " ").map(String.init), b = ScreenFinder.plain(label).split(separator: " ").map(String.init)
         // Nothing to compare it with, such as a label that is only a symbol.
         guard !a.isEmpty, !b.isEmpty else { return true }
+        // A plus is read off the picture as 十. One such character is a drawing, not another name.
+        if label.count == 1, label.first?.isASCII == false, words.count > 1 { return true }
         let no: Set<String> = ["dont", "don", "not", "never", "without"]
         guard a.contains(where: no.contains) == b.contains(where: no.contains) else { return false }
         if a.contains(where: ["icon", "symbol", "logo"].contains) { return true }

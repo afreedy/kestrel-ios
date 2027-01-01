@@ -62,6 +62,7 @@ import Testing
             }
         }
         #expect(throws: MacStep.Refused(why: #"Number 2 is "Alarm", not "Delete all"."#)) { try aim(2, "Delete all") }
+        #expect(ScreenList.near("Add", "十") && !ScreenList.near("Add", "9") && !ScreenList.near("八", "十"))
         #expect(throws: MacStep.Refused.self) { try aim(2, "Row") }
         #expect(throws: MacStep.Refused.self) { try aim(5, "Save") }
         #expect(try aim(1, "Snooze").words == "Snooze")

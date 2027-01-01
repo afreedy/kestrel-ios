@@ -104,6 +104,7 @@ public static class Prompt
     public const string Stuck = " The last few plans led nowhere new. If you aren't waiting for something, try another way: a keyboard shortcut, menu bar item, search, or another app.";
 
     /// <summary>After two plans in a row that went wrong.</summary>
+    public const string Unseen = " You haven't told the owner that it is done. Nothing shows that the last step did anything. Check on this picture, and if it can't be seen here, look where it can. If it never shows anywhere, say what you did and that you couldn't see it.";
     public const string Careful = " Two plans in a row went wrong, so compare the picture and its list of controls with what is left to do before the first line.";
 
     /// <summary>What became of a plan, for the next turn.</summary>
