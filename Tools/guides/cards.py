@@ -28,7 +28,7 @@ CARDS = [
  ('PT', 'Settings of one app', S, ['Apps'], 'page', 'Settings > Apps, then the app', ['safari settings', 'messages settings', 'photos settings', 'mail settings', 'youtube settings', 'app settings']),
  ('PT', 'Default browser', S, ['Apps', 'Default Apps', 'Browser App'], 'page', None, ['make chrome my browser', 'default browser app', 'default mail app', 'default apps']),
  ('PT', 'Search engine in Safari', S, ['Apps', 'Safari', 'Search Engine'], 'page', None, ['use duckduckgo', 'google search engine', 'swap google', 'change search engine']),
- ('PT', 'Auto-Lock', S, ['Appearance', 'Auto-Lock'], 'page', 'Settings > Appearance > Auto-Lock. Before iOS 27 the page is called Display & Brightness', ['keep the screen on longer', 'screen timeout', 'screen turns off too fast', 'lock after minutes', 'screen sleep']),
+ ('PT', 'Auto-Lock', S, ['Display & Brightness', 'Auto-Lock'], 'page', None, ['keep the screen on longer', 'screen timeout', 'screen turns off too fast', 'lock after minutes', 'screen sleep']),
  ('PT', 'Dark mode', S, ['Appearance', 'Dark'], 'choice', None, ['dark theme', 'dark appearance', 'light mode', 'night theme', 'black background']),
  ('PT', 'Color filters', S, ['Accessibility', 'Display & Text Size', 'Color Filters'], 'page', None, ['grayscale', 'black and white screen', 'colour blind', 'greyscale']),
  ('PT', 'Reduce white point', S, ['Accessibility', 'Display & Text Size', 'Reduce White Point'], 'switch', None, ['dimmer than the lowest brightness', 'extra dim']),

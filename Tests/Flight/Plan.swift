@@ -531,6 +531,9 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         for (set, least) in ["iphone": 32, "ipad": 9, "windows": 19, "mac": 5, "fresh_iphone": 18, "fresh_windows": 12, "unseen_iphone": 15, "unseen_windows": 6] {
             let pack = GuidePack.read((try? Data(contentsOf: URL(fileURLWithPath: "iOS/App/Guides/guides-\(set.split(separator: "_").last!).json"))) ?? Data()) ?? .none
             let index = GuideIndex(pack.guides)
+            if set == "iphone" || set == "ipad" {
+                check(index.find("Auto-Lock").first?.guide.path == ["Display & Brightness", "Auto-Lock"], "Auto-Lock uses display settings")
+            }
             var found = 0
             for pair in told[set] as? [[String]] ?? [] {
                 let names = index.find(pair[0]).map(\.guide.goal)

@@ -18,7 +18,7 @@
 {"goal": "Settings of one app", "how": "Settings > Apps, then the app", "kind": "page", "path": ["Apps"], "say": ["safari settings", "messages settings", "photos settings", "mail settings", "youtube settings", "app settings"]},
 {"goal": "Default browser", "kind": "page", "path": ["Apps", "Default Apps", "Browser App"], "say": ["make chrome my browser", "default browser app", "default mail app", "default apps"]},
 {"goal": "Search engine in Safari", "kind": "page", "path": ["Apps", "Safari", "Search Engine"], "say": ["use duckduckgo", "google search engine", "swap google", "change search engine"]},
-{"goal": "Auto-Lock", "how": "Settings > Appearance > Auto-Lock. Before iOS 27 the page is called Display & Brightness", "kind": "page", "path": ["Appearance", "Auto-Lock"], "say": ["keep the screen on longer", "screen timeout", "screen turns off too fast", "lock after minutes", "screen sleep"]},
+{"goal": "Auto-Lock", "kind": "page", "path": ["Display & Brightness", "Auto-Lock"], "say": ["keep the screen on longer", "screen timeout", "screen turns off too fast", "lock after minutes", "screen sleep"]},
 {"goal": "Dark mode", "kind": "choice", "path": ["Appearance", "Dark"], "say": ["dark theme", "dark appearance", "light mode", "night theme", "black background"]},
 {"goal": "Color filters", "kind": "page", "path": ["Accessibility", "Display & Text Size", "Color Filters"], "say": ["grayscale", "black and white screen", "colour blind", "greyscale"]},
 {"goal": "Reduce white point", "kind": "switch", "path": ["Accessibility", "Display & Text Size", "Reduce White Point"], "say": ["dimmer than the lowest brightness", "extra dim"]},
