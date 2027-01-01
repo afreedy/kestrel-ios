@@ -9,6 +9,8 @@ struct GlideError: LocalizedError {
     static func account(_ message: String) -> Self { Self(message: message) }
 }
 final class GlideAccount {}
+struct RouterSetup { static let saved = RouterSetup(); var instant = false }
+enum PeopleNames { static func all() async -> [String] { [] } }
 enum SpeechChoice { static let aloud = false }
 enum SessionStep: Equatable { case failed, success, review }
 enum RouterVault { static func read() -> String? { nil }; static func write(_ key: String) throws {}; static func clear() throws {} }
@@ -45,4 +47,16 @@ final class LocalEars: @unchecked Sendable {
     func open() async throws -> AsyncThrowingStream<Words, Error> { line.stream }
     func expect(_ names: [String]) {}
     func close() { line.continuation.finish() }
+}
+// Nothing is remembered between runs, so each request shows what the planner does by itself.
+extension SharedMemory { static let phone = SharedMemory(file: .temporaryDirectory.appending(path: "live-memory-\(UUID().uuidString).json")) { _ in nil } }
+extension SkillDesk {
+    static let phone = SkillDesk(platform: "iphone", file: .temporaryDirectory.appending(path: "live-skills-\(UUID().uuidString).json"))
+    func reviewAll(_ book: ProviderBook = .saved) {}
+ }
+extension GuideDesk {
+    static let phone: GuideDesk = {
+        let file = Bundle(for: PhoneCapture.self).url(forResource: "guides-iphone", withExtension: "json")!
+        return GuideDesk(GuidePack.read(try! Data(contentsOf: file))!, version: "27.3")
+    }()
 }

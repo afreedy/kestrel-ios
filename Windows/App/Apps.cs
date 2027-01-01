@@ -160,10 +160,11 @@ static class Apps
     }
     public static async Task<Outcome> OpenUrl(Uri url, CancellationToken stop)
     {
-        var browser = Native.BrowserPath(); nint before = Native.GetForegroundWindow(); var title = Native.Title(before);
+        // A page of Settings opens in Settings, not in the browser.
+        bool settings = url.Scheme == "ms-settings"; var browser = settings ? null : Native.BrowserPath(); nint before = Native.GetForegroundWindow(); var title = Native.Title(before);
         try { using var _ = Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true }); }
         catch (System.ComponentModel.Win32Exception) { return Outcome.Held("Couldn't open the address."); }
-        bool its(nint w) => browser is null || string.Equals(Native.ExePath(Native.ProcessOf(w)), browser, StringComparison.OrdinalIgnoreCase);
+        bool its(nint w) => settings ? Path.GetFileName(Native.ExePath(Native.ProcessOf(w)) ?? "").ToLowerInvariant() is "systemsettings.exe" or "applicationframehost.exe" : browser is null || string.Equals(Native.ExePath(Native.ProcessOf(w)), browser, StringComparison.OrdinalIgnoreCase);
         var began = Stopwatch.StartNew();
         bool ok = await Until(6, stop, () =>
         {
@@ -172,7 +173,40 @@ static class Apps
             if (now != 0 && its(now) && (now != before || Native.Title(now) != title || began.ElapsedMilliseconds > 900)) return true;
             return began.ElapsedMilliseconds > 1500 && Windows().FirstOrDefault(its) is not 0 and var w && Activate(w);
         });
-        return ok ? Outcome.Did($"Opened {url.AbsoluteUri}.") : Outcome.Unsure("Opened the address, but the browser didn't come to the front.");
+        if (ok && settings) return await Landed(url.AbsoluteUri, its, stop);
+        // The browser is in front. Whether it shows that page, only a check can tell.
+        return ok ? Outcome.Sent($"Opened {url.AbsoluteUri}.") : Outcome.Unsure(settings ? "Opened that page, but Settings didn't come to the front." : "Opened the address, but the browser didn't come to the front.");
+    }
+    /// <summary>Settings is in front. Now its page has to be the one that was asked for.</summary>
+    static async Task<Outcome> Landed(string address, Func<nint, bool> isSettings, CancellationToken stop)
+    {
+        var time = Stopwatch.StartNew(); (SettingsPages.Landed Where, string? Shown) now = default; string? last = null; long since = 0;
+        while (true)
+        {
+            nint w = Native.GetForegroundWindow();
+            if (w == 0 || !isSettings(w)) return Outcome.Unsure("Settings lost focus before the page could be checked.");
+            var nodes = await Controls.Walk([w], Native.Bounds(w), 600, stop) ?? [];
+            if (Native.GetForegroundWindow() != w) return Outcome.Unsure("The foreground window changed during the page check.");
+            now = SettingsPages.Read(address, [.. nodes.Select(n => n.Item)]);
+            if (now.Where == SettingsPages.Landed.There) return Outcome.Did($"Settings shows {now.Shown}.");
+            if (now.Shown != last) { last = now.Shown; since = time.ElapsedMilliseconds; }
+            // A page with a name nobody knows won't get one by waiting.
+            if (time.ElapsedMilliseconds > 2500 || now.Where == SettingsPages.Landed.Unknown && last is not null && time.ElapsedMilliseconds - since > 600) break;
+            await Task.Delay(80, stop);
+        }
+        return now.Where == SettingsPages.Landed.Elsewhere
+            ? Outcome.Unsure($"Settings shows \"{now.Shown}\" instead. This PC may not have that page.")
+            : Outcome.Sent(now.Shown is { } shown ? $"Settings shows \"{shown}\". Whether that is the right page wasn't checked." : "Settings is open, but which page it shows couldn't be read.");
+    }
+    /// <summary>With --check-settings: opens every page the guides know, and writes down what came.</summary>
+    public static async Task CheckSettings()
+    {
+        foreach (var address in GuideDesk.Packed().Select(g => g.Open).OfType<string>().Append("ms-settings:no-such-page"))
+        {
+            var time = Stopwatch.StartNew(); var outcome = await OpenUrl(new(address), default); var took = time.ElapsedMilliseconds;
+            // The foreground may have changed. Never dump unrelated window titles or controls.
+            App.Note($"{address} | {outcome.Kind} | {outcome.Note} | {took} ms");
+        }
     }
     static async Task<bool> Until(double seconds, CancellationToken stop, Func<bool> done)
     {

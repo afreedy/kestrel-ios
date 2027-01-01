@@ -40,13 +40,15 @@ static class Controls
         var work = Task.Run(() => { try { return windows.SelectMany(w => One(w, display)).ToList(); } finally { walking.Release(); } }, CancellationToken.None);
         return await Task.WhenAny(work, Task.Delay(budgetMs, stop)) == work ? await work : null;
     }
+    /// <summary>More than this in one window isn't read.</summary>
+    public const int Most = 3000;
     static List<Node> One(nint window, Box display)
     {
         var nodes = new List<Node>();
         try
         {
             var all = uia.ElementFromHandle(window).FindAllBuildCache(TreeScope.TreeScope_Subtree, seen, wanted);
-            for (int i = 0, n = Math.Min(all.Length, 3000); i < n; i++) if (Read(all.GetElement(i), display) is { } node) nodes.Add(node);
+            for (int i = 0, n = Math.Min(all.Length, Most); i < n; i++) if (Read(all.GetElement(i), display) is { } node) nodes.Add(node);
         }
         catch (Exception e) when (Gone(e)) { }
         return nodes;

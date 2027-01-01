@@ -38,6 +38,12 @@ kestrel-away, in the Mac and Windows apps, contains Tailscale, BSD 3-Clause.
 Its license and those of the other parts are in Licenses/Away-LICENSES.txt in each app.
 Tailscale is a registered trademark of Tailscale Inc. Kestrel is not affiliated with it.
 
+The addresses of Windows settings pages in iOS/App/Guides/guides-windows.json come from Microsoft's
+Windows developer documentation, CC BY 4.0. They were selected, shortened and given other words to find them by.
+https://github.com/MicrosoftDocs/windows-dev-docs
+https://creativecommons.org/licenses/by/4.0/
+Kestrel is not affiliated with Microsoft or Apple.
+
 The local recovery workflow draws on iCTRL, StikDebug and CellUse.
 https://github.com/OpenMinis/iCTRL
 https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md

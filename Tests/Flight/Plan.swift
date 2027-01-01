@@ -345,6 +345,8 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         format()
         finder()
         await executor()
+        await listed()
+        guides()
         await sharedMemory()
         try sharedRoutes()
         try navigation()
@@ -395,6 +397,168 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(abs(splitRow.press(pad: true).x - 0.91) < 0.001, "an iPad split-view detail switch presses its knob")
         check(PlanPrompt.rules(device: "iPad").contains("unlocked iPad") && PlanPrompt.rules().contains("unlocked iPhone"), "prompt names the device")
         check(ScreenFinder.shows("Appearance", in: [item("APPEARANCE", 0.2)]) && !ScreenFinder.shows("Appear", in: [item("Appearance", 0.2)]), "whole words, any case")
+    }
+
+    /// The numbered list, what a number stands for, and a place that lies on the wrong row.
+    @MainActor static func listed() async {
+        let controls = [item("Motion, chevron", 0.3, w: 0.8, control: true), item("Reduce Motion", 0.5, w: 0.8, on: false), item("Whole page", 0, x: 0, w: 1, control: true)]
+        var page = controls[2]; page.box = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let list = ScreenList(controls: [controls[0], controls[1], page], text: [item("Motion", 0.3), item("9:41", 0.01), item("Spoken Content", 0.4)], top: 0.055)
+        check(list.items.map(\.words) == ["Motion, chevron", "Spoken Content", "Reduce Motion"], "down the page, each once, without the status bar or the page itself: \(list.items.map(\.words))")
+        check(list.told() == "\nCONTROLS ON THIS PICTURE (number, label, middle)\n1 Motion, chevron 500,320\n2 Spoken Content 300,420\n3 Reduce Motion [off] 500,520", list.told())
+        check(ScreenList().told().isEmpty, "no list, no words")
+        let keys = (0..<26).map { item(String(UnicodeScalar(UInt8(97 + $0))), 0.8, x: Double($0) / 30, w: 0.02) }
+        check(ScreenList(controls: [], text: keys + [item("7", 0.5)], top: 0).items.map(\.words) == ["7"], "a keyboard isn't listed")
+        let long = ScreenList(controls: [], text: (0..<200).map { item("Row \($0)", Double($0) / 220 + 0.06) }, top: 0)
+        check(long.items.count == 60 && long.left == 140 && long.told().hasSuffix("\nNot all of it: 140 more didn't fit."), "bounded, and it says so")
+        let late = ScreenList(controls: nil, text: [item("Motion", 0.3)], top: 0)
+        check(late.described == .none && late.told().contains("\n1 Motion") && late.told().contains("didn't describe its controls in time"), "says when iOS didn't answer: \(late.told())")
+        check(ScreenList(controls: nil, text: [], top: 0).told().contains("none could be read"), "even with nothing to list")
+        check(ScreenList(controls: [], text: [], top: 0).told().isEmpty && !list.told().contains("Not all"), "a whole list needs no excuse")
+        check(list.partial().told().contains("Not all of it"), "a list of another moment is partial")
+        // The rules can't tell a model that what isn't listed isn't there.
+        for device in ["iPhone", "iPad"] {
+            let rules = PlanPrompt.rules(device: device)
+            check(!rules.contains("it isn't there: choose") && rules.contains("can be incomplete") && rules.contains("For what you see but isn't listed"), "the list is an aid on \(device)")
+        }
+
+        let step = try! PlanStep.read(#"{"do":"tap","n":3,"expect":"On"}"#).named(by: list)
+        check(step.act == .tap(.init(words: "Reduce Motion", number: 3)) && step.line.contains(#""on":"Reduce Motion""#), "what is kept has the label: \(step.line)")
+        check(refused(#"{"do":"tap","n":0}"#) != nil && refused(#"{"do":"tap","n":"x"}"#) != nil && refused(#"{"do":"tap"}"#) != nil, "a number is a number")
+
+        let p = DrawnPhone()
+        p.pages = ["A": .init(items: [item("Motion", 0.3), item("Sound", 0.4), item("Sound", 0.7), item("Speech", 0.5)], goes: ["Motion": "Moving", "Speech": "Spoken"]),
+                   "Moving": .init(items: [item("Reduce Motion", 0.3, w: 0.8, on: false), item("Motion Cues", 0.5)], goes: ["scroll": "Moving"]), "Spoken": .init(items: [item("Voices", 0.2)])]
+        func fresh() async -> PlanExecutor {
+            p.go("A"); p.sent = []
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            return hands
+        }
+        func run(_ hands: PlanExecutor, _ line: String) async -> PlanExecutor.Outcome { await hands.run(try! PlanStep.read(line)) }
+        func tapped(_ x: Double, _ y: Double) -> Bool {
+            guard p.sent.count == 1, case .tap(let a, let b) = p.sent[0] else { return false }
+            return abs(a - x) < 0.001 && abs(b - y) < 0.001
+        }
+        var hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","n":1,"expect":"Motion Cues"}"#); check(got.fine && p.at == "Moving", "by number") }
+        if case .held(let why) = await run(hands, #"{"do":"tap","n":2}"#) { check(p.sent.count == 1, "a number is void on another page: \(why)") } else { check(false, "stale number") }
+        hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","n":4}"#); check(got.fine && tapped(0.3, 0.72), "one of two with the same label: \(p.sent)") }
+        hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","n":2,"on":"Speech","expect":"Voices"}"#); check(got.fine && p.at == "Spoken", "a label that is there beats a wrong number") }
+        hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","on":"Motion","at":[300,520],"expect":"Motion Cues"}"#); check(got.fine && p.at == "Moving", "a place on another row goes to the label") }
+        hands = await fresh()
+        do { _ = await run(hands, #"{"do":"tap","on":"gear icon","at":[800,320]}"#); check(tapped(0.8, 0.32), "an icon is taken where the model saw it") }
+        hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","n":9,"on":"Motion"}"#); check(got.fine && p.sent.count == 1, "no such number, but the words are there") }
+        if case .held = await run(hands, #"{"do":"tap","n":9}"#) {} else { check(false, "no such number") }
+
+        // One rule for a tap, a switch, a hold and a field.
+        p.pages["B"] = .init(items: [item("Edit", 0.2), item("Delete", 0.3), item("Name", 0.4), item("Alarm", 0.5, w: 0.8, on: false), item("Alarm", 0.6, w: 0.8, on: false), item("Snooze", 0.7, w: 0.8, on: false), item("Don't Save", 0.8), item("Row", 0.86), item("Row", 0.92)])
+        // 1 Edit, 2 Delete, 3 Name, 4 Alarm, 5 Alarm, 6 Snooze, 7 Don't Save, 8 Row, 9 Row
+        func second() async -> PlanExecutor {
+            p.pages["B"]!.items = p.pages["B"]!.items.map { var item = $0; if item.on != nil { item.on = false }; return item }
+            p.go("B"); p.sent = []
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: await p.controls(), text: await p.text(), top: 0.055))
+            return hands
+        }
+        func line(_ kind: String, _ target: String) -> String {
+            switch kind {
+            case "hold": #"{"do":"hold",\#(target)}"#
+            case "type": #"{"do":"type","text":"x","\#(target.replacingOccurrences(of: #""on""#, with: #""into""#).dropFirst())}"#
+            case "set": #"{"do":"tap",\#(target),"set":"on"}"#
+            default: #"{"do":"tap",\#(target)}"#
+            }
+        }
+        func touched() -> Double? {
+            switch p.sent.first { case .tap(_, let y): y; case .hold(_, let y, _): y; default: nil }
+        }
+        for kind in ["tap", "hold", "type", "set"] {
+            func aim(_ target: String) async -> (PlanExecutor.Outcome, Double?) { let hands = await second(); let got = await run(hands, line(kind, target)); return (got, touched()) }
+            var got = await aim(#""n":4,"on":"Delete all""#)
+            if case .held(let why) = got.0 { check(got.1 == nil && why == #"Number 4 is "Alarm", not "Delete all"."#, "\(kind): a number and a label that disagree touch nothing: \(why)") } else { check(false, "\(kind) conflict: \(got)") }
+            check(ScreenList.near("Add", "十") && !ScreenList.near("Add", "9") && !ScreenList.near("八", "十"), "a plus that is read as a letter is no other name")
+            got = await aim(#""n":4,"on":"Row""#)
+            if case .held(let why) = got.0 { check(got.1 == nil && why.hasSuffix("Numbers 8 and 9 are."), "\(kind): says which ones it could be: \(why)") } else { check(false, "\(kind) ambiguous: \(got)") }
+            got = await aim(#""n":7,"on":"Save""#)
+            if case .held = got.0 { check(got.1 == nil, "\(kind): the opposite is no match") } else { check(false, "\(kind) opposite: \(got)") }
+            got = await aim(#""n":1,"on":"Snooze""#)
+            check(got.1.map { abs($0 - 0.72) < 0.001 } == true, "\(kind): one other thing with that label wins: \(got)")
+            got = await aim(#""n":5,"on":"Alarm""#)
+            check(got.1.map { abs($0 - 0.62) < 0.001 } == true, "\(kind): the number tells two alike apart: \(got)")
+            got = await aim(#""n":5"#.appending(#","on":"bell icon""#))
+            check(got.1.map { abs($0 - 0.62) < 0.001 } == true, "\(kind): an icon may be called what it looks like: \(got)")
+            p.view += 1
+            let stale = await second(); p.view += 1
+            if case .held(let why) = await run(stale, line(kind, #""n":5"#)) { check(p.sent.isEmpty && why.contains("earlier picture"), "\(kind): a number of another page is void: \(why)") } else { check(false, "\(kind) stale") }
+        }
+        // A plan made early, from a picture of the page before.
+        hands = await second()
+        let old = ScreenList(controls: [], text: [item("Edit", 0.2), item("Snooze", 0.3)], top: 0)
+        hands.saw(p.frame, old, view: p.view - 1)
+        if case .held = await run(hands, #"{"do":"tap","n":1}"#) { check(p.sent.isEmpty, "an early plan's number doesn't count on a new page") } else { check(false, "early number") }
+        do { let got = await run(hands, #"{"do":"tap","n":2,"on":"Snooze"}"#); check(got.fine && touched().map { abs($0 - 0.72) < 0.001 } == true, "its words are looked for again: \(got) \(p.sent)") }
+        // The same page, but it scrolled since.
+        hands = await second(); p.pages["Scrolled"] = .init(items: [item("Other", 0.2), item("Edit", 0.6)]); p.go("Scrolled")
+        do { _ = await run(hands, #"{"do":"tap","n":1,"on":"Edit"}"#); check(touched().map { abs($0 - 0.62) < 0.001 } == true, "a number's place is void once the picture changed there: \(p.sent)") }
+
+        // What was sent, what was seen to work, what wasn't, and what never went out.
+        hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","n":1}"#); check(got == .sent("") && got.fine && !got.verified, "sent: \(got)") }
+        hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","n":1,"expect":"Motion Cues"}"#); check(got == .did("") && got.verified, "verified: \(got)") }
+        hands = await fresh()
+        do { let got = await run(hands, #"{"do":"tap","n":1,"expect":"Nowhere"}"#); if case .unsure = got { check(!got.fine && !got.verified, "unverified") } else { check(false, "unverified: \(got)") } }
+        let words = PlanPrompt.report([(step, .sent("")), (step, .did("")), (step, .unsure("x")), (step, .held("y"))])
+        check(words.contains("1. \(step.line): sent, not checked") && words.contains(": ok\n") && words.contains("SENT, NOT CONFIRMED. x") && words.contains("NOT DONE. y"), "told apart: \(words)")
+
+        // A wrong memory of a page: no blind scrolling, and what is really there.
+        hands = await fresh(); _ = await run(hands, #"{"do":"tap","n":1,"expect":"Motion Cues"}"#); p.view += 1; p.sent = []
+        if case .held(let why) = await run(hands, #"{"do":"tap","on":"Vehicle Motion Cues"}"#) { check(p.sent.isEmpty && why.contains(#"Close to it: "Motion Cues""#), "says what is close: \(why) \(p.sent)") } else { check(false, "close label") }
+        // Sent, and nothing came of it.
+        hands = await fresh(); p.dead = true
+        do { let got = await run(hands, #"{"do":"tap","n":1}"#); check(got == .sent("Nothing on the screen changed after it."), "honest about a tap without an effect: \(got)") }
+        p.dead = false
+    }
+
+    /// The guides: what is found for words people use, and what becomes of one that is wrong here.
+    @MainActor static func guides() {
+        let told = (try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: "Tests/Learn/guides.json")))) as? [String: Any] ?? [:]
+        // The fewest that may be found. Those that want nothing always get nothing.
+        for (set, least) in ["iphone": 32, "ipad": 9, "windows": 19, "mac": 5, "fresh_iphone": 18, "fresh_windows": 12, "unseen_iphone": 15, "unseen_windows": 6] {
+            let pack = GuidePack.read((try? Data(contentsOf: URL(fileURLWithPath: "iOS/App/Guides/guides-\(set.split(separator: "_").last!).json"))) ?? Data()) ?? .none
+            let index = GuideIndex(pack.guides)
+            if set == "iphone" || set == "ipad" {
+                check(index.find("Auto-Lock").first?.guide.path == ["Display & Brightness", "Auto-Lock"], "Auto-Lock uses display settings")
+            }
+            var found = 0
+            for pair in told[set] as? [[String]] ?? [] {
+                let names = index.find(pair[0]).map(\.guide.goal)
+                if pair[1].isEmpty { check(names.isEmpty, "\(set): nothing for “\(pair[0])”, not \(names)") } else if names.contains(pair[1]) { found += 1 }
+            }
+            check(found >= least, "\(set): \(found) found, \(least) wanted")
+            check(Set(pack.guides.map(\.id)).count == pack.guides.count, "\(set): each guide once")
+        }
+        let pack = GuidePack(system: "iPhone", version: "27.3", guides: [.init(goal: "Reduce Motion", path: ["Accessibility", "Motion", "Reduce Motion"], kind: "switch", say: ["stop animations"]), .init(goal: "Archive a chat", app: "WhatsApp", how: "swipe it", say: ["hide chat"])])
+        var kept = [String: GuideDesk.Tally]()
+        let desk = GuideDesk(pack, version: "27.4") { kept = $0 }
+        let hint = desk.hints("stop the animations")
+        check(hint.text == "\nFrom the guide to iPhone:\n- Reduce Motion (switch): Settings > Accessibility > Motion > Reduce Motion", hint.text)
+        check(desk.hints("stop the animations", known: true).text.isEmpty, "a proven skill needs no guide")
+        check(desk.hints("stop the animations", leaving: hint.given).text.isEmpty, "said once")
+        check(desk.hints("hide chat").given.isEmpty && !desk.hints("hide chat", app: "WhatsApp").given.isEmpty && !desk.hints("hide chat in WhatsApp").given.isEmpty, "an app's guide is for that app")
+        check(GuideDesk(pack, version: "28.0").hints("stop the animations").text.contains("seen on 27.3 while this is 28.0"), "another version is said")
+        desk.learn(hint.given, from: [("Motion", true, false), ("Reduce Motion", true, false)], finished: true)
+        check(kept.values.first == .init(worked: 1, failed: 0), "what worked is remembered")
+        desk.learn(hint.given, from: [("Motion", true, false), ("Reduce Motion", false, false)], finished: true)
+        check(kept.values.first == .init(worked: 1, failed: 0), "a step nobody saw work proves no guide")
+        for _ in 0..<3 { desk.learn(hint.given, from: [("Motion", false, true)], finished: false) }
+        check(desk.hints("stop the animations").given.isEmpty, "what fails here is left out")
+        check(!GuideDesk(pack, version: "28.0", tallies: kept).hints("stop the animations").given.isEmpty, "but another version gets a fresh start")
+        check(PlanPrompt.rules().contains("WHAT TO GO BY") && PlanPrompt.rules().contains("never orders"), "guides are information")
     }
 
     @MainActor static func executor() async {
@@ -564,6 +728,11 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(memory.routes.values.allSatisfy { !($0.lines.joined().contains("private test")) },
               "a task with typed input leaves no request-specific history")
         memory.learn("Open Stopwatch again", clock, outcomes: [.did(""), .unsure(""), .did("")])
+        var unseen = RouteMemory()
+        unseen.learn("x", good, outcomes: [.sent(""), .sent(""), .did("")])
+        check(unseen.recall("x") == nil, "a step nobody saw work is no route")
+        unseen.learn("x", good, outcomes: [.sent(""), .did(""), .did("")])
+        check(unseen.recall("x") != nil, "the app's own opening is shown by the next step")
         check(memory.recall("Open Stopwatch again") == nil, "uncertain steps cannot become replay")
         var shaky = RouteMemory()
         shaky.learn("x", good, outcomes: [.did(""), .unsure(""), .did("")])

@@ -10,6 +10,8 @@ struct PlanStep: Equatable, Sendable {
         var words: String?
         /// Fractions of the screen. Only good on the picture the model saw.
         var spot: CGPoint?
+        /// Its number in the list that came with that picture.
+        var number: Int?
     }
     enum Check: Equatable, Sendable {
         case shows(String), gone(String), on(String), off(String)
@@ -83,9 +85,14 @@ struct PlanStep: Equatable, Sendable {
             guard x.isFinite, y.isFinite, (0...size.0).contains(x), (0...size.1).contains(y) else { throw Refused(why: "\(key) must be on the picture.") }
             return CGPoint(x: min(x / size.0, 0.999), y: min(y / size.1, 0.999))
         }
+        func listed() throws -> Int? {
+            guard let value = body["n"], !(value is NSNull) else { return nil }
+            guard let number = (value as? NSNumber)?.intValue ?? (value as? String).flatMap({ Int($0) }), number > 0 else { throw Refused(why: "n is a number from the list of controls.") }
+            return number
+        }
         func target(_ key: String = "on") throws -> Target {
-            let found = Target(words: words(key), spot: try spot("at"))
-            guard found.words != nil || found.spot != nil else { throw Refused(why: "Say what to touch with \"\(key)\", \"at\" or both.") }
+            let found = Target(words: words(key), spot: try spot("at"), number: try listed())
+            guard found.words != nil || found.spot != nil || found.number != nil else { throw Refused(why: "Say what to touch with \"\(key)\", \"n\" or \"at\".") }
             return found
         }
         /// The wording and limits of these are shared with the other brain.
@@ -114,8 +121,8 @@ struct PlanStep: Equatable, Sendable {
             let text = body["text"] as? String ?? "", submit = body["submit"] as? Bool == true
             guard !text.isEmpty || submit else { throw Refused(why: "There was no text.") }
             guard PhoneMove.typing(text) != nil else { throw Refused(why: TypingLayout.current.refusal(PhoneMove.plain(text))) }
-            let into = Target(words: words("into"), spot: try spot("at"))
-            act = .type(text, submit: submit, into: into.words == nil && into.spot == nil ? nil : into)
+            let into = Target(words: words("into"), spot: try spot("at"), number: try listed())
+            act = .type(text, submit: submit, into: into == Target() ? nil : into)
         case "scroll":
             var fields: [String: Any] = ["direction": words("way") ?? "down", "amount": words("far") ?? "half"]
             if let at = try spot("at") { (fields["x"], fields["y"]) = thousandths(at) }
@@ -236,6 +243,14 @@ struct PlanReader {
 }
 
 extension PlanStep {
+    /// The words of what it touches.
+    var label: String? {
+        switch act {
+        case .tap(let target), .set(let target, _), .hold(let target, _): target.words
+        case .type(_, _, let into): into?.words
+        default: nil
+        }
+    }
     /// The step as its owner reads it. Nil when there is nothing to watch.
     var told: String? {
         func named(_ target: Target, _ verb: String) -> String { target.words.map { "\(verb) \($0)" } ?? "\(verb) the screen" }

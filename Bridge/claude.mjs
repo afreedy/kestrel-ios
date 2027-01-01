@@ -287,8 +287,9 @@ export function flat(before) {
 export function stripImages(messages) {
   return messages.map(({ owner, text }) => ({ owner: !!owner, text: String(text ?? '') }));
 }
+/** The list of controls goes with its picture only, so the app leaves it out of what was said before. */
 function normUser(text) {
-  return String(text ?? '').replace(/\r\n/g, '\n').replace(/\nThe screen now:\s*$/, '').trim();
+  return String(text ?? '').replace(/\r\n/g, '\n').replace(/\nCONTROLS ON THIS PICTURE[^]*$/, '').replace(/\nThe screen now:\s*$/, '').trim();
 }
 function normAssistant(text) {
   return String(text ?? '')

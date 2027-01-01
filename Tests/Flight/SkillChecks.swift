@@ -34,8 +34,8 @@ actor Hub {
     static func desk(_ platform: String, _ hub: Hub? = nil, file: URL? = nil, version: @escaping (String) -> String = { _ in "1" }) -> SkillDesk {
         SkillDesk(platform: platform, file: file, version: version, clock: { time += 1; return time }) { try await hub?.answer($0) }
     }
-    static func did(_ line: String, fine: Bool = true, note: String = "", app: String = "Shopee") -> SkillDesk.Did {
-        .init(line: line, acts: !line.contains(#""do":"look""#) && !line.contains(#""do":"wait""#), fine: fine, note: note, app: app)
+    static func did(_ line: String, fine: Bool = true, verified: Bool? = nil, note: String = "", app: String = "Shopee") -> SkillDesk.Did {
+        .init(line: line, acts: !line.contains(#""do":"look""#) && !line.contains(#""do":"wait""#), fine: fine, verified: fine && (verified ?? (line.contains(#""expect""#) || line.contains(#""set""#))), note: note, app: app)
     }
     static let orders = [did(#"{"do":"open","app":"Shopee"}"#), did(#"{"do":"tap","on":"Me","at":[900,950]}"#), did(#"{"do":"tap","on":"My Purchases","expect":"To Ship"}"#)]
     static func says(_ answers: [String]) -> (ask: @MainActor (ModelTurn) -> AsyncThrowingStream<String, Error>, turns: () -> [ModelTurn]) {
@@ -105,6 +105,13 @@ actor Hub {
         let shaky = desk("iphone")
         for _ in 1...4 { shaky.finish("show my orders", [orders[0], did(#"{"do":"press","key":"back"}"#, fine: false, note: "Nothing changed"), orders[1], orders[2]], end: .done, given: []) }
         check(shaky.command("show my orders", app: "") == nil && shaky.hints("show my orders", app: "").text.contains("tap My Purchases"), "a task with a surprise in it stays a hint")
+        let hopeful = desk("iphone"), guess = Array(orders.dropLast()) + [did(#"{"do":"tap","on":"My Purchases","expect":"To Ship"}"#, verified: false)]
+        for _ in 1...4 { hopeful.finish("show my orders", guess, end: .done, given: []) }
+        let hint = hopeful.hints("show my orders", app: "")
+        check(hopeful.command("show my orders", app: "") == nil && hint.text.contains("not confirmed yet") && !hint.text.contains("worked"), "sent and never seen to work earns nothing: \(hint.text)")
+        check(!hopeful.proven(hint.given, for: "show my orders"), "and proves nothing")
+        hopeful.finish("show my orders", orders, end: .done, given: [])
+        check(hopeful.hints("show my orders", app: "").text.contains("worked 1x"), "until it is seen once")
         let blind = desk("iphone")
         for _ in 1...4 { blind.finish("show my orders", [orders[0], did(#"{"do":"tap","at":[1,2]}"#), orders[2]], end: .done, given: []) }
         check(blind.command("show my orders", app: "") == nil, "a place on an old picture is never tapped again")

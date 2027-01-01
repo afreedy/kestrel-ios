@@ -98,6 +98,8 @@ Choose the AI model, how hard it thinks, and spoken replies in Settings. With se
 | `Hands` | Takes the picture, reads the accessibility tree and on-screen text, clicks and types |
 | `Overlay` | The bird, the floating overlay, the pointer, the shortcut, the menu bar item and Settings |
 
+For where things are, the Mac looks at itself: the settings its System Settings can search for and the menus of the app in front. [What it goes by](Planner.md#what-it-goes-by) explains how the planner uses them.
+
 `Shared` holds links to the iPhone app's own files, so a fix there reaches both. If a bridge is already running, Kestrel uses it. If not, it starts one and keeps it for ten minutes after a call, so the next call finds it signed in. Claude Code, Codex and Antigravity themselves are closed after ten minutes without use and started again when needed, and the bridge ends whenever the app does. With **iPhone & iPad** or **Shared memory** on, it runs as long as Kestrel does. Quitting Kestrel stops it.
 
 Run the tests with `cd Mac && swift test`. `Kestrel --demo` shows every state of the overlay without a microphone or an AI. `Kestrel --ask "open Notes"` runs one real typed request with the microphone muted and prints each step with its time. `KestrelHandsCheck` runs single steps on the real screen, and `KestrelCallCheck` checks the planner, accounts, speech, microphone and voices.

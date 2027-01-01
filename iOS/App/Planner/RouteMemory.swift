@@ -143,7 +143,9 @@ struct RouteMemory: Codable, Equatable {
         guard steps.count == outcomes.count, case .done = steps.last?.act,
               zip(steps, outcomes).contains(where: { $0.0.acts && $0.1.fine }) else { return }
         let confirmed = zip(steps, outcomes).filter { $0.1.fine }.map { $0.0.line }
-        store(request, lines: confirmed, replay: outcomes.allSatisfy(\.fine) && Self.replayable(steps), at: date)
+        // Opening the app is shown by what comes after it. Every other step has to have been seen to work.
+        let shown = outcomes.allSatisfy(\.fine) && zip(steps, outcomes).dropFirst().allSatisfy { !$0.0.acts || $0.1.verified }
+        store(request, lines: confirmed, replay: shown && Self.replayable(steps), at: date)
     }
 
     private static func replayable(_ steps: [PlanStep]) -> Bool {

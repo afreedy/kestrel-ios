@@ -8,7 +8,7 @@ public class SkillTests
     static string Root([CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", ".."));
     sealed record Case(string Name, Skill A, Skill B, Skill Out);
     static string Flat(Skill s) => JsonSerializer.Serialize(s with { Ways = s.Ways.OrderBy(p => p.Key).ToDictionary(p => p.Key, p => p.Value.OrderBy(w => w.Key).ToDictionary(w => w.Key, w => w.Value with { Seen = w.Value.Seen.OrderBy(d => d.Key).ToDictionary() })) }, Skill.Names);
-    static SkillDesk.Did Did(string line, bool fine = true, string app = "Shopee") => new(line, !line.Contains("\"look\""), fine, fine ? "" : "Nothing changed", app);
+    static SkillDesk.Did Did(string line, bool fine = true, string app = "Shopee", bool? verified = null) => new(line, !line.Contains("\"look\""), fine, fine && (verified ?? line.Contains("\"expect\"")), fine ? "" : "Nothing changed", app);
     static readonly SkillDesk.Did[] orders = [Did("""{"do":"open","app":"Shopee"}"""), Did("""{"do":"click","on":"Account","at":[900,20]}"""), Did("""{"do":"click","on":"My Purchase","expect":"To Ship"}""")];
     static SkillDesk Desk(Func<string, string?>? hub = null, string? file = null, Func<string, string>? version = null) { long now = 1000; return new(ask => Task.FromResult(hub?.Invoke(ask)), file, version, () => ++now); }
 
@@ -24,6 +24,17 @@ public class SkillTests
         Assert.Equal(SkillText.Hash("task|shopee|see my orders", 16), SkillText.Id("task", "Shopee", "See my orders!"));
         Assert.Equal(["im", "at", "cafe", "7", "30"], SkillText.Words("I'm at Café, 7:30"));
         Assert.Equal(["parcel", "where"], SkillText.Terms("where is my parcel").Order());
+    }
+    [Fact] public void WhatNobodySawWorkEarnsNothing()
+    {
+        var desk = Desk(); SkillDesk.Did[] guess = [.. orders[..^1], Did("""{"do":"click","on":"My Purchase","expect":"To Ship"}""", verified: false)];
+        for (int i = 0; i < 4; i++) desk.Finish("show my orders", guess, SkillDesk.End.Done, []);
+        var hint = desk.Hints("show my orders", "");
+        Assert.Null(desk.Ready("show my orders", "")); Assert.Contains("not confirmed yet", hint.Text); Assert.DoesNotContain("worked", hint.Text);
+        Assert.False(desk.Proven(hint.Given, "show my orders"));
+        desk.Finish("show my orders", orders, SkillDesk.End.Done, []);
+        Assert.Contains("worked 1x", desk.Hints("show my orders", "").Text);
+        Assert.Contains("1. {\"do\":\"click\"}: sent, not checked", Prompt.Report([(new(new Act.LookAgain(), null, "{\"do\":\"click\"}"), Outcome.Sent(""))]));
     }
     [Fact] public void RunsAloneAfterThreeSuccesses()
     {

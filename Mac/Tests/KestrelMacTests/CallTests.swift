@@ -11,6 +11,8 @@ import Testing
     var lookError: Error?
     var lookCount = 0
     var ran = [MacStep]()
+    var used = [MacLook]()
+    func use(_ look: MacLook) { used.append(look) }
     var acceptsLocalCommands = false
     var runHandler: ((MacStep) async -> MacOutcome)?
 
@@ -334,6 +336,41 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         memory.save(to: file)
         let restored = try JSONDecoder().decode(RouteMemory.self, from: Data(contentsOf: file))
         #expect(restored == memory)
+    }
+
+    @Test func doneIsOnlySaidAfterSomethingWasSeen() async {
+        for (outcome, asked) in [(MacOutcome.sent(""), 2), (.did("Saved."), 1)] {
+            let state = CallState(), brain = FakeBrain(), body = FakeBody(), voice = FakeVoice()
+            body.runHandler = { _ in outcome }
+            brain.handler = { _, index in FakeBrain.lines(index == 0 ? [#"{"do":"keys","keys":"cmd+option+d"}"#, #"{"do":"done","text":"The Dock hides now."}"#] : [#"{"do":"done","text":"I pressed it, but couldn't see a change."}"#]) }
+            let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: voice)
+            await call.start()
+            call.say("hide the dock")
+            #expect(await waitUntil { state.phase == .listening && !state.reply.isEmpty })
+            #expect(brain.turns.count == asked)
+            #expect(state.reply == (asked == 2 ? "I pressed it, but couldn't see a change." : "The Dock hides now."))
+            if asked == 2 { #expect(brain.turns[1].messages.last?.text.contains("Nothing shows that the last step did anything") == true) }
+            call.hangUp()
+        }
+    }
+    @Test func theListGoesWithThePictureAndNotIntoTheHistory() async throws {
+        let body = FakeBody(), brain = FakeBrain(), state = CallState()
+        var look = FakeBody.makeLook()
+        look.items = [ScreenItem(words: "Save", box: CGRect(x: 0.5, y: 0.8, width: 0.1, height: 0.02), control: true)]
+        body.looks = [look]
+        var ran = [MacStep]()
+        body.runHandler = { ran.append($0); return ran.count == 1 ? .unsure("It didn't change.") : .did("") }
+        brain.handler = { _, turn in FakeBrain.lines(turn == 0 ? [#"{"do":"click","n":1}"#] : [#"{"do":"done","text":"Saved."}"#]) }
+        let guides = MacGuideDesk(desk: GuideDesk(GuidePack(system: "this Mac", version: "", guides: [.init(goal: "Save a copy", how: "cmd+shift+s")]), version: "27"))
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice(), recipeFile: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), guides: guides, names: { [] })
+        await call.start()
+        call.say("save a copy")
+        #expect(await waitUntil { brain.turns.count == 2 })
+        let first = brain.turns[0].messages.last!.text, second = brain.turns[1].messages
+        #expect(first.contains("1 Save 550,810") && first.contains("cmd+shift+s"))
+        #expect(second.first?.text.contains(ScreenList.title) == false && second.last?.text.contains(ScreenList.title) == true)
+        if case .click(let target, _)? = ran.first?.act { #expect(target.words == "Save") } else { Issue.record("No click") }
+        call.hangUp()
     }
 
     @Test func aCallWritesWhatItDidAndThenNeedsNoModel() async throws {
@@ -867,6 +904,58 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         ears.emit("open Calculator", final: true)
         #expect(await waitUntil { state.reply == "Calculator is open." && state.phase == .listening })
         #expect(brain.turns.count == 1) // Reused the early stream instead of asking twice!
+        call.hangUp()
+    }
+
+    /// The screen went on after the early plan's picture. Its numbers and places still mean that picture.
+    @Test func anEarlyPlanIsAimedByItsOwnPicture() async {
+        let body = FakeBody(), state = CallState(), brain = FakeBrain(), ears = FakeEars()
+        func look(_ words: String, _ tint: CGFloat) -> MacLook {
+            var look = FakeBody.makeLook(tint: tint)
+            look.items = [ScreenItem(words: words, box: CGRect(x: 0.5, y: 0.8, width: 0.1, height: 0.02), control: true)]
+            look.whole = false
+            return look
+        }
+        let first = look("Save", 0.1)
+        body.looks = [first]
+        brain.handler = { _, turn in FakeBrain.lines(turn == 0 ? [#"{"do":"click","n":1}"#, #"{"do":"look"}"#] : [#"{"do":"done","text":"Saved."}"#]) }
+        let call = MacCall(body: body, state: state, brain: brain, ears: ears, voice: FakeVoice())
+        await call.start()
+        #expect(await waitUntil { brain.warmed == 1 })
+        ears.emit("save it", final: false, pause: true)
+        #expect(await waitUntil { brain.turns.count == 1 })
+        body.looks = [look("Delete", 0.9)]
+        ears.emit("save it", final: true)
+        #expect(await waitUntil { state.reply == "Saved." })
+        #expect(body.used.first?.image === first.image && body.used.last?.image !== first.image)
+        if case .click(let target, _)? = body.ran.first?.act { #expect(target.words == "Save") } else { Issue.record("No click") }
+        #expect(brain.turns[0].messages.last!.text.contains("described only some of its controls"))
+        call.hangUp()
+    }
+
+    /// The same request as below, but nobody sees the last click work.
+    @Test func whatNobodySawWorkTeachesNothing() async throws {
+        let body = FakeBody(), brain = FakeBrain(), state = CallState(), desk = SkillDesk(platform: "mac")
+        body.acceptsLocalCommands = true
+        body.runHandler = { _ in .sent("") }
+        brain.handler = { turn, _ in
+            turn.rules == SkillDesk.reviewRules ? FakeBrain.lines([#"{"nothing":"known"}"#])
+                : FakeBrain.lines([#"{"do":"open","app":"Shopee"}"#, #"{"do":"click","on":"My Purchase"}"#, #"{"do":"done","text":"Here."}"#])
+        }
+        let guide = Guide(goal: "My Purchase", app: "Shopee", how: "Account, then My Purchase", say: ["my orders"])
+        let guides = MacGuideDesk(desk: GuideDesk(GuidePack(system: "this Mac", version: "", guides: [guide]), version: "27"))
+        let recipes = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice(), recipeFile: recipes, skills: desk, guides: guides, names: { [] })
+        await call.start()
+        for turn in 1...4 {
+            call.say("Show my orders in Shopee")
+            // Once more each time: nothing showed that the click did anything.
+            #expect(await waitUntil { brain.turns.count >= turn * 2 && state.phase == .listening && desk.waiting == 0 })
+        }
+        #expect(desk.skills.first?.ways["mac"]?.values.allSatisfy { $0.worked == 0 && $0.failed == 0 && $0.steps.isEmpty } == true)
+        #expect(desk.command("Show my orders in Shopee", app: "") == nil)
+        #expect(guides.desk.tally(guide).worked == 0)
+        #expect(RouteMemory.load(from: recipes).savedLines("Show my orders in Shopee") == nil)
         call.hangUp()
     }
 

@@ -24,6 +24,8 @@ struct AXSnapshot: Sendable {
     var windowTitle: String?
     var focusLabel: String?
     var secureBoxes: [CGRect] = []
+    /// False when time or the cap ended the walk before the app did.
+    var whole = true
 }
 
 struct AXFocusInfo: Sendable {
@@ -229,7 +231,7 @@ enum MacAX {
         // BFS keeps top-level controls and dialogs ahead of deep DOM leaves when capped.
         var queue = roots
         var head = 0
-        var visited = 0
+        var visited = 0, cut = false
         let batchAttrs: [CFString] = [
             kAXRoleAttribute as CFString,
             kAXSubroleAttribute as CFString,
@@ -300,6 +302,7 @@ enum MacAX {
             } else {
                 children = copyElements(el, kAXChildrenAttribute)
             }
+            cut = cut || children.count > 80
             for child in children.prefix(80) {
                 let hash = CFHash(child)
                 if seen.insert(hash).inserted {
@@ -308,7 +311,8 @@ enum MacAX {
             }
         }
 
-        return AXSnapshot(nodes: nodes, windowTitle: windowTitle, focusLabel: focusLabel, secureBoxes: secureBoxes)
+        return AXSnapshot(nodes: nodes, windowTitle: windowTitle, focusLabel: focusLabel, secureBoxes: secureBoxes,
+                          whole: head >= queue.count && !cut && ProcessInfo.processInfo.systemUptime < deadline)
     }
 
     private static func makeNode(_ el: AXUIElement, displayBounds: CGRect, forceControl: Bool = false) -> AXNode? {

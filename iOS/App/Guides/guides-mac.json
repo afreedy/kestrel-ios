@@ -1,0 +1,16 @@
+{"system":"Mac","version":"","guides":[
+{"app": "", "goal": "Screenshot", "how": "cmd+shift+4 for a part, cmd+shift+3 for the whole screen, cmd+shift+5 for the tool with recording", "kind": "keys", "say": ["capture the screen", "screen recording", "record my screen"]},
+{"app": "", "goal": "Force quit an app", "how": "cmd+option+escape, choose the app, then Force Quit", "kind": "keys", "say": ["app is frozen", "kill an app", "not responding"]},
+{"app": "", "goal": "Lock the screen", "how": "ctrl+cmd+q", "kind": "keys", "say": ["lock my mac"]},
+{"app": "", "goal": "Search everything", "how": "cmd+space, type, return", "kind": "keys", "say": ["spotlight", "find a file", "search my mac"]},
+{"app": "Finder", "goal": "Show hidden files", "how": "cmd+shift+. in a Finder window", "kind": "keys", "say": ["dotfiles", "hidden folders"]},
+{"app": "Finder", "goal": "Go to a folder by path", "how": "cmd+shift+g in Finder, type the path, return", "kind": "keys", "say": ["open a path", "library folder"]},
+{"app": "Finder", "goal": "Rename a file", "how": "choose the file, return, type the name, return", "kind": "keys", "say": ["change file name"]},
+{"app": "Finder", "goal": "Empty the Trash", "kind": "menu", "path": ["Finder", "Empty Trash…"], "say": ["delete trash", "clear the bin"]},
+{"app": "", "goal": "Two windows side by side", "how": "hold the pointer on a window's green button, or use Window > Move & Resize in the menu bar", "say": ["split screen", "split view", "tile windows"]},
+{"app": "Safari", "goal": "Private window", "how": "cmd+shift+n in Safari or Chrome", "kind": "keys", "say": ["incognito", "private browsing"]},
+{"app": "Safari", "goal": "Reopen a closed tab", "how": "cmd+shift+t in any browser", "kind": "keys", "say": ["restore tab", "undo close tab"]},
+{"app": "Google Chrome", "goal": "Clear browsing data", "how": "cmd+shift+delete in Chrome", "kind": "keys", "say": ["clear cache", "delete history", "clear cookies"]},
+{"app": "", "goal": "Emoji", "how": "ctrl+cmd+space opens the emoji picker", "kind": "keys", "say": ["insert emoji", "symbols", "special characters"]},
+{"app": "Finder", "goal": "Uninstall an app", "how": "Finder > Applications, choose the app, cmd+delete", "say": ["remove an app", "delete an app"]}
+]}

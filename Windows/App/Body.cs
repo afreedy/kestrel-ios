@@ -7,7 +7,7 @@ sealed class Body : IBody
     readonly DrawingOverlay overlay = new();
     // Speculative and final captures can finish in either order. Bind ink to the
     // exact frame the planner received, without retaining old screen images.
-    sealed record Scene(Front Front, Box Bounds, Box[] Secrets);
+    sealed record Scene(Front Front, Box Bounds, Box[] Secrets, Seen Seen);
     readonly System.Runtime.CompilerServices.ConditionalWeakTable<Frame, Scene> scenes = new();
     public void ClearDrawings() => overlay.Clear();
 
@@ -19,6 +19,7 @@ sealed class Body : IBody
     sealed record Aim(Spot Fraction, Spot Global, string? Label, Controls.Node? Node, Front Front, Box? Region = null);
     sealed record Seen(Frame Image, Screen.Display Display, List<Controls.Node> Nodes);
     Seen? last;
+    public void Use(Look look) { if (scenes.TryGetValue(look.Image, out var scene)) last = scene.Seen; }
 
     static Front Now()
     {
@@ -51,13 +52,19 @@ sealed class Body : IBody
         var bounds = Native.Bounds(front.Window);
         var nodes = Controls.Walk(Around(front), d, 700, stop); var focus = Controls.Focused(front.Process, d);
         var image = await Task.Run(() => Screen.Capture(d), stop);
+        // The app describes itself live. Another picture once it has shows what moved meanwhile.
+        // Reading the text takes longer than that, so nothing waits for it.
+        var after = Task.Run(async () => await nodes is null ? null : Screen.Capture(d), stop);
         var read = await Task.Run(() => Screen.Read(image), stop);
-        var found = await nodes ?? [];
-        scenes.Add(image, new(front, bounds, [.. found.Where(n => n.Secret).Select(n => n.Item.Box)]));
-        last = new(image, front.Display, found);
+        var said = await nodes; var found = said is null ? [] : Standing(said, image, await after);
+        scenes.Add(image, new(front, bounds, [.. (said ?? []).Where(n => n.Secret).Select(n => n.Item.Box)], new(image, front.Display, found)));
         var at = await focus;
-        return new(image, Finder.Merge(found.Select(n => n.Item), read), d, front.App, front.Title, at.Known ? at.Label ?? at.Role : null, Apps.Siblings(front.Window));
+        return new(image, Finder.Merge(found.Select(n => n.Item), read), d, front.App, front.Title, at.Known ? at.Label ?? at.Role : null, Apps.Siblings(front.Window),
+            said is null ? Said.None : found.Count < said.Count || said.Count >= Controls.Most ? Said.Some : Said.All);
     }
+    /// <summary>The controls whose place looks the same on both pictures. The others belong to another moment.</summary>
+    static List<Controls.Node> Standing(List<Controls.Node> nodes, Frame old, Frame? now) =>
+        now is null || !Patch.Differs(Patch.Outline(old), Patch.Outline(now)) ? nodes : [.. nodes.Where(n => Patch.Change(old, now, n.Item.Middle) is <= 34)];
 
     // MARK: Hands
 
@@ -95,7 +102,7 @@ sealed class Body : IBody
             case Act.Keys a:
                 await Input.Chord(Chords.Read(a.Chord), a.Times, stop);
                 if (!check) await Task.Delay(70, stop);
-                did = Outcome.Did($"Pressed {a.Chord}."); break;
+                did = Outcome.Sent($"Pressed {a.Chord}."); break;
             case Act.Menu a: did = await Menu(a.Path, stop); break;
             case Act.Scroll a:
                 var f = Now(); var area = Native.Bounds(f.Window).Shared(f.Display.Bounds) ?? f.Display.Bounds;
@@ -103,13 +110,13 @@ sealed class Body : IBody
                 BeforeClick?.Invoke(at);
                 await Input.Scroll(a.Way, a.Far, at, stop);
                 if (!check) await Task.Delay(120, stop);
-                did = Outcome.Did($"Scrolled {a.Way.ToString().ToLowerInvariant()}."); break;
+                did = Outcome.Sent($"Scrolled {a.Way.ToString().ToLowerInvariant()}."); break;
             case Act.Drag a:
                 var from = await Find(a.From, stop); var to = await Find(a.To, stop);
                 OnPoint?.Invoke(from.Global, Pointing.Drag); BeforeClick?.Invoke(from.Global); BeforeClick?.Invoke(to.Global);
                 await Input.Drag(from.Global, to.Global, s => OnPoint?.Invoke(s, Pointing.Drag), stop);
                 if (!check) await Task.Delay(100, stop);
-                did = Outcome.Did("Dragged."); break;
+                did = Outcome.Sent("Dragged."); break;
             case Act.Wait { For: { } words } a:
                 return await Holds(new(Shown.Shows, words), a.Seconds, stop) ? Outcome.Did($"\"{words}\" appeared.") : Outcome.Held($"\"{words}\" didn't appear within {a.Seconds:0}s.");
             case Act.Wait a: await Task.Delay(TimeSpan.FromSeconds(a.Seconds), stop); did = Outcome.Did(""); break;
@@ -117,7 +124,7 @@ sealed class Body : IBody
         }
         if (step.Check is not { } expected || did.Kind == Ended.Held) return did;
         // What it was meant to lead to says more than whether the click was answered.
-        if (await Holds(expected, limit, stop)) return did.Kind == Ended.Unsure ? Outcome.Did(did.Note) : did;
+        if (await Holds(expected, limit, stop)) return did.Kind is Ended.Unsure or Ended.Sent ? Outcome.Did(did.Note) : did;
         var told = expected.Kind switch { Shown.Shows => $"\"{expected.Words}\" on screen", Shown.Gone => $"\"{expected.Words}\" gone", Shown.On => $"\"{expected.Words}\" on", _ => $"\"{expected.Words}\" off" };
         return Outcome.Unsure($"Sent, but {told} didn't come true.");
     }
@@ -129,12 +136,12 @@ sealed class Body : IBody
         OnPoint?.Invoke(aim.Global, Pointing.Press); BeforeClick?.Invoke(aim.Global);
         await Input.Click(aim.Global, a.Kind, stop);
         if (!check) await Task.Delay(60, stop);
-        return Outcome.Did($"Clicked {aim.Label ?? "there"}.");
+        return Outcome.Sent($"Clicked {aim.Label ?? "there"}.");
     }
     async Task<Outcome> Set(Act.Set a, CancellationToken stop)
     {
         var aim = await Find(a.On, stop, toggles: true); var label = aim.Label ?? a.On.Words ?? "control"; var word = a.To ? "on" : "off";
-        if (aim.Node is not { } node || (Controls.State(node) ?? node.Item.On) is not { } now) return Outcome.Held($"Couldn't read whether \"{label}\" is on or off.");
+        if (aim.Node is not { } node || (Controls.State(node) ?? node.Item.On) is not { } now) return Outcome.Held($"Couldn't read whether \"{label}\" is on or off. If the picture shows it, click it.");
         if (now == a.To) return Outcome.Already($"\"{label}\" was already {word}.");
         if (!node.Enabled) return Outcome.Held($"\"{label}\" is disabled.");
         OnPoint?.Invoke(aim.Global, Pointing.Press);
@@ -182,7 +189,8 @@ sealed class Body : IBody
         if (a.Text.Length > 0 && !check) { await Task.Delay(40, stop); if (await Controls.Focused(front.Process, d) is { Secret: false, Value: { Length: > 0 } v }) value = v; }
         if (a.Submit) { await Task.Delay(30, stop); await Input.Return(stop); }
         if (!check) await Task.Delay(60, stop);
-        return Outcome.Did(value is not null ? $"Typed. Field reads: {Step.Cut(value.Length > 200 ? value[^200..] : value, 200)}" : a.Text.Length == 0 && a.Submit ? "Pressed Enter." : "Typed.");
+        bool typed = value?.Contains(a.Text.Trim(), StringComparison.Ordinal) == true;
+        return new(typed ? Ended.Did : Ended.Sent, value is not null ? $"Typed. Field reads: {Step.Cut(value.Length > 200 ? value[^200..] : value, 200)}" : a.Text.Length == 0 && a.Submit ? "Pressed Enter." : "Typed.");
     }
 
     async Task<Outcome> Menu(IReadOnlyList<string> path, CancellationToken stop)
@@ -210,7 +218,7 @@ sealed class Body : IBody
             if (!await Controls.Choose(found, i == path.Count - 1)) { BeforeClick?.Invoke(at); await Input.Click(at, ClickKind.Left, stop); }
             await Task.Delay(80, stop);
         }
-        return Outcome.Did($"Chose {path[^1]}.");
+        return Outcome.Sent($"Chose {path[^1]}.");
     }
 
     async Task<Outcome> Draw(Act.Draw draw, CancellationToken stop)
@@ -284,7 +292,13 @@ sealed class Body : IBody
             if (!found.None) break;
         }
         if (found.One is { } one) return of(one);
-        throw new Refused(found.None ? $"\"{words}\" wasn't found on the screen." : Finder.Several(words, found.Items));
+        // No words there to find it by, such as an icon. Where the model saw it is good while that part looks the same.
+        if (found.None && !marking && target.Spot is { } place && last is { } then && then.Display == front.Display && Patch.Change(then.Image, image, place) is <= 34)
+        {
+            var node = then.Nodes.Where(n => n.Item.Control && n.Item.Box.Has(place)).MinBy(n => n.Item.Box.W * n.Item.Box.H);
+            return new(place, Global(place, d), node?.Item.Words, node, front);
+        }
+        throw new Refused(found.None ? Finder.NotThere(words, controls) : Finder.Several(words, found.Items));
     }
 
     // MARK: Checking

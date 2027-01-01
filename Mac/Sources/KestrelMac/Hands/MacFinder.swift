@@ -9,6 +9,13 @@ enum MacFinder {
         case several([ScreenItem])
     }
 
+    /// Said when nothing on the screen has those words.
+    static let missing = "wasn't found on the screen"
+    static func notThere(_ words: String, in items: [ScreenItem]) -> String {
+        let close = ScreenList.close(to: words, in: items)
+        return "\"\(words)\" \(missing)." + (close.isEmpty ? "" : " Close to it: " + close.map { "\"\($0)\"" }.joined(separator: ", ") + ".")
+    }
+
     static func plain(_ text: String) -> String {
         let folded = text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
         let chars = Array(folded)

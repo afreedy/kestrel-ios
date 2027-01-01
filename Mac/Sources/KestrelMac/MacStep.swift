@@ -61,9 +61,14 @@ struct MacStep: Equatable, Sendable {
             guard x.isFinite, y.isFinite, (0...1000).contains(x), (0...1000).contains(y) else { throw Refused(why: "\(key) must be on the picture, 0 to 1000.") }
             return CGPoint(x: min(x / 1000, 0.999), y: min(y / 1000, 0.999))
         }
+        func listed() throws -> Int? {
+            guard let value = body["n"], !(value is NSNull) else { return nil }
+            guard let number = (value as? NSNumber)?.intValue ?? (value as? String).flatMap({ Int($0) }), number > 0 else { throw Refused(why: "n is a number from the list of controls.") }
+            return number
+        }
         func target(_ key: String) throws -> Target {
-            let found = Target(words: words(key), spot: try spot(body["at"], "at"))
-            guard found.words != nil || found.spot != nil else { throw Refused(why: "Say what to use with \"\(key)\", \"at\" or both.") }
+            let found = Target(words: words(key), spot: try spot(body["at"], "at"), number: try listed())
+            guard found.words != nil || found.spot != nil || found.number != nil else { throw Refused(why: "Say what to use with \"\(key)\", \"n\" or \"at\".") }
             return found
         }
         /// An end of a drag: a label or a place.
@@ -90,7 +95,12 @@ struct MacStep: Equatable, Sendable {
             guard let app = words("app"), app.count <= 120, !app.contains("/") else { throw Refused(why: "Give the app's name.") }
             act = .open(app)
         case "url":
-            guard let text = words("url"), let url = URL(string: text.contains("://") ? text : "https://" + text), ["http", "https"].contains(url.scheme?.lowercased()), url.host() != nil else { throw Refused(why: "url must be a web address.") }
+            // A page of System Settings. It only opens; it changes nothing by itself.
+            if let text = words("url"), text.range(of: #"^x-apple\.systempreferences:[A-Za-z0-9.-]{3,80}(\?[A-Za-z0-9_-]{1,80})?$"#, options: .regularExpression) != nil, let page = URL(string: text) {
+                act = .url(page)
+                break
+            }
+            guard let text = words("url"), !text.lowercased().hasPrefix("x-apple"), let url = URL(string: text.contains("://") ? text : "https://" + text), ["http", "https"].contains(url.scheme?.lowercased()), url.host() != nil else { throw Refused(why: "url must be a web address.") }
             act = .url(url)
         case "click":
             if let state = words("set") {
@@ -103,8 +113,8 @@ struct MacStep: Equatable, Sendable {
         case "type":
             let text = body["text"] as? String ?? ""
             guard text.count <= 20_000, !text.isEmpty || flag("submit") || flag("replace") else { throw Refused(why: "There was no text, or too much.") }
-            let into = Target(words: words("into"), spot: try spot(body["at"], "at"))
-            act = .type(text, into: into.words == nil && into.spot == nil ? nil : into, submit: flag("submit"), replace: flag("replace"))
+            let into = Target(words: words("into"), spot: try spot(body["at"], "at"), number: try listed())
+            act = .type(text, into: into == Target() ? nil : into, submit: flag("submit"), replace: flag("replace"))
         case "keys":
             guard let keys = words("keys"), keys.count <= 60 else { throw Refused(why: "Give keys, such as cmd+n.") }
             act = .keys(keys.lowercased(), times: Int(min(max(number("times") ?? 1, 1), 60)))
@@ -239,5 +249,31 @@ struct MacStep: Equatable, Sendable {
         case .handoff(let draft): return "Hand off to \(draft.target.displayName)"
         case .look, .say, .ask, .answer, .done, .ignore, .hangUp: return nil
         }
+    }
+}
+
+extension MacStep {
+    /// The words of what it touches, or the address it opens.
+    var label: String? {
+        switch act {
+        case .click(let target, _), .set(let target, _): target.words
+        case .type(_, let into, _, _): into?.words
+        case .url(let url): url.absoluteString
+        case .menu(let path): path.last
+        default: nil
+        }
+    }
+    /// The step with what its number stands for, which is all the Mac needs: it looks for the label again before it clicks.
+    func named(by list: ScreenList) throws -> MacStep {
+        var step = self, key = "on"
+        let found: Target?
+        switch act {
+        case .click(let target, let kind): found = try list.resolve(target); if let found { step.act = .click(found, kind) }
+        case .set(let target, let on): found = try list.resolve(target); if let found { step.act = .set(found, on) }
+        case .type(let text, let into?, let submit, let replace): found = try list.resolve(into); key = "into"; if let found { step.act = .type(text, into: found, submit: submit, replace: replace) }
+        default: return self
+        }
+        if let words = found?.words, var body = SkillSteps.object(line) { body[key] = words; step.line = SkillSteps.line(body) }
+        return step
     }
 }

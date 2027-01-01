@@ -28,6 +28,7 @@
 - **Works on the device in front of you.** Kestrel sees the screen and uses it the way you would. On iPhone and iPad it needs no cable after setup.
 - **Keeps your voice on the device.** Speech becomes text there, and noise that isn't a voice is ignored. The AI gets your words and pictures of the screen.
 - **Moves quickly.** The AI plans several steps at once, and the app does and checks each one. On iPhone, iPad and Mac, simple commands such as opening an app don't need the AI at all.
+- **Knows its way around.** It picks controls from a numbered list instead of guessing where they are, and [looks up](Docs/Planner.md#what-it-goes-by) where settings and commands live on your iPhone, iPad, Mac or PC.
 - **Listens while it works.** Say “wait”, “continue” or “stop” at any time.
 - **Gets better as you use it.** After each task it saves [what worked](Docs/Planner.md#learned-skills) and shares it with your other devices. Things you do often stop needing the AI.
 - **Remembers what you tell it**, on all your devices, once you turn on [Shared memory](Docs/Planner.md#shared-memory) on the computer.

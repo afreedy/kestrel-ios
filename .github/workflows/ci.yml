@@ -99,6 +99,16 @@ jobs:
       - name: Render Kestrel drawings on Windows
         run: dotnet run --project Windows/InkCheck -c Release
 
+      - name: Open real pages of Settings
+        # Whether each address shows its page differs between versions of Windows, so this only reports.
+        shell: pwsh
+        run: |
+          dotnet build Windows/App/Kestrel.csproj -c Release --verbosity quiet
+          $app = Get-ChildItem Windows/App/bin/Release -Recurse -Filter Kestrel.exe | Select-Object -First 1
+          $run = Start-Process $app.FullName "--check-settings --log settings.txt" -PassThru
+          if (-not $run.WaitForExit(420000)) { $run.Kill() }
+          Get-Content settings.txt
+
       - name: Build the hardware check tool
         run: dotnet build Windows/Check/Check.csproj --verbosity minimal
 

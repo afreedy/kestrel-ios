@@ -14,5 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../iOS/App/Planner/SpeechSense.bin" LogicalName="SpeechSense.bin" />
+    <EmbeddedResource Include="../../iOS/App/Guides/guides-windows.json" LogicalName="guides-windows.json" />
   </ItemGroup>
 </Project>

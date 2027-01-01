@@ -840,3 +840,11 @@ test('a bridge that is told later where programs are waits with those that need 
   await once(bridge, 'exit');
   rmSync(folder, { recursive: true, force: true });
 });
+
+test('the list of controls goes with its picture and never costs the session', () => {
+  const plan = '{"do":"tap","n":3,"on":"Motion"}', list = '\nCONTROLS ON THIS PICTURE (number, label, middle)\n1 General 500,300\n2 The screen now: 500,400';
+  const sent = [{ owner: true, text: 'The owner says: stop animations\nThe screen now:' + list }];
+  const next = [{ owner: true, text: 'The owner says: stop animations\nThe screen now:' }, { owner: false, text: plan }, { owner: true, text: 'What happened' + list }];
+  assert.ok(isContinuation(sent, plan, next));
+  assert.ok(!isContinuation([{ owner: true, text: 'The owner says: something else' + list }], plan, next));
+});

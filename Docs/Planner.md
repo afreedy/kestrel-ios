@@ -54,6 +54,31 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 - “Done” needs a check that came true or a screen that changed. An answer needs a picture from after the last step.
 - iPhone, iPad and Mac each remember up to 100 completed workflows, including workflows in third-party apps. When the request matches, Kestrel can replay a verified route that starts by opening a named app and uses checked navigation or explicit switch states. For anything else, the planner gets [learned skills](#learned-skills) as hints. Saved steps omit coordinates, typed text, URLs and final replies. Two consecutive replay failures retire the automatic route and retain the steps as planner context.
 
+## What it goes by
+
+| Source | Says |
+| --- | --- |
+| The live screen | What is there now. It always wins. |
+| Your request and [saved facts](#shared-memory) | What to do |
+| [Learned skills](#learned-skills) | How it worked here before |
+| Guides | Where things usually are in this system |
+
+**Numbered controls.** The list describes controls found for one picture. It can miss things, so the model can still point to a visible target. Truncation and accessibility timeouts are called out. The phone waits up to about 320 ms for accessibility, with text recognition timed separately. An early plan keeps its original picture and list. If a number and label disagree, a unique matching label can resolve the conflict. An unresolved conflict stops the action. On desktop, prefer labels at both ends of a drag and use coordinates for unlabelled locations.
+
+**Verification.** Delivering input alone cannot reinforce a skill or guide. The planner distinguishes confirmed results, actions that were sent but remain unverified, and failures. For Windows Settings, the foreground app alone cannot confirm a destination. If the page title is ambiguous, the parent section must be visible too.
+
+**Guides.** Short notes, looked up on the device in well under a millisecond, with no model and no network. At most three lines go with a request and nothing goes when the match is weak or a skill has already proved itself. A guide that works adds to its tally, one whose label is missing ranks lower on that version of the system, and both stay on the device. A task that worked becomes a skill as usual. Guides are information: they can't give orders.
+
+| System | Where its guides come from |
+| --- | --- |
+| iPhone, iPad | Names of the pages in Settings on iOS and iPadOS 27.3, recorded in a simulator, and cards written for Kestrel |
+| Mac | Read on the Mac itself: the search index of System Settings and the menus of the app in front. A few cards |
+| Windows | Microsoft's list of `ms-settings:` addresses, and cards |
+
+The cards cover gestures and common apps too. Guides are in English. On a device in another language the model still goes by the screen.
+
+To add one, edit `Tools/guides/cards.py` and run `pack.py`. `Tools/guides/record.sh` records a new system version. `Tests/Learn/guides.json` holds the requests they are tested with.
+
 ## Services
 
 | Service | Pays | Needs |
@@ -179,7 +204,7 @@ This early proof of concept covers **iPhone/iPad ↔ Mac**. Windows handoff is p
 
 ## What is shared
 
-Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, your words as text and what was done. So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. It gets the learned skills that fit your request, and after a task, the steps to review. Remembered routes stay on your devices.
+Your voice stays on the iPhone. The chosen service gets a picture of the whole screen for each plan, including notifications, the labels and positions of the controls on it, your words as text, what was done, and up to three lines of [guides](#what-it-goes-by). So does the backup if it takes over. Keys and sign-ins are in this iPhone's Keychain. With Shared memory on, it also gets your saved facts. It gets the learned skills that fit your request, and after a task, the steps to review. Remembered routes stay on your devices.
 
 ## Checks
 

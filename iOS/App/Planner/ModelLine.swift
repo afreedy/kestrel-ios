@@ -60,7 +60,7 @@ import Foundation
     }
 
     func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error> {
-        let turn = turn.session == nil ? ModelTurn(rules: turn.rules, messages: turn.messages, session: defaultSession) : turn
+        let turn = turn.session == nil ? ModelTurn(rules: turn.rules, messages: turn.messages, session: defaultSession, harder: turn.harder) : turn
         return AsyncThrowingStream { feed in
             let work = Task { @MainActor in
                 var last: Error = ProviderFault(kind: .key, code: "none")
@@ -112,6 +112,8 @@ import Foundation
                 feed.onTermination = { _ in work.cancel() }
             }
         }
+        // The computer keeps a session ready for one effort, so there the prompt alone asks for more.
+        if turn.harder, let effort = setup.effort { setup.effort = ["none": "low", "minimal": "low", "low": "medium"][effort] ?? effort }
         if setup.model.isEmpty {
             if let cached = resolvedModels[kind], !cached.isEmpty {
                 setup.model = cached

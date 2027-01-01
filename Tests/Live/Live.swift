@@ -6,19 +6,25 @@ import XCTest
 /// toward the plan the bridge is signed in to, so they never run by themselves.
 @MainActor final class LiveChecks: XCTestCase {
     private let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    private var front: XCUIApplication!
+    private var front: XCUIApplication! { didSet { if let front { used.append(front) } } }
     private var call: PlanCall!, capture: PhoneCapture!, line: Task<Void, Error>?, camera: Task<Void, Never>?
     /// As if the app itself was on screen, where nothing can be done.
     private var inFront = false, sentBack = 0
+    /// Apps that were in front, for the benchmark.
+    private var used = [XCUIApplication]()
     private var said = [String](), moves = [String](), fault: FlightFault?
     private static let apps = ["settings": "com.apple.Preferences", "contacts": "com.apple.MobileAddressBook", "reminders": "com.apple.reminders", "calendar": "com.apple.mobilecal",
                                "safari": "com.apple.mobilesafari", "maps": "com.apple.Maps", "photos": "com.apple.mobileslideshow", "messages": "com.apple.MobileSMS", "files": "com.apple.DocumentsApp"]
 
     override func setUp() async throws {
         continueAfterFailure = true
+        await begin()
+    }
+    /// A call of its own, which knows nothing of the one before.
+    func begin(skills: SkillDesk = .phone, guides: GuideDesk = .phone) async {
         front = home
         XCUIDevice.shared.press(.home)
-        let eye = PhoneCapture(), planner = PlanCall(book: ProviderBook.saved)
+        let eye = PhoneCapture(), planner = PlanCall(book: ProviderBook.saved, skills: skills, guides: guides)
         eye.take()
         capture = eye
         call = planner
@@ -35,7 +41,8 @@ import XCTest
         camera = Task { while !Task.isCancelled { eye.take(); try? await Task.sleep(for: .milliseconds(60)) } }
         await fulfillment(of: [ready], timeout: 10)
     }
-    override func tearDown() async throws { camera?.cancel(); call.close(); line?.cancel() }
+    override func tearDown() async throws { end() }
+    func end() { camera?.cancel(); call.close(); line?.cancel() }
 
     private func elements() -> [ScreenItem]? {
         guard let root = try? front.snapshot(), root.frame.width > 1 else { return nil }
@@ -98,6 +105,7 @@ import XCTest
         while LinkBox.clock - start < limit, call.busyAt > LinkBox.clock - 0.05 || LinkBox.clock - start < 0.3, fault == nil { try? await Task.sleep(for: .milliseconds(20)) }
         let spent = LinkBox.clock - start
         print("LIVE | \(words) | \(String(format: "%.1f", spent)) s | \((call.counters["pictures"] ?? 0) - before) model turns | \(moves.count) inputs | \(said.joined(separator: " / ")) | \(fault?.message ?? "")")
+        print("LIVE   listed \(call.counters["listed"] ?? 0), reading the list \(call.counters["listMS"] ?? 0) ms in all")
         print("LIVE   " + call.timings.suffix(14).joined(separator: ", "))
         for message in call.history.suffix(8) { print("LIVE   " + (message.owner ? "> " : "< ") + message.text.replacingOccurrences(of: "\n", with: "\nLIVE     ")) }
         XCTAssertNil(fault)
@@ -142,6 +150,13 @@ import XCTest
     func testReduceMotion() async {
         _ = await ask("turn on reduce motion")
         XCTAssertTrue(elements()?.contains { $0.on == true && $0.words == "Reduce Motion" } == true)
+    }
+    /// Places that moved in iOS 27, or that go by another name than the one asked for.
+    func testFindsItsWay() async {
+        _ = await ask("can you turn on subtitles", within: 150)
+        XCTAssertTrue(elements()?.contains { $0.on == true && $0.words.contains("Closed Captions") } == true)
+        _ = await ask("swap google for duckduckgo in safari", within: 150)
+        XCTAssertTrue(elements()?.contains { $0.words.contains("DuckDuckGo") } == true)
     }
     /// Up to 1.0 (32) every request ended after sixteen answers.
     func testManyAnswers() async {

@@ -8,15 +8,11 @@ import Foundation
 @MainActor final class MacBody: MacBodyControl {
     var onPoint: ((CGPoint, MacPointing) -> Void)?
 
-    private struct LastLook {
-        var image: CGImage
-        var display: MacScreen.DisplayInfo
-        var appPID: pid_t
-        var items: [ScreenItem]
-        var axNodes: [AXNode]
-        var scene: MacScene
-        var secureBoxes: [CGRect]
-        var capturedAt: Double
+    private final class LastLook: @unchecked Sendable {
+        let image: CGImage, display: MacScreen.DisplayInfo, axNodes: [AXNode], scene: MacScene, secureBoxes: [CGRect], capturedAt: Double
+        init(image: CGImage, display: MacScreen.DisplayInfo, axNodes: [AXNode], scene: MacScene, secureBoxes: [CGRect], capturedAt: Double) {
+            (self.image, self.display, self.axNodes, self.scene, self.secureBoxes, self.capturedAt) = (image, display, axNodes, scene, secureBoxes, capturedAt)
+        }
     }
 
     private struct ResolvedTarget {
@@ -37,12 +33,14 @@ import Foundation
     // MARK: Eyes
 
     func look() async throws -> MacLook { try await capture(planning: false) }
+    /// A plan may be made ahead while the last one still runs, so this doesn't change what the hands go by.
     func planningLook() async throws -> MacLook { try await capture(planning: true) }
+    func use(_ look: MacLook) { if let source = look.source as? LastLook { lastLook = source } }
 
     private func capture(planning: Bool) async throws -> MacLook {
         let context = frontContext()
         let t0 = ProcessInfo.processInfo.systemUptime
-        async let axTimed: (AXSnapshot, Double) = {
+        let axTask = Task { () -> (AXSnapshot, Double) in
             let s = await MacAX.snapshot(
                 pid: context.pid,
                 bundleID: context.bundleID,
@@ -50,7 +48,7 @@ import Foundation
                 displayBounds: context.display.bounds
             )
             return (s, (ProcessInfo.processInfo.systemUptime - t0) * 1000)
-        }()
+        }
         async let imageTask = MacScreen.capture(display: context.display)
 
         let image = try await imageTask
@@ -66,13 +64,17 @@ import Foundation
             return (found, (ProcessInfo.processInfo.systemUptime - tOCR) * 1000)
         }()
 
-        let (ax, axMs) = await axTimed
+        // The app describes itself live. Another picture once it has shows what moved
+        // meanwhile. Reading the text takes longer than that, so nothing waits for it.
+        async let after: CGImage? = planning ? Self.picture(of: context.display, after: axTask) : nil
+        let (ax, axMs) = await axTask.value
         let (ocr, ocrMs) = await ocrTimed
         lastLookTiming = (capMs, axMs, ocrMs)
-        let items = MacFinder.merge(controls: ax.nodes.map(\.item), ocr: ocr)
+        let nodes = await Self.standing(ax.nodes, from: image, to: after)
+        let items = MacFinder.merge(controls: nodes.map(\.item), ocr: ocr)
 
-        lastLook = LastLook(image: image, display: context.display, appPID: context.pid, items: items,
-                            axNodes: ax.nodes, scene: context.scene, secureBoxes: ax.secureBoxes, capturedAt: t0)
+        let source = LastLook(image: image, display: context.display, axNodes: nodes, scene: context.scene, secureBoxes: ax.secureBoxes, capturedAt: t0)
+        if !planning { lastLook = source }
         return MacLook(
             image: image,
             items: items,
@@ -82,8 +84,22 @@ import Foundation
             focus: ax.focusLabel,
             jpeg: await jpeg,
             outline: await outline,
-            scene: context.scene
+            scene: context.scene,
+            whole: ax.whole && nodes.count == ax.nodes.count,
+            source: source
         )
+    }
+    nonisolated private static func picture(of display: MacScreen.DisplayInfo, after walk: Task<(AXSnapshot, Double), Never>) async -> CGImage? {
+        _ = await walk.value
+        return try? await MacScreen.capture(display: display)
+    }
+    /// The controls whose place looks the same on both pictures. The others belong to another moment.
+    nonisolated private static func standing(_ nodes: [AXNode], from old: CGImage, to new: CGImage?) async -> [AXNode] {
+        guard let new else { return nodes }
+        return await Task.detached(priority: .userInitiated) {
+            guard ScreenPatch.differs(ScreenPatch.outline(old), ScreenPatch.outline(new)) else { return nodes }
+            return nodes.filter { (ScreenPatch.change(old, new, x: $0.item.middle.x, y: $0.item.middle.y) ?? 0) <= 34 }
+        }.value
     }
 
     // MARK: Hands
@@ -135,7 +151,7 @@ import Foundation
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
                 return .held("The foreground app changed.")
             }
-            return await MacEvents.pressChord(keys, times: 1) ? .did("") : .unsure("The shortcut may have been sent.")
+            return await MacEvents.pressChord(keys, times: 1) ? .sent("") : .unsure("The shortcut may have been sent.")
         case .step(let step):
             guard case .click(let target, .left) = step.act, let label = target.words else {
                 return await run(step)
@@ -152,7 +168,8 @@ import Foundation
             onPoint?(MacScreen.toGlobal(node.item.middle, on: context.display.bounds), .press)
             let answer = await MacAX.press(node.ref)
             if answer == .success {
-                if let check = step.check, !(await waitForCheck(check, limit: 2.5)) {
+                guard let check = step.check else { return .sent("") }
+                guard await waitForCheck(check, limit: 2.5) else {
                     return .unsure("Pressed \(label), but \(describeCheck(check)) was not confirmed.")
                 }
                 return .did("")
@@ -164,7 +181,7 @@ import Foundation
 
     func run(_ step: MacStep) async -> MacOutcome {
         if Task.isCancelled { return .held("Cancelled.") }
-        var acted = false
+        var acted = false, shown = false
         var actionNote = ""
         let checkLimit: Double = {
             switch step.act {
@@ -178,6 +195,7 @@ import Foundation
             let res = await openApp(appName)
             guard res.fine else { return res }
             acted = true
+            shown = res.verified
             actionNote = res.note
 
         case .url(let url):
@@ -204,12 +222,14 @@ import Foundation
             guard res.fine else { return res }
             if case .already = res, step.check == nil { return res }
             acted = (res.fine && { if case .already = res { return false }; return true }())
+            shown = res.verified
             actionNote = res.note
 
         case .type(let text, let into, let submit, let replace):
             let res = await performType(text: text, into: into, submit: submit, replace: replace, hasCheck: step.check != nil)
             guard res.fine else { return res }
             acted = true
+            shown = res.verified
             actionNote = res.note
 
         case .keys(let chordText, let times):
@@ -317,8 +337,9 @@ import Foundation
                 let why = "Sent, but \(describeCheck(check)) didn't come true."
                 return acted ? .unsure(why) : .held(why)
             }
+            shown = true
         }
-        return .did(actionNote)
+        return acted && !shown ? .sent(actionNote) : .did(actionNote)
     }
 
     // MARK: Open app & URL
@@ -393,10 +414,11 @@ import Foundation
         }
         if let pid = targetPID {
             let ready = await waitForFrontmost(pid: pid, requireWindow: true, limit: 6.0)
-            return ready.frontmost ? .did("Opened \(url.absoluteString).") : .unsure("Opened URL, but browser didn't come to the front.")
+            // The browser is in front. Whether it shows that page, only a check can tell.
+            return ready.frontmost ? .sent("Opened \(url.absoluteString).") : .unsure("Opened URL, but browser didn't come to the front.")
         }
         await briefSettle(ms: 200)
-        return .did("Opened \(url.absoluteString).")
+        return .sent("Opened \(url.absoluteString).")
     }
 
     private func waitForFrontmost(pid: pid_t, requireWindow: Bool, limit: Double) async -> (frontmost: Bool, hasWindow: Bool) {
@@ -441,7 +463,7 @@ import Foundation
                 let err = await MacAX.press(node.ref)
                 if err == .success {
                     if !hasCheck { await briefSettle(ms: 45) }
-                    return .did("Pressed \(node.item.words).")
+                    return .sent("Pressed \(node.item.words).")
                 }
                 if err != .actionUnsupported {
                     // Do not blindly also post CGEvents: AXPress may have already acted.
@@ -455,7 +477,7 @@ import Foundation
             return .held("Cancelled before clicking.")
         }
         if !hasCheck { await briefSettle(ms: 55) }
-        return .did("Clicked \(found.label ?? "spot").")
+        return .sent("Clicked \(found.label ?? "spot").")
     }
 
     private func performSet(target: MacStep.Target, on desired: Bool) async -> MacOutcome {
@@ -466,7 +488,7 @@ import Foundation
         }
         let label = found.label ?? target.words ?? "control"
         guard let node = found.node else {
-            return .held("Couldn't read whether \"\(label)\" is on or off.")
+            return .held("Couldn't read whether \"\(label)\" is on or off. If the picture shows it, click it.")
         }
         let current = MacAX.toggleValue(node.ref) ?? node.item.on
         guard let current else {
@@ -594,9 +616,10 @@ import Foundation
         let after = await MacAX.focusedInfo(pid: context.pid, displayBounds: context.display.bounds)
         if !after.secure, let val = after.value, !val.isEmpty {
             let snippet = val.count > 200 ? String(val.prefix(200)) + "…" : val
-            return .did("Typed. Field reads: \(snippet)")
+            let typed = !text.isEmpty && val.contains(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            return typed ? .did("Typed. Field reads: \(snippet)") : .sent("Typed. Field reads: \(snippet)")
         }
-        return .did(text.isEmpty && submit ? "Pressed Return." : "Typed.")
+        return .sent(text.isEmpty && submit ? "Pressed Return." : "Typed.")
     }
 
     private func waitForFocus(pid: pid_t, displayBounds: CGRect, near spot: CGPoint, limit: Double) async -> (editable: Bool, secure: Bool, matched: Bool, role: String?, label: String?) {
@@ -793,7 +816,7 @@ import Foundation
             case .several(let matches):
                 return .failure(.init(MacFinder.describeMultiple(words, matches: matches)))
             case .none:
-                return .failure(.init("\"\(words)\" wasn't found on the screen."))
+                return .failure(.init(MacFinder.notThere(words, in: axItems)))
             }
         }
 
@@ -816,7 +839,13 @@ import Foundation
         case .several(let matches):
             return .failure(.init(MacFinder.describeMultiple(words, matches: matches)))
         case .none:
-            return .failure(.init("\"\(words)\" wasn't found on the screen."))
+            // No words there to find it by, such as an icon. Where the model saw it is good while that part looks the same.
+            if let spot = target.spot, let last = lastLook, last.scene.pid == context.pid, last.display == context.display,
+               let change = ScreenPatch.change(last.image, image, x: spot.x, y: spot.y), change <= 34 {
+                let node = last.axNodes.first { $0.item.control && $0.item.box.contains(spot) }
+                return .success(ResolvedTarget(display: context.display, fraction: spot, global: MacScreen.toGlobal(spot, on: context.display.bounds), label: node?.item.words, node: node))
+            }
+            return .failure(.init(MacFinder.notThere(words, in: merged)))
         }
     }
 

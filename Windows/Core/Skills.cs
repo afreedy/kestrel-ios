@@ -236,7 +236,7 @@ public sealed class SkillDesk
     public sealed record Ask(string? Hub, long Since, List<Skill> Put);
     public sealed record Reply(bool On, string? Hub = null, long? Now = null, bool? More = null, List<Skill>? List = null);
     /// <summary>A task whose lessons a model still has to write down.</summary>
-    public sealed record Review(string Id, string Request, string App, string Result, List<string> Steps, string? Saved, List<string> Given, int Tries = 0);
+    public sealed record Review(string Id, string Request, string App, string Result, List<string> Steps, string? Saved, List<string> Given, int Tries = 0, bool? Shown = null);
     public sealed record Receipt(long At, string Text);
     sealed class Kept
     {
@@ -250,7 +250,10 @@ public sealed class SkillDesk
     }
     public enum States { Unknown, On, Off, Unreachable }
     public enum End { Done, Answered, Stopped }
-    public readonly record struct Did(string Line, bool Acts, bool Fine, string Note, string App);
+    /// <summary>One step. Verified is whether it was seen to have worked, which is more than having been sent.</summary>
+    public readonly record struct Did(string Line, bool Acts, bool Fine, bool Verified, string Note, string App);
+    /// <summary>Whether the last act was seen to have worked.</summary>
+    static bool Shown(IEnumerable<Did> steps) => steps.LastOrDefault(s => s.Acts).Verified;
     public sealed record Command(string Skill, string Way, List<string> Lines);
     public const int Trusted = 3, Most = 3000;
 
@@ -320,7 +323,7 @@ public sealed class SkillDesk
     string Told(Skill skill)
     {
         var line = $"[{skill.Short()}] {(skill.App.Length == 0 ? "Any app" : skill.App)}: {skill.Goal}." + (skill.Know.Length > 0 ? " " + skill.Know : "");
-        if (Best(skill, platform) is { } way) return line + $" Here: {Route(way)} (worked {way.Worked()}x{(way.Failed() > 0 ? $", failed {way.Failed()}x" : "")})";
+        if (Best(skill, platform) is { } way) return line + $" Here: {Route(way)} ({(way.Worked() == 0 ? "not confirmed yet" : $"worked {way.Worked()}x")}{(way.Failed() > 0 ? $", failed {way.Failed()}x" : "")})";
         foreach (var other in Skill.Platforms)
             if (Best(skill, other) is { } theirs) return line + $" Learned on {other switch { "iphone" => "iPhone", "ipad" => "iPad", "mac" => "a Mac", _ => "a PC" }}, not tried here, so adapt it: {Route(theirs)}";
         return line;
@@ -329,6 +332,13 @@ public sealed class SkillDesk
     {
         var found = Find(request, app, stuck ? 3 : 5, leaving ?? [], stuck);
         return found.Count == 0 ? ("", []) : ($"\nSkills Kestrel learned that may help{(stuck ? " now" : "")}:\n" + string.Join('\n', found.Select(Told)), [.. found.Select(s => s.Id)]);
+    }
+    /// <summary>Whether one of these did the same thing here before, so nobody has to look up how.</summary>
+    public bool Proven(IReadOnlyCollection<string> given, string request)
+    {
+        var asked = SkillText.Terms(request);
+        return given.Any(id => kept.Skills.GetValueOrDefault(id) is { Kind: "task" } skill && (skill.Ways.GetValueOrDefault(platform) ?? []).Values.Any(w => w.Net() > 0)
+            && skill.Say.Append(skill.Goal).Any(p => SkillText.Alike(asked, SkillText.Terms(p)) >= 0.75));
     }
     /// <summary>Steps that have earned running without a model. Only the exact request they were learned from, with other words in its blanks.</summary>
     public Command? Ready(string request, string app)
@@ -409,18 +419,20 @@ public sealed class SkillDesk
     {
         if (!steps.Any(s => s.Acts)) return;
         if (SkillText.Secret(request) || steps.Any(s => SkillText.Secret(s.Line))) { Note("Left out a task with a password, code or long number"); Save(); return; }
-        var tagged = new Dictionary<string, bool>();
-        foreach (var step in steps) if (step.Acts && SkillSteps.Tag(step.Line) is { } tag) tagged[tag] = tagged.GetValueOrDefault(tag, true) && step.Fine;
+        var tagged = steps.Where(s => s.Acts && SkillSteps.Tag(s.Line) is not null).GroupBy(s => SkillSteps.Tag(s.Line)!);
         var saved = end == End.Stopped || !whole ? null : Keep(request, steps, end == End.Answered);
-        foreach (var (tag, worked) in tagged)
+        foreach (var followed in tagged)
         {
+            var tag = followed.Key; bool worked = followed.All(s => s.Fine) && Shown(followed);
+            // Sent and not seen to work says nothing, either way.
+            if (!worked && followed.All(s => s.Fine)) continue;
             if (kept.Skills.Values.FirstOrDefault(s => s.Short() == tag) is not { } skill || skill.Id == saved || skill.Ways.GetValueOrDefault(platform) is not { Count: > 0 } ways) continue;
             var way = ways.MaxBy(p => p.Value.Net());
             // Steps only earn trust by running just as they are kept.
             if (!worked || way.Value.Steps.Count == 0) Count(skill.Id, way.Key, worked);
         }
-        var lines = steps.TakeLast(40).Select((s, i) => $"{i + 1}. {SkillText.Cut(s.Line, 300)}: {(s.Fine ? "ok" : "FAILED")}{(s.Fine || s.Note.Length == 0 ? "" : ". " + SkillText.Cut(s.Note, 160))}").ToList();
-        kept.Reviews.Add(new(Guid.NewGuid().ToString("N"), SkillText.Cut(request, 400), steps.LastOrDefault(s => s.App.Length > 0).App ?? "", end.ToString().ToLowerInvariant(), lines, saved, [.. given]));
+        var lines = steps.TakeLast(40).Select((s, i) => $"{i + 1}. {SkillText.Cut(s.Line, 300)}: {(!s.Fine ? "FAILED" : s.Acts && !s.Verified ? "sent, not checked" : "ok")}{(s.Fine || s.Note.Length == 0 ? "" : ". " + SkillText.Cut(s.Note, 160))}").ToList();
+        kept.Reviews.Add(new(Guid.NewGuid().ToString("N"), SkillText.Cut(request, 400), steps.LastOrDefault(s => s.App.Length > 0).App ?? "", end.ToString().ToLowerInvariant(), lines, saved, [.. given], Shown: end != End.Stopped && Shown(steps)));
         if (kept.Reviews.Count > 20) kept.Reviews.RemoveAt(0);
         Save(); Sync();
     }
@@ -432,11 +444,11 @@ public sealed class SkillDesk
         if (app.Length is 0 or > 80 || SkillText.Terms(request).Count == 0 || asked.Words.Count > 30 || !bodies.Any(b => b.The("do") is "click" or "type" or "menu" or "keys" or "url")) return null;
         var (goal, made) = SkillSteps.Template(asked, [.. bodies.Select(SkillSteps.Bare)]); var lines = made.Select(m => SkillSteps.Line(m)).ToList();
         if (goal.Length > 200) return null;
-        bool clean = !answered && steps.All(s => s.Fine) && bodies.All(SkillSteps.Repeats) && SkillSteps.Runs(lines) && lines.All(l => l.Length <= 600);
+        bool shown = Shown(steps), clean = !answered && shown && steps.All(s => s.Fine) && bodies.All(SkillSteps.Repeats) && SkillSteps.Runs(lines) && lines.All(l => l.Length <= 600);
         var id = SkillText.Id("task", app, goal); var wayId = SkillText.Hash(SkillSteps.Gist(made) + (clean ? "" : "|hint"), 8); long at = clock();
         kept.Skills.TryGetValue(id, out var before); var old = before?.Ways.GetValueOrDefault(platform)?.GetValueOrDefault(wayId); var mine = old?.Seen.GetValueOrDefault(kept.Device) ?? [0, 0, 0];
         var skill = With(new() { Id = id, Kind = "task", App = app, Goal = goal, Know = before is not null && before.Alive() ? before.Know : "", At = at }, wayId,
-            new() { How = old?.How ?? SkillSteps.Told(made), Steps = clean ? lines : [], Version = version(app), At = at, Seen = new() { [kept.Device] = [mine[0] + 1, mine[1], 0] } });
+            new() { How = old?.How ?? SkillSteps.Told(made), Steps = clean ? lines : [], Version = version(app), At = at, Seen = shown ? new() { [kept.Device] = [mine[0] + 1, mine[1], 0] } : old is null ? [] : new() { [kept.Device] = mine } });
         Write(before is null ? skill : Skill.Merge(before, skill), $"Saved “{goal}” in {app}");
         return id;
     }
@@ -493,7 +505,7 @@ public sealed class SkillDesk
         Skill? listed(string key) => body.The(key) is { Length: >= 8 } tag ? kept.Skills.Values.FirstOrDefault(s => s.Alive() && s.Id.StartsWith(tag[..8].ToLowerInvariant(), StringComparison.Ordinal)) : null;
         var say = body.All("say").Select(s => SkillText.Cut(s, 120)).Where(s => s.Length > 0).ToList(); string how = the("how"), know = the("know");
         if (body.ContainsKey("nothing")) { Note($"Nothing new in “{SkillText.Cut(task.Request, 60)}”"); return true; }
-        if (body.The("save") is { } kind) return Learn(kind, body.The("app") ?? task.App, the("goal"), how, know, say, task.Result != "stopped") is null;
+        if (body.The("save") is { } kind) return Learn(kind, body.The("app") ?? task.App, the("goal"), how, know, say, task.Shown == true) is null;
         if (listed("improve") is { } skill)
         {
             if (how.Length + know.Length + say.Count == 0 || SkillText.Secret($"{how} {know} {string.Join(' ', say)}")) return false;
