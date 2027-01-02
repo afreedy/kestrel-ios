@@ -625,7 +625,7 @@ import Foundation
         let during = work == nil ? [] : job
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
-        let asked = PlanPrompt.asked(words, during: during)
+        let asked = PlanPrompt.asked(words, during: during, waiting: dive.paused)
         let startedAt = now
         let prepared = Task { @MainActor [weak self] () -> (queue: PlanLineQueue, producer: Task<Void, Never>, sight: Sight, promptText: String)? in
             guard let self else { return nil }
@@ -909,12 +909,14 @@ import Foundation
         lastScroll = nil
         var opened: String?
         if let ahead, await ahead.done.value { opened = ahead.app; dive.start("Open \(ahead.app)"); dive.end(fine: true) }
-        var text = promptOverride ?? PlanPrompt.asked(words, opened: opened, during: during), kept = false, answered = false
+        var text = promptOverride ?? PlanPrompt.asked(words, opened: opened, during: during, waiting: waiting), kept = false, answered = false
         if !all.isEmpty { text += "\n" + PlanPrompt.report(all) + " Check the result. Never repeat sent input." }
         defer {
             // The owner said something else. What was sent before still counts.
             if kept, !answered { history.append(Self.dropped) }
         }
+        /// A question was answered beside the task, which stays the one its owner watches.
+        var aside = false
         var request: ModelTurn.Message?
         func keep(_ message: String) {
             kept = true
@@ -1062,7 +1064,8 @@ import Foundation
                 }
                 guard active, !Task.isCancelled else { stop = true; return }
                 steps += 1
-                if !during.isEmpty, dive.asked != words, step.act != .ignore { dive = DiveLog(asked: words) }
+                if !during.isEmpty, trace.isEmpty, case .say = step.act { aside = true }
+                if !during.isEmpty, !aside, dive.asked != words, step.act != .ignore { dive = DiveLog(asked: words) }
                 counters[Self.kind(step.act), default: 0] += 1
                 if case .look = step.act { stop = true; whole = true }
                 if step.ends { trace.append((step, .did(""))); stop = true; whole = true; return }
@@ -1217,7 +1220,7 @@ import Foundation
                 case .ignore:
                     guard during.isEmpty else {
                         counters["overheard", default: 0] += 1
-                        text = PlanPrompt.carryOn(during)
+                        text = PlanPrompt.carryOn(during, answered: aside)
                         request = nil
                         during = []
                         // It was told to wait, and still is.

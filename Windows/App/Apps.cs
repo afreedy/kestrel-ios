@@ -50,6 +50,12 @@ static class Apps
         return all;
     }
 
+    /// <summary>The other apps with a window.</summary>
+    public static List<string> OpenBesides(nint front)
+    {
+        var name = NameOf(front);
+        return [.. Windows().Select(NameOf).Where(n => n.Length > 0 && n != name).Distinct().Take(15).Select(n => Step.Cut(n, 40))];
+    }
     /// <summary>Titles of the same app's other windows.</summary>
     public static List<string> Siblings(nint window)
     {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// The apps on this Mac and where they are. Read in the background when Kestrel
@@ -34,6 +35,12 @@ final class MacApps: @unchecked Sendable {
             let name = FileManager.default.displayName(atPath: url.path)
             return name.lowercased().hasSuffix(".app") ? String(name.dropLast(4)) : name
         }.sorted()
+    }
+    /// What else is running with windows of its own, for the model.
+    @MainActor static func open(besides front: pid_t) -> [String] {
+        NSWorkspace.shared.runningApplications.lazy
+            .filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != front && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            .compactMap(\.localizedName).prefix(15).map { String($0.prefix(40)) }
     }
     /// Which version is installed, or nothing for an app that isn't known.
     static func version(_ name: String) -> String {

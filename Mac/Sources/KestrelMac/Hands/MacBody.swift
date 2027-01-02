@@ -101,7 +101,10 @@ import os
             outline: await outline,
             scene: context.scene,
             whole: ax.whole && nodes.count == ax.nodes.count,
-            source: source
+            source: source,
+            selection: ax.selection,
+            open: MacApps.open(besides: context.pid),
+            place: MacScreen.place(of: context.display.id)
         )
     }
     nonisolated private static func picture(of display: MacScreen.DisplayInfo, after walk: Task<(AXSnapshot, Double), Never>) async -> CGImage? {

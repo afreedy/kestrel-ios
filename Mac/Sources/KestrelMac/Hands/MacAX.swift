@@ -23,6 +23,7 @@ struct AXSnapshot: Sendable {
     var nodes: [AXNode]
     var windowTitle: String?
     var focusLabel: String?
+    var selection: String?
     var secureBoxes: [CGRect] = []
     /// False when time or the cap ended the walk before the app did.
     var whole = true
@@ -154,7 +155,7 @@ enum MacAX {
         AXUIElementSetMessagingTimeout(app, 0.12)
 
         var windowTitle: String?
-        var focusLabel: String?
+        var focusLabel: String?, selection: String?
         var roots = [(el: AXUIElement, clip: CGRect)]()
         var seen = Set<UInt>()
 
@@ -205,6 +206,7 @@ enum MacAX {
         // Always inspect focused element so focusLabel is accurate even if the tree hits nodeCap.
         if let focused = copyElement(app, kAXFocusedUIElementAttribute) {
             focusLabel = describeFocused(focused)
+            selection = selectedText(focused)
             let focusWinClip = copyElement(focused, kAXWindowAttribute).flatMap(elementFrame).map(validClip) ?? displayBounds
             enqueueRoot(focused, clip: focusWinClip)
         }
@@ -311,7 +313,7 @@ enum MacAX {
             }
         }
 
-        return AXSnapshot(nodes: nodes, windowTitle: windowTitle, focusLabel: focusLabel, secureBoxes: secureBoxes,
+        return AXSnapshot(nodes: nodes, windowTitle: windowTitle, focusLabel: focusLabel, selection: selection, secureBoxes: secureBoxes,
                           whole: head >= queue.count && !cut && ProcessInfo.processInfo.systemUptime < deadline)
     }
 
@@ -704,6 +706,27 @@ enum MacAX {
     }
 
     // MARK: Low-level AX helpers
+
+    /// Asks how much is selected first, so that a whole book isn't copied. Web pages only know markers.
+    private static func selectedText(_ el: AXUIElement) -> String? {
+        guard !isSecureField(el: el, role: copyString(el, kAXRoleAttribute) ?? "", subrole: copyString(el, kAXSubroleAttribute)) else { return nil }
+        func ask(_ what: String, _ about: CFTypeRef) -> String? {
+            var out: CFTypeRef?
+            return AXUIElementCopyParameterizedAttributeValue(el, what as CFString, about, &out) == .success ? out as? String : nil
+        }
+        var value: CFTypeRef?, text: String?
+        if AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &value) == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() {
+            var range = CFRange()
+            guard AXValueGetValue(value as! AXValue, .cfRange, &range), range.length > 0 else { return nil }
+            if range.length > MacPrompt.mostSelected {
+                range.length = MacPrompt.mostSelected + 1
+                text = AXValueCreate(.cfRange, &range).flatMap { ask(kAXStringForRangeParameterizedAttribute, $0) }
+            } else { text = copyString(el, kAXSelectedTextAttribute) }
+        } else if AXUIElementCopyAttributeValue(el, "AXSelectedTextMarkerRange" as CFString, &value) == .success, let value {
+            text = ask("AXStringForTextMarkerRange", value)
+        }
+        return nonEmpty(text).map { String($0.prefix(MacPrompt.mostSelected + 1)) }
+    }
 
     private static func describeFocused(_ el: AXUIElement) -> String? {
         let role = copyString(el, kAXRoleAttribute)

@@ -248,7 +248,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         if (!active || plain.Length == 0 || early?.Words == plain || Steering.Read(words) is not null) return;
         early?.Cancel();
         if (DrawingRequest.From(words).Direct is not null || work is null && skills.Ready(words, front) is not null) { early = null; return; }
-        List<string> during = work is null ? [] : job; var before = history.ToList();
+        List<string> during = work is null ? [] : job; bool waiting = paused; var before = history.ToList();
         if (before.Count > 0 && before[^1].Owner) before.Add(dropped);
         var stop = CancellationTokenSource.CreateLinkedTokenSource(live.Token);
         early = new(plain, before.Count, Now, stop, prepare());
@@ -258,7 +258,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
             {
                 var news = notes.RefreshAsync(); var look = await body.LookAsync(stop.Token); var image = await Task.Run(() => photo(look.Image), stop.Token); await news;
                 if (image is null) return null;
-                var text = Prompt.Asked(words, during) + (DrawingRequest.From(words).Guidance ? "" : Known(words, look.App, [], [])) + notes.News(before) + "\n" + Prompt.Context(look);
+                var text = Prompt.Asked(words, during, waiting) + (DrawingRequest.From(words).Guidance ? "" : Known(words, look.App, [], [])) + notes.News(before) + "\n" + Prompt.Context(look, true);
                 var list = new ScreenList(look);
                 return Ask([.. before, new(true, text + list.Told(), image)], look, text, list, stop);
             }
@@ -330,7 +330,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
     async Task Serve(string words, List<string> during, bool wasPaused, CancellationToken stop)
     {
         var did = new List<SkillDesk.Did>(); var offered = new List<string>(); var guided = new List<Guide>(); var looked = new List<(string Label, bool Verified, bool Missing)>(); var ending = SkillDesk.End.Stopped; bool whole0 = during.Count == 0; string? study = null;
-        var text = Prompt.Asked(words, during); bool kept = false, answered = false; ModelTurn.Message? request = null;
+        var text = Prompt.Asked(words, during, wasPaused); bool kept = false, answered = false; ModelTurn.Message? request = null;
         try
         {
             var drawing = DrawingRequest.From(words);
@@ -399,7 +399,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                     if (await Capture(!kept, stop) is not { } look) { answered = true; return; }
                     var image = await Task.Run(() => photo(look.Image), stop);
                     if (image is null) { answered = true; Fail("I couldn’t read the screen."); return; }
-                    var sentText = text + "\n" + Prompt.Context(look);
+                    var sentText = text + "\n" + Prompt.Context(look, !kept);
                     // The list goes with this picture only, so the history keeps the words without it.
                     var list = new ScreenList(look);
                     plan = Ask([.. history, new(true, sentText + list.Told(), image)], look, sentText, list, CancellationTokenSource.CreateLinkedTokenSource(live.Token), headway.TakeHarder());
@@ -417,6 +417,8 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                 {
                     await foreach (var raw in plan.Lines.Reader.ReadAllAsync(stop))
                     {
+                        // Lines that are already here come without asking whether the owner said something new.
+                        stop.ThrowIfCancellationRequested();
                         if (first) { first = false; OnNote?.Invoke($"first line after {(Now - asking) * 1000:0} ms"); }
                         wrote.Add(raw);
                         Step step;
@@ -529,7 +531,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                     case Act.Answer answer: answered = true; ending = SkillDesk.End.Answered; Tell(answer.Text); return;
                     case Act.Ask ask: answered = true; Tell(ask.Text, true); return;
                     case Act.Ignore when during.Count > 0:
-                        text = Prompt.CarryOn(during); request = null; during = [];
+                        text = Prompt.CarryOn(during, trace.Any(t => t.Step.Act is Act.Say)); request = null; during = [];
                         if (wasPaused) { paused = true; state.Phase = Phase.Paused; }
                         continue;
                     case Act.Ignore: answered = true; return;

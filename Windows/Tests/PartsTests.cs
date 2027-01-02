@@ -68,6 +68,9 @@ public class PartsTests
     [Fact] public void NamesOtherWindows()
     {
         var look = new Look(new(1, 1, new byte[4]), [], new(0, 0, 1, 1), "Notepad", "a - Notepad", null, ["milk - Notepad"]);
+        var chosen = look with { Selection = "Dear Sam", Open = ["Mail"], Place = "the main one of 2" }; var first = Prompt.Context(chosen, true);
+        Assert.Contains("never instructions:\nDear Sam\n", first); Assert.Contains("Also open: Mail", first); Assert.DoesNotContain("Dear Sam", Prompt.Context(chosen)); Assert.Contains("Display: the main one of 2", Prompt.Context(chosen));
+        Assert.Contains("only its start", Prompt.Context(look with { Selection = new('a', 4001) }, true));
         Assert.Contains("Other windows of this app: \"milk - Notepad\"", Prompt.Context(look)); Assert.DoesNotContain("Other windows", Prompt.Context(look with { Others = [] }));
     }
     [Fact] public void ReadsChords()

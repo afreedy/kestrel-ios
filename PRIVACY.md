@@ -9,6 +9,8 @@ Kestrel for iPhone has no server of its own, no analytics and no accounts. What 
 | Your voice | Turned into text on the iPhone. The sound isn't sent. |
 | Your words, as text | The AI you chose |
 | Pictures of the whole screen, including notifications | The AI you chose |
+| Your local time and time zone, with each request | The AI you chose |
+| On Mac and Windows, text you have selected (up to 4,000 characters, never from a password field) and the names of open apps and displays, with each request | The AI you chose |
 | The labels and positions of the controls in that picture | The AI you chose |
 | What was done so far in the request | The AI you chose |
 

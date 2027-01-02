@@ -50,11 +50,27 @@ public sealed class Notes(Func<string, Task<string?>> send)
         return await Exchange(new { drop = new[] { id } });
     }
 
-    /// <summary>The list as the model gets it, beside a request. Said once, and again only when it changed.</summary>
-    public string News(IReadOnlyList<ModelTurn.Message> history, DateTime? day = null)
+    /// <summary>The time where the owner is, for "tonight" or "in two hours". Apart from the list, which would be sent again every minute with it.</summary>
+    public static string Clock(DateTimeOffset now, string zone)
     {
+        int off = (int)now.Offset.TotalMinutes, m = Math.Abs(off) % 60;
+        var offset = off == 0 ? "" : $"{(off < 0 ? "-" : "+")}{Math.Abs(off) / 60}{(m == 0 ? "" : $":{m:00}")}";
+        return $"\nLocal time: {now.ToString("HH:mm", CultureInfo.InvariantCulture)} ({zone}, UTC{offset}).";
+    }
+    static string Zone()
+    {
+        // Otherwise a PC that travels keeps the zone Kestrel started in.
+        TimeZoneInfo.ClearCachedData();
+        var id = TimeZoneInfo.Local.Id;
+        return TimeZoneInfo.TryConvertWindowsIdToIanaId(id, out var known) ? known : id;
+    }
+
+    /// <summary>The time, and the list as the model gets it, beside a request. The list is said once, and again only when it changed.</summary>
+    public string News(IReadOnlyList<ModelTurn.Message> history, DateTimeOffset? at = null)
+    {
+        var zone = Zone(); var now = at ?? DateTimeOffset.Now;
         var list = On switch { false => Off, null => Lost, _ => Facts.Count == 0 ? "Nothing is saved yet." : string.Join("\n", Facts.Select(f => $"[{f.Id}] {f.Text}")) };
-        var text = $"\nToday is {(day ?? DateTime.Now).ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("en-GB"))}. Saved facts about the owner, replacing any earlier list:\n{list}";
-        return history.LastOrDefault(m => m.Text.Contains("\nToday is "))?.Text.Contains(text) == true ? "" : text;
+        var text = $"\nToday is {now.ToString("dddd d MMMM yyyy", CultureInfo.GetCultureInfo("en-GB"))}. Saved facts about the owner, replacing any earlier list:\n{list}";
+        return Clock(now, zone) + (history.LastOrDefault(m => m.Text.Contains("\nToday is "))?.Text.Contains(text) == true ? "" : text);
     }
 }

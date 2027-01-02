@@ -232,7 +232,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
 
     /// iPhone to Mac and on to the iPad: nothing said or done on the first may be missing on the last.
     static func movedTwice() throws {
-        func said(_ words: String) -> ModelTurn.Message { .init(owner: true, "The owner says: \(words)\nToday is Friday. Saved facts\nThe screen now:") }
+        func said(_ words: String) -> ModelTurn.Message { .init(owner: true, "The owner says: \(words)\nLocal time: 16:32 (Asia/Singapore, UTC+8).\nToday is Friday. Saved facts\nThe screen now:") }
         var history = [said("Find me a flight to Tokyo on Friday"), .init(owner: false, #"{"do":"open","app":"Safari"}"# + "\n" + #"{"do":"look"}"#)]
         // A long task: its reports are Kestrel's, and mustn't crowd out or pass for the owner's words.
         for page in 1...10 { history += [.init(owner: true, "What happened:\n1. Tap \(page): ok\nThe screen now. Plan what is left:"), .init(owner: false, #"{"do":"tap","on":"More"}"#)] }
@@ -299,7 +299,12 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(context.contains("28 December 2026"), "with the date, so yesterday means something")
         trouble = await phone.remember("the test word is thor.")
         check(trouble == nil && phone.facts.count == 1, "not twice")
-        check(pad.news(after: []) != "" && pad.news(after: [.init(owner: true, "Hi" + pad.context())]) == "", "said once in a call")
+        check(pad.news(after: []) != "" && pad.news(after: [.init(owner: true, "Hi" + pad.context())]) == SharedMemory.clock(), "said once in a call")
+        let noon = Date(timeIntervalSince1970: 1_798_416_000)
+        check(SharedMemory.clock(noon, in: TimeZone(identifier: "Asia/Singapore")!) == "\nLocal time: 08:00 (Asia/Singapore, UTC+8).", "the time where the owner is")
+        check(SharedMemory.clock(noon, in: TimeZone(identifier: "Asia/Kolkata")!).hasSuffix("05:30 (Asia/Kolkata, UTC+5:30).") && SharedMemory.clock(noon, in: TimeZone(identifier: "America/St_Johns")!).contains("UTC-3:30"), "half hours")
+        let asked = PlanPrompt.asked("what are you doing", during: ["open Mail"]), held = PlanPrompt.asked("what are you doing", during: ["open Mail"], waiting: true)
+        check(asked.contains("then plan what is left of that request") && held.contains("told you to wait") && !held.contains("then plan what is left"), "a question mid-task doesn't end it, or end a wait")
 
         mac.awake = false
         await phone.sync()

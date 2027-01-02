@@ -568,7 +568,7 @@ import os
         early?.cancel()
         readFront()
         let guidance = MacDrawing.guidanceOnly(words)
-        let during = work == nil || guidance ? [] : job
+        let during = work == nil || guidance ? [] : job, waiting = paused
         var before = history
         if before.last?.owner == true { before.append(Self.dropped) }
         let rules = rulesProvider()
@@ -582,7 +582,7 @@ import os
             let hints = during.isEmpty && !guidance ? self.navigationHints(words) : ""
             let list = look.list
             let learned = guidance ? "" : self.known(words, app: look.app).text
-            let promptText = MacPrompt.asked(words, during: during) + hints + learned + self.notes.news(after: before) + "\n" + MacPrompt.context(look)
+            let promptText = MacPrompt.asked(words, during: during, waiting: waiting) + hints + learned + self.notes.news(after: before) + "\n" + MacPrompt.context(look, first: true)
             let turn = ModelTurn(rules: rules, messages: before + [.init(owner: true, promptText + list.told(), image: encoded.data)])
             let stream = self.brain.ask(turn)
             let queue = PlanLineQueue()
@@ -773,7 +773,7 @@ import os
             lookEpoch &+= 1
         }
         var during = guidance ? [] : unfinished
-        var text = promptOverride ?? MacPrompt.asked(words, during: during)
+        var text = promptOverride ?? MacPrompt.asked(words, during: during, waiting: wasPaused)
         var completed = Trace()
         var navigator = NavigationMemory.Cursor()
         let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
@@ -926,7 +926,7 @@ import os
             let asking = now
             // It goes with this picture only, so the history keeps the words without it.
             let list = look.list
-            let sentPrompt = given?.promptText ?? (text + "\n" + MacPrompt.context(look))
+            let sentPrompt = given?.promptText ?? (text + "\n" + MacPrompt.context(look, first: !kept))
             var trace: Trace = []
             var wrote = [String]()
             var firstLineAt = 0.0
@@ -1185,7 +1185,7 @@ import os
                     return
                 case .ignore:
                     guard during.isEmpty else {
-                        text = MacPrompt.carryOn(during)
+                        text = MacPrompt.carryOn(during, answered: trace.contains { if case .say = $0.step.act { true } else { false } })
                         request = nil
                         during = []
                         if wasPaused {

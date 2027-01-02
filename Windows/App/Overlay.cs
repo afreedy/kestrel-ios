@@ -151,6 +151,7 @@ sealed class Overlay : Window
     public void SetTyping(bool on)
     {
         if (Typing == on) return;
+        if (on) Controls.Hold(Apps.Front());
         Typing = on; long style = (long)Native.GetWindowLong(Handle, -20);
         Native.SetWindowLong(Handle, -20, (nint)(on ? style & ~0x08000000L : style | 0x08000000L));
         Refresh();

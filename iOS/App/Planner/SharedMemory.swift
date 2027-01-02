@@ -161,10 +161,18 @@ import Foundation
         }
         return "\nToday is \(day). Saved facts about the owner, replacing any earlier list:\n" + list
     }
-    /// Said once, and again only when it changed.
-    func news(after history: [ModelTurn.Message]) -> String {
-        let text = context()
-        return history.last { $0.text.contains("\nToday is ") }?.text.contains(text) == true ? "" : text
+    /// The time where the owner is, for "tonight" or "in two hours". Apart from the list, which would be sent again every minute with it.
+    static func clock(_ date: Date = Date(), in zone: TimeZone = .autoupdatingCurrent) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let now = calendar.dateComponents([.hour, .minute], from: date), off = zone.secondsFromGMT(for: date) / 60
+        let offset = off == 0 ? "" : (off < 0 ? "-" : "+") + "\(abs(off) / 60)" + (off % 60 == 0 ? "" : String(format: ":%02d", abs(off) % 60))
+        return "\nLocal time: " + String(format: "%02d:%02d", now.hour ?? 0, now.minute ?? 0) + " (\(zone.identifier), UTC\(offset))."
+    }
+    /// The time, and the list once and again only when it changed.
+    func news(after history: [ModelTurn.Message], at date: Date = Date()) -> String {
+        let text = context(on: date)
+        return Self.clock(date) + (history.last { $0.text.contains("\nToday is ") }?.text.contains(text) == true ? "" : text)
     }
 
     private func save() {
