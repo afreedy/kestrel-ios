@@ -69,6 +69,8 @@ extension PlanPhone {
     private var picture: (image: CGImage, view: UInt64)?
     /// What was on it, by number.
     private var list = ScreenList()
+    /// Latest known screen items and the frame revision they came from, for zero-cost `expect` baselines.
+    private var lastScreen: (items: [ScreenItem], changedAt: Double, view: UInt64)?
     /// Something changed the page since that picture, so its places are void.
     private var left = false
     private(set) var acted = false
@@ -84,8 +86,18 @@ extension PlanPhone {
     func saw(_ image: CGImage?, _ list: ScreenList = ScreenList(), view: UInt64? = nil) {
         picture = image.map { ($0, view ?? phone.view) }
         self.list = image == nil ? ScreenList() : list
+        let initial = list.items + list.read
+        lastScreen = image != nil && !initial.isEmpty ? (initial, phone.changedAt, view ?? phone.view) : nil
         left = false
         acted = false
+    }
+
+    private func cachedBaseline() -> [ScreenItem]? {
+        guard let cached = lastScreen, cached.view == phone.view, !cached.items.isEmpty else { return nil }
+        if cached.changedAt == phone.changedAt || (!left && !acted) {
+            return cached.items
+        }
+        return nil
     }
 
     func run(_ step: PlanStep, next: PlanStep? = nil) async -> Outcome {
@@ -106,14 +118,31 @@ extension PlanPhone {
                 }
             } else if await holds(check) { return .held("The screen already showed \(check.words).") }
         }
+        var preExistingNote: String?
+        if !remembered, step.acts, !step.opens, case .shows? = step.check {
+            preExistingNote = StepVerify.preExistingExpect(
+                check: step.check, acts: step.acts, opens: step.opens, baseline: cachedBaseline(), shows: ScreenFinder.shows
+            )
+        }
         /// Consecutive same-screen actions (keypad taps, multiple toggles, tap-then-type)
         /// skip full page-transition settles to maximize verified action chunking speed.
         let sameScreenBurstNext: Bool = {
-            guard step.check == nil, let upcoming = next?.act else { return false }
+            guard (step.check == nil || preExistingNote != nil), let upcoming = next?.act else { return false }
             switch upcoming {
-            case .tap(let target): return target.spot != nil || target.number != nil
+            case .tap(let target):
+                if target.spot != nil || target.number != nil { return true }
+                if case .tap(let current) = step.act {
+                    return StepVerify.isKeypadLabel(current.words) && StepVerify.isKeypadLabel(target.words)
+                }
+                return false
             case .type(_, _, let into): return into == nil || into?.spot != nil || into?.number != nil
             case .set(let target, _): return target.words != nil
+            case .move(let gestures):
+                return !gestures.isEmpty && gestures.allSatisfy {
+                    if case .enter = $0 { return true }
+                    if case .erase = $0 { return true }
+                    return false
+                }
             default: return false
             }
         }()
@@ -127,18 +156,55 @@ extension PlanPhone {
             // When an explicit check follows, let event-driven `met(check)` detect the new page immediately.
             if step.check == nil { await settle(since: before, least: 0.18, most: 1.6, rest: 0.09) }
         case .tap(let target):
-            switch await place(target, exact: exactLabel) {
+            let startView = phone.view
+            let beforeFrame = phone.frame
+            let tapped: Placed
+            let beforeChangedAt: Double
+            switch await placeItem(target, exact: exactLabel) {
             case .failure(let why): return .held(why.why)
-            case .success(let spot):
+            case .success(let found):
+                tapped = found
+                if preExistingNote == nil, !remembered, let items = found.screenItems {
+                    preExistingNote = StepVerify.preExistingExpect(
+                        check: step.check, acts: true, opens: false, baseline: items, shows: ScreenFinder.shows
+                    )
+                }
+                beforeChangedAt = phone.changedAt
                 inputAfter = phone.now
-                guard await send([.tap(spot.x, spot.y)], epoch: token) else { return deliveryFailure("The tap didn't arrive.") }
+                guard await send([.tap(found.spot.x, found.spot.y)], epoch: token) else { return deliveryFailure("The tap didn't arrive.") }
             }
-            if sameScreenBurstNext {
-                await settle(since: before, least: 0.02, most: 0.05, rest: 0.02)
-            } else if step.check == nil {
-                await settle(since: before, least: 0.07, most: 0.8, rest: 0.09)
-                // Sent isn't the same as worked. Without a check this is all that is known.
-                if let inputAfter, phone.seenAt > inputAfter, phone.changedAt < inputAfter { return .sent("Nothing on the screen changed after it.") }
+            let effectiveCheck = preExistingNote == nil ? step.check : nil
+            let tapAt = inputAfter ?? before
+            if sameScreenBurstNext && effectiveCheck == nil {
+                await settle(since: tapAt, least: 0.02, most: 0.05, rest: 0.02)
+            } else if effectiveCheck == nil {
+                await settle(since: tapAt, least: 0.07, most: 0.8, rest: 0.09)
+                if phone.view == startView, phone.seenAt > tapAt, phone.changedAt <= beforeChangedAt {
+                    let allowSilent = StepVerify.tapMayNotChangeScreen(
+                        label: tapped.item?.words ?? target.words,
+                        picked: tapped.item?.picked == true
+                    )
+                    if !allowSilent {
+                        // Give slow pages the full settle window before declaring a dead tap; wakes immediately on frame arrival.
+                        let deadDeadline = tapAt + 0.85
+                        while phone.alive, !Task.isCancelled, phone.now < deadDeadline,
+                              phone.view == startView, phone.changedAt <= beforeChangedAt {
+                            await phone.waitFrame(until: deadDeadline)
+                        }
+                        if phone.view == startView, phone.seenAt > tapAt, phone.changedAt <= beforeChangedAt {
+                            let localChanged: Bool = {
+                                guard let beforeFrame, let afterFrame = phone.frame, beforeFrame !== afterFrame,
+                                      let diff = ScreenPatch.change(beforeFrame, afterFrame, x: tapped.spot.x, y: tapped.spot.y) else { return false }
+                                return diff > 2.5
+                            }()
+                            if !localChanged {
+                                return .unsure("Nothing on the screen changed after it.")
+                            }
+                        } else if phone.changedAt > beforeChangedAt {
+                            await settle(since: phone.changedAt, least: 0.05, most: 0.35, rest: 0.09)
+                        }
+                    }
+                }
             }
         case .hold(let target, let seconds):
             switch await place(target) {
@@ -149,9 +215,15 @@ extension PlanPhone {
         case .set(let target, let on): return await flip(target, on: on, epoch: token)
         case .type(let text, let submit, let into):
             if let into {
-                switch await place(into) {
+                switch await placeItem(into) {
                 case .failure(let why): return .held(why.why)
-                case .success(let spot): guard await send([.tap(spot.x, spot.y)], epoch: token) else { return deliveryFailure("The field wasn't tapped.") }
+                case .success(let found):
+                    if preExistingNote == nil, !remembered, let items = found.screenItems {
+                        preExistingNote = StepVerify.preExistingExpect(
+                            check: step.check, acts: true, opens: false, baseline: items, shows: ScreenFinder.shows
+                        )
+                    }
+                    guard await send([.tap(found.spot.x, found.spot.y)], epoch: token) else { return deliveryFailure("The field wasn't tapped.") }
                 }
                 await settle(since: before, least: 0.10, most: 0.40, rest: 0.07)
             }
@@ -162,7 +234,8 @@ extension PlanPhone {
                 }
             }
             if submit { left = true }
-            await settle(since: phone.now - 0.01, least: 0.04, most: submit && step.check == nil ? 1.3 : 0.30, rest: 0.07)
+            let effectiveCheck = preExistingNote == nil ? step.check : nil
+            await settle(since: phone.now - 0.01, least: 0.04, most: submit && effectiveCheck == nil ? 1.3 : 0.30, rest: 0.07)
         case .move(let gestures) where step.opens:
             inputAfter = phone.now
             guard await send(gestures, epoch: token) else { return deliveryFailure("That page didn't open.") }
@@ -173,7 +246,7 @@ extension PlanPhone {
             }
             left = true
             let burstMove: Bool = {
-                guard step.check == nil, case .move = next?.act else { return false }
+                guard (step.check == nil || preExistingNote != nil), case .move = next?.act else { return false }
                 return true
             }()
             if burstMove {
@@ -190,6 +263,9 @@ extension PlanPhone {
         case .say(let text): phone.say(text)
         // The call itself does the remembering and device handoff.
         case .look, .remember, .forget, .learn, .ask, .answer, .done, .ignore, .hangUp, .handoff: break
+        }
+        if let preExistingNote {
+            return .sent(preExistingNote)
         }
         if let check = step.check {
             if !exactLabel, case .on(let words) = check, case .tap(let target) = step.act, target.words == words,
@@ -272,12 +348,31 @@ extension PlanPhone {
             }
             guard case .one(let item) = found, ScreenFinder.plain(item.words) == ScreenFinder.plain(words),
                   revision == phone.changedAt else { return nil }
+            let startView = phone.view
+            let beforeFrame = phone.frame
+            let beforeChangedAt = phone.changedAt
             let before = phone.now
             let spot = item.press(pad: DeviceForm.pad)
             guard await send([.tap(spot.x, spot.y)], epoch: token) else {
                 return inputUnconfirmed ? deliveryFailure("The tap did not confirm.") : nil
             }
             await settle(since: before, least: 0.08, most: 0.6, rest: 0.08)
+            if phone.view == startView, phone.seenAt > before, phone.changedAt <= beforeChangedAt,
+               !StepVerify.tapMayNotChangeScreen(label: item.words, picked: item.picked) {
+                let deadDeadline = before + 0.85
+                while phone.alive, !Task.isCancelled, phone.now < deadDeadline,
+                      phone.view == startView, phone.changedAt <= beforeChangedAt {
+                    await phone.waitFrame(until: deadDeadline)
+                }
+                if phone.view == startView, phone.seenAt > before, phone.changedAt <= beforeChangedAt {
+                    let localChanged: Bool = {
+                        guard let beforeFrame, let afterFrame = phone.frame, beforeFrame !== afterFrame,
+                              let diff = ScreenPatch.change(beforeFrame, afterFrame, x: spot.x, y: spot.y) else { return false }
+                        return diff > 2.5
+                    }()
+                    if !localChanged { return .unsure("Nothing on the screen changed after it.") }
+                }
+            }
             return .sent("")
         case .set(let target, let on):
             guard let words = target.words, let found = toggle(words, in: await phone.controls()),
@@ -353,17 +448,29 @@ extension PlanPhone {
         }
         return .success((asked, nil))
     }
+    private struct Placed {
+        var spot: CGPoint
+        var item: ScreenItem?
+        var screenItems: [ScreenItem]?
+    }
     /// A place on the picture counts while that part still looks the same. After
     /// that, or on a page the model hasn't seen, only words can find it.
     private func place(_ asked: PlanStep.Target, exact: Bool = false) async -> Result<CGPoint, Lost> {
+        await placeItem(asked, exact: exact).map(\.spot)
+    }
+    private func placeItem(_ asked: PlanStep.Target, exact: Bool = false) async -> Result<Placed, Lost> {
         let target: PlanStep.Target
+        let meantItem: ScreenItem?
         switch meaning(asked) {
         case .failure(let why): return .failure(why)
-        case .success(let meant): target = meant.target
+        case .success(let meant):
+            target = meant.target
+            meantItem = meant.item
         }
         if let spot = target.spot, !left, let picture, picture.view == phone.view, let frame = phone.frame,
            let change = ScreenPatch.change(picture.image, frame, x: spot.x, y: spot.y), change <= 34 {
-            return .success(spot)
+            let item = meantItem ?? list.items.first(where: { $0.box.insetBy(dx: -0.01, dy: -0.01).contains(spot) })
+            return .success(Placed(spot: spot, item: item, screenItems: nil))
         }
         guard let words = target.words else { return .failure(Lost(why: "The screen changed there before the tap. Look at the new screen.")) }
         var start = phone.now, end = start + 2.5
@@ -393,6 +500,7 @@ extension PlanPhone {
             }
             // Tier 1: ~7x faster OCR first.
             var items = await phone.text(fast: true)
+            if !items.isEmpty { lastScreen = (items, phone.changedAt, phone.view) }
             var found = ScreenFinder.find(words, in: items, near: left ? nil : target.spot, exact: exact)
             var named = words
             if !exact, found == .none, let other = ScreenFinder.renamed(words) {
@@ -409,6 +517,7 @@ extension PlanPhone {
                 let controlItems = await known
                 if needControls, controlItems != nil { described = true }
                 items = accurateItems + (controlItems ?? [])
+                if !items.isEmpty { lastScreen = (items, phone.changedAt, phone.view) }
                 found = ScreenFinder.find(named, in: items, near: left ? nil : target.spot, exact: exact)
                 if !exact, found == .none, let other = ScreenFinder.renamed(words) { found = ScreenFinder.find(other, in: items, near: left ? nil : target.spot, exact: exact) }
                 if found == .none { looks += 1 }
@@ -422,7 +531,7 @@ extension PlanPhone {
                     guard await further(0.2) else { break }
                     continue
                 }
-                return .success(item.press(pad: DeviceForm.pad))
+                return .success(Placed(spot: item.press(pad: DeviceForm.pad), item: item, screenItems: items))
             case .several(let count): several = count
             case .none: several = 0
             }
@@ -522,12 +631,18 @@ extension PlanPhone {
     private func holds(_ check: PlanStep.Check, y: Double? = nil) async -> Bool {
         switch check {
         case .shows(let words):
-            if ScreenFinder.shows(words, in: await phone.text(fast: true)) { return true }
-            return ScreenFinder.shows(words, in: await phone.text(fast: false))
+            let fastItems = await phone.text(fast: true)
+            if !fastItems.isEmpty { lastScreen = (fastItems, phone.changedAt, phone.view) }
+            if ScreenFinder.shows(words, in: fastItems) { return true }
+            let items = await phone.text(fast: false)
+            if !items.isEmpty { lastScreen = (items, phone.changedAt, phone.view) }
+            return ScreenFinder.shows(words, in: items)
         case .gone(let words):
             let fastItems = await phone.text(fast: true)
+            if !fastItems.isEmpty { lastScreen = (fastItems, phone.changedAt, phone.view) }
             if ScreenFinder.shows(words, in: fastItems) { return false }
             let items = await phone.text(fast: false)
+            if !items.isEmpty { lastScreen = (items, phone.changedAt, phone.view) }
             // An empty reading proves nothing.
             return !items.isEmpty && !ScreenFinder.shows(words, in: items)
         case .on(let words):

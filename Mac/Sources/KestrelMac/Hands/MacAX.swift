@@ -525,6 +525,45 @@ enum MacAX {
         }.value
     }
 
+    /// Lightweight focused-field value read for typing verification (3 IPCs; never reads secure fields).
+    static func focusedValue(pid: pid_t) async -> (value: String?, secure: Bool) {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let app = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(app, 0.15)
+                guard let el = copyElement(app, kAXFocusedUIElementAttribute) else {
+                    cont.resume(returning: (nil, false))
+                    return
+                }
+                let meta = copyMultiple(el, [
+                    kAXRoleAttribute as CFString,
+                    kAXSubroleAttribute as CFString,
+                    kAXRoleDescriptionAttribute as CFString,
+                ])
+                let role: String
+                let subrole: String?
+                let roleDesc: String?
+                if let r = meta[0] as? String {
+                    role = r
+                    subrole = meta[1] as? String
+                    roleDesc = meta[2] as? String
+                } else if let r = copyString(el, kAXRoleAttribute) {
+                    role = r
+                    subrole = copyString(el, kAXSubroleAttribute)
+                    roleDesc = (r == "AXTextField" || r == "AXTextArea") ? copyString(el, kAXRoleDescriptionAttribute) : nil
+                } else {
+                    cont.resume(returning: (nil, false))
+                    return
+                }
+                if isSecureRole(role: role, subrole: subrole, roleDescription: roleDesc) {
+                    cont.resume(returning: (nil, true))
+                    return
+                }
+                cont.resume(returning: (copyStringValue(el), false))
+            }
+        }
+    }
+
     /// Checks whether the frontmost app currently has at least one visible window with non-zero size.
     static func hasWindow(pid: pid_t) -> Bool {
         if MacScreen.frontWindowBounds(for: pid) != nil { return true }
