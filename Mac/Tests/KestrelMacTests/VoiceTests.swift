@@ -73,11 +73,14 @@ import Testing
         let brain = MacBrain(defaults: defaults)
         #expect(brain.model == "claude:sonnet")
         #expect(brain.effort == "low")
+        #expect(brain.fast == false)
 
         defaults.set("codex:gpt-5.4", forKey: "model")
         defaults.set("", forKey: "effort")
+        defaults.set(true, forKey: "fast")
         #expect(brain.model == "codex:gpt-5.4")
         #expect(brain.effort == nil)
+        #expect(brain.fast == true)
 
         let faults: [Error] = [
             MacBrainFault.noNode,
@@ -242,6 +245,49 @@ import Testing
         try await brain.setSharedMemory(false)
         #expect(!brain.sharedMemoryEnabled)
         #expect(try await brain.memory(.init()).on == false)
+    }
+
+    @Test func macBrainForwardsFastModeAndReadsFastModels() async throws {
+        let node = try #require(MacBrain.findNode())
+        let port = try unusedPort()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-fast-test-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let keyFile = folder.appendingPathComponent("bridge.json")
+        let key = Data(repeating: 11, count: 32).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        try JSONSerialization.data(withJSONObject: ["key": key]).write(to: keyFile)
+        let server = try #require(MacBrain.findBridgeScript())
+        let fixture = folder.appendingPathComponent("fast-host.mjs")
+        let warmLog = folder.appendingPathComponent("warm.txt")
+        try Data("""
+            import { appendFileSync } from 'node:fs';
+            import { serve } from '\(server.absoluteString)';
+            const engine = {
+              warm(opts) { appendFileSync('\(warmLog.path)', String(opts.fast) + '\\n'); },
+              async *plan({ fast }) { yield fast ? 'fast' : 'normal'; },
+              choices: async () => [{ id: 'fable', name: 'Fable', efforts: ['low'], fast: true }, { id: 'sonnet', name: 'Sonnet', efforts: ['low'] }],
+            };
+            serve(Buffer.from('\(key)', 'base64url'), { claude: engine }).listen(Number(process.env.PORT), '127.0.0.1');
+            """.utf8).write(to: fixture)
+        let suite = "KestrelMacTests.fast.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("claude:fable", forKey: "model")
+        let brain = MacBrain(defaults: defaults, port: port, keyFile: keyFile, bridgeScript: fixture, nodePath: node)
+        defer { brain.shutdown() }
+        let listed = await brain.models()
+        #expect(listed.first(where: { $0.id == "claude:fable" })?.fast == true)
+        #expect(listed.first(where: { $0.id == "claude:sonnet" })?.fast == false)
+        var normalOut = ""
+        for try await chunk in brain.ask(ModelTurn(rules: "R", messages: [.init(owner: true, "hi")])) { normalOut += chunk }
+        #expect(normalOut == "normal")
+        defaults.set(true, forKey: "fast")
+        await brain.warm(rules: "R")
+        var fastOut = ""
+        for try await chunk in brain.ask(ModelTurn(rules: "R", messages: [.init(owner: true, "hi")])) { fastOut += chunk }
+        #expect(fastOut == "fast")
+        let logged = try String(contentsOf: warmLog, encoding: .utf8)
+        #expect(logged.contains("true"))
     }
 
     /// The real bridge: a code pairs one device, which can be taken off, and it comes back if it dies.

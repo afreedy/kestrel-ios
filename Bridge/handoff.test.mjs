@@ -490,11 +490,11 @@ test('Claude warm pool retains a warm spare for the previous device across iPhon
   const claude = new Claude({ command: 'fake' });
   let nextId = 1;
   const killed = [];
-  claude.start = (rules, model, effort) => {
+  claude.start = (rules, model, effort, fast = false) => {
     const id = nextId++;
     const proc = {
       id,
-      for: JSON.stringify([rules, model, effort ?? null]),
+      for: JSON.stringify([rules, model, effort ?? null, Boolean(fast)]),
       alive: true,
       kill() { this.alive = false; killed.push(id); },
     };

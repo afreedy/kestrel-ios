@@ -106,11 +106,12 @@ enum MacSeal {
     /// Eliminates both JSON image Base64 and outer ciphertext Base64 (~44% smaller wire payload).
     static func binaryQuestion(
         _ kind: String, _ turn: ModelTurn?, model: String, effort: String?,
-        accounts: [String: String] = [:], key: Data, streamId: UInt32,
+        fast: Bool = false, accounts: [String: String] = [:], key: Data, streamId: UInt32,
         id: String = UUID().uuidString, at date: Date = Date(), rules: String? = nil
     ) throws -> (frame: Data, id: String) {
         var body: [String: Any] = ["kind": kind, "id": id, "at": Int(date.timeIntervalSince1970), "model": model, "keep": true]
         body["effort"] = effort
+        if fast { body["fast"] = true }
         if !accounts.isEmpty { body["accounts"] = accounts }
         if let rules { body["rules"] = rules }
         var attachments = [Data]()
@@ -146,9 +147,10 @@ enum MacSeal {
     }
 
     /// Legacy Base64 JSON-line question (kept for cross-check tests and legacy bridges).
-    static func question(_ kind: String, _ turn: ModelTurn?, model: String, effort: String?, accounts: [String: String] = [:], key: Data, id: String = UUID().uuidString, at date: Date = Date(), keep: Bool = false, rules: String? = nil) throws -> (line: String, id: String) {
+    static func question(_ kind: String, _ turn: ModelTurn?, model: String, effort: String?, fast: Bool = false, accounts: [String: String] = [:], key: Data, id: String = UUID().uuidString, at date: Date = Date(), keep: Bool = false, rules: String? = nil) throws -> (line: String, id: String) {
         var body: [String: Any] = ["kind": kind, "id": id, "at": Int(date.timeIntervalSince1970), "model": model]
         body["effort"] = effort
+        if fast { body["fast"] = true }
         if !accounts.isEmpty { body["accounts"] = accounts }
         if keep { body["keep"] = true }
         if let rules { body["rules"] = rules }
@@ -173,7 +175,7 @@ enum MacSeal {
         if let choices = body["choices"] as? [[String: Any]] {
             return .models(choices.compactMap { choice in
                 guard let id = choice["id"] as? String else { return nil }
-                return ModelChoice(id: id, name: choice["name"] as? String ?? id, maker: choice["maker"] as? String ?? "", efforts: choice["efforts"] as? [String] ?? [])
+                return ModelChoice(id: id, name: choice["name"] as? String ?? id, maker: choice["maker"] as? String ?? "", efforts: choice["efforts"] as? [String] ?? [], fast: choice["fast"] as? Bool ?? false)
             })
         }
         if let accounts = body["accounts"] as? [[String: Any]] {
@@ -341,13 +343,13 @@ enum MacLink {
 
     /// Pre-connects to the Mac, verifies its greeting, warms the selected engine over
     /// the multiplexed binary channel, and keeps the socket ready for instant reuse.
-    static func warm(_ pair: MacPair, model: String, effort: String?, rules: String) async {
+    static func warm(_ pair: MacPair, model: String, effort: String?, fast: Bool = false, rules: String) async {
         do {
             let accounts = MacAccounts.saved.chosen
             for attempt in 0..<2 {
                 let (mux, reused) = try await acquire(pair)
                 do {
-                    let stream = mux.openStream(kind: "warm", turn: nil, model: model, effort: effort, accounts: accounts, rules: rules, firstTimeout: 6, nextTimeout: 6)
+                    let stream = mux.openStream(kind: "warm", turn: nil, model: model, effort: effort, fast: fast, accounts: accounts, rules: rules, firstTimeout: 6, nextTimeout: 6)
                     for try await answer in stream {
                         lastWay.withLock { $0 = mux.way }
                         if answer == .done { return }
@@ -365,7 +367,7 @@ enum MacLink {
         } catch {}
     }
 
-    static func ask(_ pair: MacPair, kind: String, _ turn: ModelTurn?, model: String, effort: String?) -> AsyncThrowingStream<MacSeal.Answer, Error> {
+    static func ask(_ pair: MacPair, kind: String, _ turn: ModelTurn?, model: String, effort: String?, fast: Bool = false) -> AsyncThrowingStream<MacSeal.Answer, Error> {
         AsyncThrowingStream { feed in
             let work = Task {
                 do {
@@ -388,7 +390,7 @@ enum MacLink {
                         try Task.checkCancellation()
                         var received = 0
                         do {
-                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, accounts: accounts, rules: nil, firstTimeout: firstTimeout, nextTimeout: nextTimeout)
+                            let stream = mux.openStream(kind: kind, turn: turn, model: model, effort: effort, fast: fast, accounts: accounts, rules: nil, firstTimeout: firstTimeout, nextTimeout: nextTimeout)
                             for try await answer in stream {
                                 received += 1
                                 lastWay.withLock { $0 = mux.way }
@@ -502,7 +504,7 @@ private final class MacMux: @unchecked Sendable {
 
     func openStream(
         kind: String, turn: ModelTurn?, model: String, effort: String?,
-        accounts: [String: String], rules: String?,
+        fast: Bool = false, accounts: [String: String], rules: String?,
         firstTimeout: Double, nextTimeout: Double
     ) -> AsyncThrowingStream<MacSeal.Answer, Error> {
         AsyncThrowingStream { feed in
@@ -518,7 +520,7 @@ private final class MacMux: @unchecked Sendable {
                 }
                 guard open else { return nil }
                 do {
-                    let built = try MacSeal.binaryQuestion(kind, turn, model: model, effort: effort, accounts: accounts, key: pair.key, streamId: sid, rules: rules)
+                    let built = try MacSeal.binaryQuestion(kind, turn, model: model, effort: effort, fast: fast, accounts: accounts, key: pair.key, streamId: sid, rules: rules)
                     let slot = StreamSlot(id: built.id, streamId: sid, feed: feed, nextTimeout: nextTimeout)
                     let inserted: Bool = state.withLock { s in
                         guard !s.closed && line.isOpen else { return false }

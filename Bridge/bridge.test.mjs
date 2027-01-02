@@ -26,7 +26,7 @@ const unixOnly = { skip: process.platform === 'win32' && 'the stand-in programs 
 const key = Buffer.alloc(32, 5);
 const question = (more = {}, id = randomUUID()) => ({ kind: 'plan', id, at: Math.floor(Date.now() / 1000), model: 'fake:one', rules: 'r', messages: [{ owner: true, text: 'hi' }], ...more });
 const engines = {
-  fake: { async *plan({ model, harder }) { if (harder) yield "raised"; if (model === 'broke') throw new Error('allowance'); if (model === 'odd') throw new Error('a private sentence'); yield 'a'; yield 'b'; }, choices: async () => [{ id: 'one', name: 'One', efforts: ['low'] }] },
+  fake: { async *plan({ model, harder, fast }) { if (harder) yield "raised"; if (fast) yield "fast"; if (model === 'broke') throw new Error('allowance'); if (model === 'odd') throw new Error('a private sentence'); yield 'a'; yield 'b'; }, choices: async () => [{ id: 'one', name: 'One', efforts: ['low'] }] },
   slow: { async *plan(_, signal) { yield 'x'; await new Promise(go => signal.addEventListener('abort', go)); engines.stopped = true; } },
 };
 async function ask(port, line, id, own = key) {
@@ -67,6 +67,8 @@ test('the bridge answers its phone and nobody else', { timeout: 10_000 }, async 
   await new Promise(go => server.once('listening', go));
   const { port } = server.address(), send = (body, k = key) => ask(port, close(Buffer.from(JSON.stringify(body)), k, 'ask'), body.id);
   assert.equal((await send(question({ harder: true })))[0].text, 'raised');
+  assert.equal((await send(question({ fast: true })))[0].text, 'fast');
+  assert.deepEqual(await send(question({ fast: 'yes' })), [{ error: 'model' }]);
   assert.deepEqual(await send(question()), [{ text: 'a' }, { text: 'b' }, { done: true }]);
   assert.deepEqual(await send(question({ kind: 'models' })), [{ models: ['fake:one'], choices: [{ maker: 'fake', id: 'fake:one', name: 'One', efforts: ['low'] }] }, { done: true }]);
   assert.deepEqual(await send(question({ model: 'fake:broke' })), [{ error: 'allowance' }]);
@@ -136,7 +138,11 @@ test('persistent keep-alive connections, warm pre-warming, and replay protection
   const w = question({ kind: 'warm', model: 'fake:one', effort: 'low', rules: 'SYS', accounts: { fake: 'work' } });
   delete w.messages;
   assert.deepEqual(await sendKeep(w), [{ done: true }]);
-  assert.deepEqual(warmed, [{ account: 'work', rules: 'SYS', model: 'one', effort: 'low' }]);
+  assert.deepEqual(warmed, [{ account: 'work', rules: 'SYS', model: 'one', effort: 'low', fast: false }]);
+  const wf = question({ kind: 'warm', model: 'fake:one', effort: 'low', fast: true, rules: 'SYS', accounts: { fake: 'work' } });
+  delete wf.messages;
+  assert.deepEqual(await sendKeep(wf), [{ done: true }]);
+  assert.equal(warmed.at(-1).fast, true);
 
   // 2. Two sequential plan requests over the SAME TCP socket, carrying session IDs.
   const q1 = question({ session: 'sess-1', messages: [{ owner: true, text: 'first' }] });
@@ -489,21 +495,71 @@ test('an answer ends with the step the phone stops at', () => {
   const next = [{ owner: true, text: 'a' }, { owner: false, text: plan }, { owner: true, text: 'b' }];
   assert.ok(isContinuation([{ owner: true, text: 'a' }], 'Sure:\n' + plan, next), 'a sentence around the steps is not kept by the phone');
 });
-test('Codex plans on the Fast tier with Sol and Astra, and at the usual speed if that is turned down', { timeout: 10_000 }, async t => {
+test('Codex uses Normal by default, Fast tier when asked, and falls back if turned down', { timeout: 10_000 }, async t => {
   const asked = [];
   const codex = new Codex(); t.after(() => codex.close());
   codex.start = async () => {};
-  let refuse = false;
+  let refuse = false, nextId = 1;
   codex.call = async (method, params) => {
-    asked.push(params.serviceTier);
-    if (refuse && params.serviceTier) throw new Error('service');
-    return { thread: { id: 'th' } };
+    if (method === 'thread/start') {
+      asked.push(params.serviceTier);
+      if (refuse && params.serviceTier) throw new Error('service');
+      return { thread: { id: 'th-' + nextId++ } };
+    }
+    return {};
   };
-  await codex.newThread('gpt-6.3-astra', 'R'); await codex.newThread('gpt-6.2-sol', 'R'); await codex.newThread('gpt-6-luna', 'R');
-  assert.deepEqual(asked.splice(0), ['priority', 'priority', undefined]);
+  await codex.newThread('gpt-6.3-astra', 'R');
+  await codex.newThread('gpt-6.3-astra', 'R', false);
+  await codex.newThread('gpt-6.3-astra', 'R', true);
+  await codex.newThread('gpt-6-luna', 'R', true);
+  assert.deepEqual(asked.splice(0), [undefined, undefined, 'priority', 'priority']);
   refuse = true;
-  assert.equal(await codex.newThread('gpt-6.2-sol', 'R'), 'th');
-  assert.deepEqual(asked, ['priority', undefined]);
+  assert.equal(await codex.newThread('gpt-6.2-sol', 'R', true), 'th-5');
+  assert.deepEqual(asked.splice(0), ['priority', undefined]);
+  refuse = false;
+  // Warm spares stay separated between normal and fast tiers.
+  codex.warm({ rules: 'R', model: 'gpt-6.3-astra', fast: false });
+  codex.warm({ rules: 'R', model: 'gpt-6.3-astra', fast: true });
+  await Promise.all(codex.spares.map(s => s.promise));
+  assert.deepEqual(asked.splice(0), [undefined, undefined, 'priority', 'priority']);
+  const fastId = await codex.takeSpare('gpt-6.3-astra', 'R', true);
+  const normalId = await codex.takeSpare('gpt-6.3-astra', 'R', false);
+  assert.notEqual(fastId, normalId);
+});
+
+test('Claude Code fast mode passes --settings only when asked, isolates sessions, and falls back on fast-mode errors', { ...unixOnly, timeout: 10_000 }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-fast-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = makeFakeBin(dir, 'claude', `
+    import { createInterface } from 'node:readline';
+    const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
+    const idx = process.argv.indexOf('--settings');
+    const fast = idx >= 0 && process.argv[idx + 1]?.includes('"fastMode":true');
+    createInterface({ input: process.stdin }).on('line', line => {
+      if (fast && line.includes('REFUSE_FAST')) {
+        out({ type: 'result', is_error: true, subtype: 'error', result: 'Fast mode requires extra usage' });
+        return;
+      }
+      const mode = fast ? 'fast' : 'normal';
+      out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '{"do":"answer","text":"' + mode + ':' + process.pid + '"}' } } });
+      out({ type: 'result', subtype: 'success' });
+    });`);
+  const claude = new Claude({ command: bin }); t.after(() => claude.close());
+  const run = async (messages, opts = {}) => {
+    let text = '';
+    for await (const chunk of claude.plan({ rules: 'R', model: 'fable', session: 's', messages, ...opts }, new AbortController().signal)) text += chunk;
+    return JSON.parse(text).text;
+  };
+  const m1 = [{ owner: true, text: 'one' }];
+  const r1 = await run(m1, { fast: false });
+  assert.ok(r1.startsWith('normal:'), r1);
+  // Switching to fast on the same session must not reuse the normal process.
+  const m2 = [...m1, { owner: false, text: `{"do":"answer","text":"${r1}"}` }, { owner: true, text: 'two' }];
+  const r2 = await run(m2, { fast: true });
+  assert.ok(r2.startsWith('fast:'), r2);
+  assert.notEqual(r1.split(':')[1], r2.split(':')[1]);
+  // Fast-mode refusal before output retries once at normal speed.
+  const r3 = await run([{ owner: true, text: 'REFUSE_FAST' }], { fast: true, session: 's2' });
+  assert.ok(r3.startsWith('normal:'), r3);
 });
 
 test('Codex runs without the tool servers of its owner', t => {
@@ -572,13 +628,15 @@ test('hanging up at the last step keeps the call, hanging up before it does not'
 test('Claude Code lists its own versions', { ...unixOnly, timeout: 10_000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'claude-list-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const models = [{ value: 'default', displayName: 'Default' }, { value: 'opus', displayName: 'Opus 5.6', supportsEffort: true, supportedEffortLevels: ['low', 'max'] },
-    { value: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsEffort: true, supportedEffortLevels: ['low'] }, { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5' }, { value: '--bad; x' }];
+    { value: 'claude-opus-5-5', displayName: 'Opus 5.5', supportsEffort: true, supportedEffortLevels: ['low'], supportsFastMode: true }, { value: 'claude-haiku-4-5', displayName: 'Haiku 4.5' }, { value: '--bad; x' }];
   const talks = makeFakeBin(dir, 'talks', `process.stdin.once('data', () => console.log(JSON.stringify({ type: 'control_response', response: { response: { models: ${JSON.stringify(models)} } } })));`);
-  const want = [{ id: 'opus', name: 'Opus 5.6', efforts: ['low', 'max'] }, { id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low'] }, { id: 'claude-haiku-4-5', name: 'Haiku 4.5', efforts: [] }];
+  const want = [{ id: 'opus', name: 'Opus 5.6', efforts: ['low', 'max'] }, { id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low'], fast: true }, { id: 'claude-haiku-4-5', name: 'Haiku 4.5', efforts: [] }];
   assert.deepEqual(await new Claude({ command: talks }).choices(), want);
   assert.deepEqual(named(undefined), []);
   const old = await new Claude({ command: makeFakeBin(dir, 'old', 'process.exit(1)') }).choices();
   assert.deepEqual(old.map(m => m.id), ['opus', 'sonnet', 'fable', 'haiku'], 'an older one still gets the short names');
+  assert.equal(old.find(m => m.id === 'fable')?.fast, true);
+  assert.equal(old.find(m => m.id === 'sonnet')?.fast, undefined);
   await assert.rejects(new Claude({ command: join(dir, 'missing') }).choices());
 });
 
@@ -587,23 +645,24 @@ test('the newest Codex on the Mac is used, and an update is picked up', { ...uni
   const fake = (name, version) => makeFakeBin(dir, name, `
     if (process.argv[2] === '--version') { console.log('codex-cli ${version}'); process.exit(); }
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => { const { id, method } = JSON.parse(line);
-      if (id) console.log(JSON.stringify({ id, result: method === 'model/list' ? { data: [{ model: 'v${version}', inputModalities: ['image'] }] } : {} })); });`);
+      if (id) console.log(JSON.stringify({ id, result: method === 'model/list' ? { data: [{ model: 'v${version}', inputModalities: ['image'], serviceTiers: [{ id: 'priority', name: 'Fast' }] }] } : {} })); });`);
   const files = [fake('a', '0.163.0'), fake('b', '0.179.0'), fake('c', '0.99.9'), makeFakeBin(dir, 'broken', 'process.exit(1)'), join(dir, 'missing')];
   assert.equal(newest(files).command, files[1], 'numbers, not letters, and a broken one is passed over');
   assert.equal(newest([]).command, 'codex');
   const home = join(dir, 'home'); mkdirSync(home);
   const codex = new Codex({ home, find: () => newest(files) }); t.after(() => codex.close());
-  const first = async () => (await codex.choices())[0].id;
-  assert.equal(await first(), 'v0.179.0');
+  const first = async () => (await codex.choices())[0];
+  assert.equal((await first()).id, 'v0.179.0');
+  assert.equal((await first()).fast, true);
   await codex.start(); const child = codex.child;
   await first(); assert.equal(codex.child, child, 'kept while nothing changed');
   files.push(fake('d', '1.0.0'));
   codex.turns.set('busy', { end() {} }); await first(); assert.equal(codex.child, child, 'not in the middle of a plan');
   codex.turns.clear();
-  assert.equal(await first(), 'v1.0.0'); assert.equal(codex.child, null);
+  assert.equal((await first()).id, 'v1.0.0'); assert.equal(codex.child, null);
   await codex.start(); assert.equal(codex.using.command, files.at(-1));
   files.push(makeFakeBin(dir, 'e', `if (process.argv[2] === '--version') console.log('codex-cli 2.0.0'); else process.exit(1);`));
-  assert.equal(await first(), 'v1.0.0', 'one that will not start gives way');
+  assert.equal((await first()).id, 'v1.0.0', 'one that will not start gives way');
 });
 
 test('Codex gets its models without their tools, and does without the list if it is turned down', { ...unixOnly, timeout: 10_000 }, async t => {

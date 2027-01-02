@@ -14,6 +14,7 @@ struct SettingsView: View {
 
     @AppStorage("model") private var selectedModel = ""
     @AppStorage("effort") private var selectedEffort = MacBrain.defaultEffort
+    @AppStorage("fast") private var fastMode = MacBrain.defaultFast
     @AppStorage("speak") private var speakReplies = true
 
     @Bindable private var voices = VoiceStore.shared
@@ -174,6 +175,30 @@ struct SettingsView: View {
                                 ForEach(choice.efforts, id: \.self) { level in
                                     Text(ModelChoice.level(level)).tag(level)
                                 }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 160, alignment: .trailing)
+                        }
+                    }
+
+                    if let choice = currentChoice, choice.fast {
+                        Rectangle()
+                            .fill(MacFlightPalette.ink.opacity(0.10))
+                            .frame(height: 1)
+                            .padding(.vertical, 10)
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Mode")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(MacFlightPalette.ink)
+                                Text("Fast answers sooner and may use more allowance.")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(MacFlightPalette.detail)
+                            }
+                            Spacer()
+                            Picker("Mode", selection: $fastMode) {
+                                Text(ModelChoice.speed(false)).tag(false)
+                                Text(ModelChoice.speed(true)).tag(true)
                             }
                             .labelsHidden()
                             .frame(maxWidth: 160, alignment: .trailing)
@@ -349,8 +374,13 @@ struct SettingsView: View {
             await reloadModels()
         }
         .onChange(of: selectedModel) { _, _ in
-            if let choice = currentChoice, !selectedEffort.isEmpty, !choice.efforts.contains(selectedEffort) {
-                selectedEffort = ""
+            if let choice = currentChoice {
+                if !selectedEffort.isEmpty, !choice.efforts.contains(selectedEffort) {
+                    selectedEffort = ""
+                }
+                if fastMode && !choice.fast {
+                    fastMode = false
+                }
             }
         }
     }
@@ -452,6 +482,9 @@ struct SettingsView: View {
         loadingModels = false
         if selectedModel.isEmpty, let first = list.first {
             selectedModel = first.id
+        }
+        if let choice = currentChoice, fastMode && !choice.fast {
+            fastMode = false
         }
     }
 

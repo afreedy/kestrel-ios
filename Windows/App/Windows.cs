@@ -161,6 +161,7 @@ sealed class SettingsWindow : PaperWindow
         if (mine != asked) return;
         loading = false;
         App.Settle(settings, choices, accounts);
+        if (choices.FirstOrDefault(c => c.Id == settings.Model) is { Fast: false } && settings.Fast) settings.Fast = false;
         Ai();
     }
     void Ai()
@@ -170,7 +171,7 @@ sealed class SettingsWindow : PaperWindow
         {
             var all = choices.Select(c => (c.Id, c.Maker.Length > 0 && !c.Name.Contains(c.Maker, StringComparison.OrdinalIgnoreCase) ? $"{c.Name} · {c.Maker}" : c.Name)).ToList();
             if (choices.All(c => c.Id != settings.Model)) all.Insert(0, (settings.Model, "Not available now"));
-            row.Side.Content = Pick("Model", all, settings.Model, 230, id => { settings.Model = id; if (choices.FirstOrDefault(c => c.Id == id) is { } c && settings.Effort.Length > 0 && !c.Efforts.Contains(settings.Effort)) settings.Effort = ""; Dispatcher.BeginInvoke(Ai); });
+            row.Side.Content = Pick("Model", all, settings.Model, 230, id => { settings.Model = id; if (choices.FirstOrDefault(c => c.Id == id) is { } c) { if (settings.Effort.Length > 0 && !c.Efforts.Contains(settings.Effort)) settings.Effort = ""; if (settings.Fast && !c.Fast) settings.Fast = false; } Dispatcher.BeginInvoke(Ai); });
         }
         else { var b = Kit.Quiet(loading ? "Loading…" : "Refresh", Load); b.IsEnabled = !loading; row.Side.Content = b; }
         foreach (var group in accounts.GroupBy(a => a.Maker))
@@ -181,10 +182,16 @@ sealed class SettingsWindow : PaperWindow
             var service = group.First().Service; ai.Children.Add(Line()); var r = Row($"{service} account", one is null ? "The one you picked is signed out." : one.Email.Length > 0 ? one.Email : $"Used for {service} models."); if (one is null) r.Note.Foreground = Kit.Brush(Kit.Danger); ai.Children.Add(r.Row);
             r.Side.Content = Pick($"{service} account", group.Select(a => (a.Id, a.Plan.Length > 0 ? $"{a.Name} · {a.Plan}" : a.Name)), one?.Id ?? "", 230, id => { settings.UseAccount(group.Key, id); Switched(group.Key); });
         }
-        if (choices.FirstOrDefault(c => c.Id == settings.Model) is { Efforts.Count: > 0 } now)
+        var current = choices.FirstOrDefault(c => c.Id == settings.Model);
+        if (current is { Efforts.Count: > 0 })
         {
             ai.Children.Add(Line()); var r = Row("Thinking effort", "Lower is faster for quick actions."); ai.Children.Add(r.Row);
-            r.Side.Content = Pick("Thinking effort", now.Efforts.Prepend("").Select(e => (e, ModelChoice.Level(e))), settings.Effort, 160, e => settings.Effort = e);
+            r.Side.Content = Pick("Thinking effort", current.Efforts.Prepend("").Select(e => (e, ModelChoice.Level(e))), settings.Effort, 160, e => settings.Effort = e);
+        }
+        if (current is { Fast: true })
+        {
+            ai.Children.Add(Line()); var r = Row("Mode", "Fast answers sooner and may use more allowance."); ai.Children.Add(r.Row);
+            r.Side.Content = Pick("Mode", [("normal", ModelChoice.Speed(false)), ("fast", ModelChoice.Speed(true))], settings.Fast ? "fast" : "normal", 160, m => settings.Fast = m == "fast");
         }
     }
     /// <summary>Another plan can come with other models.</summary>
@@ -193,6 +200,7 @@ sealed class SettingsWindow : PaperWindow
         int mine = ++asked; Dispatcher.InvokeAsync(Ai).GetAwaiter();
         try { var list = await brain.ModelsAsync(); if (mine != asked) return; choices = list; } catch (Exception e) when (e is BrainFault or OperationCanceledException) { return; }
         if (settings.Model.StartsWith(maker + ":") && choices.All(c => c.Id != settings.Model) && choices.FirstOrDefault(c => c.Id.StartsWith(maker + ":")) is { } first) settings.Model = first.Id;
+        if (choices.FirstOrDefault(c => c.Id == settings.Model) is { Fast: false } && settings.Fast) settings.Fast = false;
         Ai();
     }
 

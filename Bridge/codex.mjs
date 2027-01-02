@@ -64,9 +64,6 @@ export const brief = text => { const lines = text.startsWith('What happened:') ?
 export const lump = (size, wait, writing) => size < 300 ? null : wait > 1_000 && writing < 200;
 const POOL = 2, MAX_SESSIONS = 4, SESSION_TTL = 5 * 60_000;
 
-/** Models worth Codex's Fast tier: first step about a third sooner, for more of the allowance. Luna gained nothing. */
-const quick = /-(sol|astra)$/;
-
 export class Codex {
   next = 1; waiting = new Map(); turns = new Map(); spares = []; sessions = new Map(); closed = false; lumps = false;
   /** `home` is the folder of another account. Without it, the usual one. */
@@ -148,7 +145,7 @@ export class Codex {
   unsubscribe(threadId) {
     if (this.child && threadId) this.call('thread/unsubscribe', { threadId }).catch(() => {});
   }
-  async newThread(model, rules) {
+  async newThread(model, rules, fast = false) {
     await this.start();
     const start = tier => this.call('thread/start', {
       ...tier,
@@ -160,12 +157,12 @@ export class Codex {
       baseInstructions: rules + '\n\n' + alone,
     });
     // An account or an older Codex may turn Fast down. The usual speed is still an answer.
-    const { thread } = quick.test(model) ? await start({ serviceTier: 'priority' }).catch(() => start()) : await start();
+    const { thread } = fast ? await start({ serviceTier: 'priority' }).catch(() => start()) : await start();
     return thread.id;
   }
-  refill(model, rules) {
+  refill(model, rules, fast = false) {
     if (this.closed || !model) return;
-    const key = JSON.stringify([model, rules]);
+    const key = JSON.stringify([model, rules, Boolean(fast)]);
     const active = [];
     const others = [];
     let secondaryKey = null;
@@ -180,20 +177,20 @@ export class Codex {
       }
     }
     while (active.length < POOL) {
-      const promise = this.newThread(model, rules);
+      const promise = this.newThread(model, rules, Boolean(fast));
       promise.catch(() => {});
       active.push({ key, promise });
     }
     this.spares = [...active, ...others];
   }
   /** Pre-boot app-server and keep two spare threads ready for zero-latency turn/start. */
-  warm({ rules = '', model } = {}) {
+  warm({ rules = '', model, fast = false } = {}) {
     if (this.closed) return;
     this.start().catch(() => {});
-    if (model) this.refill(model, rules);
+    if (model) this.refill(model, rules, Boolean(fast));
   }
-  async takeSpare(model, rules) {
-    const key = JSON.stringify([model, rules]);
+  async takeSpare(model, rules, fast = false) {
+    const key = JSON.stringify([model, rules, Boolean(fast)]);
     let chosen = null;
     const kept = [];
     for (const s of this.spares) {
@@ -201,11 +198,11 @@ export class Codex {
       else kept.push(s);
     }
     this.spares = kept;
-    this.refill(model, rules);
+    this.refill(model, rules, Boolean(fast));
     if (chosen) {
       try { return await chosen.promise; } catch {}
     }
-    return this.newThread(model, rules);
+    return this.newThread(model, rules, Boolean(fast));
   }
   pruneSessions() {
     const now = Date.now();
@@ -233,16 +230,20 @@ export class Codex {
     try { await plain.start(); ({ data } = await plain.call('model/list', {})); } finally { plain.close(); }
     this.renew();
     const list = data.filter(m => m.inputModalities.includes('image'))
-      .map(m => ({ id: m.model, name: m.displayName ?? m.model, efforts: (m.supportedReasoningEfforts ?? []).map(e => e.reasoningEffort) }));
+      .map(m => {
+        const fast = Boolean(m.serviceTiers?.some(t => t.id === 'priority' || t.id === 'fast') || m.additionalSpeedTiers?.includes('fast'));
+        return { id: m.model, name: m.displayName ?? m.model, efforts: (m.supportedReasoningEfforts ?? []).map(e => e.reasoningEffort), ...(fast ? { fast: true } : {}) };
+      });
     this._choicesCache = { key: cacheKey, at: Date.now(), list };
     return list;
   }
-  async *plan({ rules, messages, model, effort, session, harder }, signal) {
+  async *plan({ rules, messages, model, effort, session, harder, fast = false }, signal) {
     await this.start();
     if (signal.aborted) return;
     this.pruneSessions();
 
-    const key = JSON.stringify([model, rules]), eff = effort ?? null;
+    const quickTier = Boolean(fast);
+    const key = JSON.stringify([model, rules, quickTier]), eff = effort ?? null;
     // turn/start persists the override. Key reuse on the owner's setting,
     // and explicitly send that setting again on the next ordinary turn.
     if (harder) effort = await raised(effort, async () => {
@@ -259,8 +260,8 @@ export class Codex {
     if (signal.aborted) return;
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const threadId = reuse ? prev.threadId : await this.takeSpare(model, rules);
-      if (reuse) this.refill(model, rules);
+      const threadId = reuse ? prev.threadId : await this.takeSpare(model, rules, quickTier);
+      if (reuse) this.refill(model, rules, quickTier);
       if (signal.aborted) {
         if (!reuse && this.child && !this.closed && this.spares.length < POOL) this.spares.push({ key, promise: Promise.resolve(threadId) });
         else this.unsubscribe(threadId);
