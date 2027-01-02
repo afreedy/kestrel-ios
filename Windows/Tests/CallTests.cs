@@ -197,7 +197,7 @@ public class CallTests
     });
     [Fact] public void WhatWasTypedReplacesTheStepThatWaitedForIt() => Pump.Run(async () =>
     {
-        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}", "{\"do\":\"done\",\"text\":\"The other one.\"}"); s.Body.Do = (_, _) => { if (s.Body.Ran.Count == 1) s.Call.Composing = true; return Task.FromResult(Outcome.Did("")); };
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}", "{\"do\":\"answer\",\"text\":\"The other one.\"}"); s.Body.Do = (_, _) => { if (s.Body.Ran.Count == 1) s.Call.Composing = true; return Task.FromResult(Outcome.Did("")); };
         await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.Body.Ran.Count == 1);
         s.Call.Say("no, the other one"); s.Call.Composing = false; await Until(() => s.State.Reply == "The other one."); Assert.Single(s.Body.Ran);
     });
