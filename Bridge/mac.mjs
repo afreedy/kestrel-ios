@@ -290,17 +290,17 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
         const raw = String(ask.model ?? '');
         if (raw) {
           const [name, ...model] = raw.split(':'), engine = Object.hasOwn(engines, name) ? engines[name] : null;
-          if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort))) throw new Error('model');
+          if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !(ask.fast == null || typeof ask.fast === 'boolean')) throw new Error('model');
           const id = account(name);
           const target = typeof engine.engine === 'function' ? await engine.engine(id) : engine;
-          target.warm?.({ rules: String(ask.rules ?? ''), model: model.join(':'), effort: ask.effort });
+          target.warm?.({ rules: String(ask.rules ?? ''), model: model.join(':'), effort: ask.effort, fast: ask.fast === true });
         }
       } else if (ask.kind === 'plan') {
         const [name, ...model] = String(ask.model).split(':'), engine = Object.hasOwn(engines, name) ? engines[name] : null;
-        if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !Array.isArray(ask.messages) || !ask.messages.length || !(ask.session == null || (typeof ask.session === 'string' && /^[\w-]{1,64}$/.test(ask.session)))) throw new Error('model');
+        if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !(ask.fast == null || typeof ask.fast === 'boolean') || !Array.isArray(ask.messages) || !ask.messages.length || !(ask.session == null || (typeof ask.session === 'string' && /^[\w-]{1,64}$/.test(ask.session)))) throw new Error('model');
         planned = Date.now(); used();
         if (who.kind !== 'main') handoff?.deviceActive(who.id ?? who.kind);
-        for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model: model.join(':'), effort: ask.effort, account: account(name), session: ask.session, harder: ask.harder === true }, signal)) {
+        for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model: model.join(':'), effort: ask.effort, account: account(name), session: ask.session, harder: ask.harder === true, fast: ask.fast === true }, signal)) {
           if (signal.aborted) break;
           first ||= Date.now() - start;
           say({ text });

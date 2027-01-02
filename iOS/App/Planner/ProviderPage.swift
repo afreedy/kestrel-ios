@@ -11,7 +11,10 @@ struct ProviderSections: View {
 
     var body: some View {
         if ProviderDesk.ready(book.chosen) {
-            FlightSection(title: "Model", footer: "Less thinking means quicker steps.") {
+            let known = ModelChoice.known(book.chosen)
+            let chosenModel = known.first { $0.id == book[book.chosen].model }
+            let showsFast = chosenModel?.fast ?? (book[book.chosen].model.isEmpty ? known.first?.fast ?? book.chosen.supportsFast : book.chosen.supportsFast)
+            FlightSection(title: "Model", footer: showsFast ? "Less thinking means quicker steps. Fast mode answers sooner and may use more allowance." : "Less thinking means quicker steps.") {
                 ModelRows(kind: book.chosen, setup: $book[book.chosen]).padding(.vertical, 6)
             }
             .id("\(book.chosen) \(accounts.chosen)")
@@ -82,6 +85,7 @@ private struct ModelRows: View {
     private var chosen: ModelChoice? { list.first { $0.id == setup.model } }
     private var makers: [String] { list.reduce(into: []) { if !$0.contains($1.maker) { $0.append($1.maker) } } }
     private var efforts: [String] { chosen?.efforts ?? ["low", "medium", "high"] }
+    private var canFast: Bool { chosen?.fast ?? (setup.model.isEmpty ? list.first?.fast ?? kind.supportsFast : kind.supportsFast) }
 
     var body: some View {
         LabeledContent("Model") {
@@ -106,14 +110,28 @@ private struct ModelRows: View {
         }
         .frame(minHeight: 44)
         .onChange(of: setup.model) {
-            // A level the new model doesn't have would be refused.
+            // A level or mode the new model doesn't have would be refused.
             if let efforts = chosen?.efforts, let effort = setup.effort, !efforts.contains(effort) { setup.effort = efforts.first }
+            if let chosen, !chosen.fast, setup.fast { setup.fast = false }
         }
         .task {
             list = ModelChoice.known(kind)
             asking = true
             list = await ProviderDesk.models(kind)
+            if let chosen, !chosen.fast, setup.fast { setup.fast = false }
             asking = false
+        }
+        if canFast {
+            LabeledContent("Mode") {
+                Menu {
+                    Picker("Mode", selection: $setup.fast) {
+                        Text(ModelChoice.speed(false)).tag(false)
+                        Text(ModelChoice.speed(true)).tag(true)
+                    }
+                } label: { value(ModelChoice.speed(setup.fast)) }
+                    .accessibilityIdentifier("model.speed")
+            }
+            .frame(minHeight: 44)
         }
         if asking, list.isEmpty { ProgressView().frame(maxWidth: .infinity) }
     }

@@ -137,7 +137,7 @@ import Foundation
         let available = await brain.models()
         let modelsMS = Int((ProcessInfo.processInfo.systemUptime - modelsStart) * 1000)
         print("Bridge models (\(modelsMS) ms): \(available.map(\.id).prefix(8).joined(separator: ", ")) (total \(available.count))")
-        print("Using model=\(brain.model) effort=\(brain.effort ?? "default")")
+        print("Using model=\(brain.model) effort=\(brain.effort ?? "default") fast=\(brain.fast)")
 
         let rules = MacPrompt.rules()
         let warmStart = ProcessInfo.processInfo.systemUptime

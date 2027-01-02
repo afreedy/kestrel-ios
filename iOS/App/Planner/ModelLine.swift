@@ -12,6 +12,8 @@ import Foundation
     }()
     /// Services that turned down how long to think. They are asked without it.
     private var plain = Set<ProviderKind>()
+    /// Services that turned down fast mode. They are asked at normal speed.
+    private var normalSpeed = Set<ProviderKind>()
     /// Out of allowance or signed out for this call.
     private var spent = Set<ProviderKind>()
     /// Stable per-call session ID for multi-turn bridge thread reuse and OpenAI prompt caching.
@@ -42,9 +44,10 @@ import Foundation
             let kind = order.first ?? book.chosen
             var setup = book[kind]
             if plain.contains(kind) { setup.effort = nil }
+            if normalSpeed.contains(kind) { setup.fast = false }
             if kind == .mac {
                 guard let pair = MacPair.saved else { return }
-                await MacLink.warm(pair, model: setup.model, effort: setup.effort, rules: rules ?? PlanPrompt.rules())
+                await MacLink.warm(pair, model: setup.model, effort: setup.effort, fast: setup.fast, rules: rules ?? PlanPrompt.rules())
                 return
             }
             if setup.model.isEmpty, resolvedModels[kind] == nil {
@@ -82,6 +85,7 @@ import Foundation
                             if notes.count > 40 { notes.removeFirst(20) }
                             if began { feed.finish(throwing: last); return }
                             tries += 1
+                            if fault.kind == .request, book[kind].fast, normalSpeed.insert(kind).inserted { continue }
                             if fault.kind == .request, book[kind].effort != nil, plain.insert(kind).inserted { continue }
                             if [.key, .allowance].contains(fault.kind) { spent.insert(kind) }
                             // Without another service, a busy one is worth a second try.
@@ -102,9 +106,10 @@ import Foundation
     private func stream(_ kind: ProviderKind, _ turn: ModelTurn) async throws -> AsyncThrowingStream<String, Error> {
         var setup = book[kind]
         if plain.contains(kind) { setup.effort = nil }
+        if normalSpeed.contains(kind) { setup.fast = false }
         if kind == .mac {
             guard let pair = MacPair.saved else { throw ProviderFault(kind: .key, code: "mac-unpaired") }
-            let answers = MacLink.ask(pair, kind: "plan", turn, model: setup.model, effort: setup.effort)
+            let answers = MacLink.ask(pair, kind: "plan", turn, model: setup.model, effort: setup.effort, fast: setup.fast)
             return AsyncThrowingStream { feed in
                 let work = Task {
                     do { for try await answer in answers { if case .text(let text) = answer { feed.yield(text) } }; feed.finish() } catch { feed.finish(throwing: error) }

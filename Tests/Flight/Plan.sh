@@ -28,7 +28,7 @@ if command -v node >/dev/null; then
     grep '^ASK ' "$work/out" | cut -c5- | node --input-type=module -e '
         import { Door } from "./Bridge/seal.mjs"; import { readFileSync } from "node:fs"; import assert from "node:assert";
         const line = readFileSync(0, "utf8").trim(), door = new Door(Buffer.alloc(32, 7)), ask = door.read(line);
-        assert.equal(ask.harder, true); assert.equal(ask.messages[0].text, "héllo"); assert.equal(ask.model, "claude:sonnet"); assert.throws(() => door.read(line));'
+        assert.equal(ask.harder, true); assert.equal(ask.fast, true); assert.equal(ask.messages[0].text, "héllo"); assert.equal(ask.model, "claude:sonnet"); assert.throws(() => door.read(line));'
     grep '^BINASK ' "$work/out" | cut -c8- | node --input-type=module -e '
         import { Door, FRAME_MAGIC, FRAME_REQUEST, FRAME_HEADER_LEN } from "./Bridge/seal.mjs"; import { readFileSync } from "node:fs"; import assert from "node:assert";
         const raw = Buffer.from(readFileSync(0, "utf8").trim(), "hex");
@@ -36,7 +36,7 @@ if command -v node >/dev/null; then
         const sid = raw.readUInt32BE(2), len = raw.readUInt32BE(6);
         assert.equal(sid, 7); assert.equal(len, raw.length - FRAME_HEADER_LEN);
         const door = new Door(Buffer.alloc(32, 7)), ask = door.readBinary(raw.subarray(FRAME_HEADER_LEN), sid);
-        assert.equal(ask.harder, true); assert.equal(ask.messages[0].text, "héllo");
+        assert.equal(ask.harder, true); assert.equal(ask.fast, true); assert.equal(ask.messages[0].text, "héllo");
         assert.ok(Buffer.isBuffer(ask.messages[0].image));
         assert.deepEqual([...ask.messages[0].image], [0xff, 0xd8, 0xff, 0xe0]);
         assert.throws(() => door.readBinary(raw.subarray(FRAME_HEADER_LEN), sid));'

@@ -26,14 +26,15 @@ export class Claude {
   /** `config` is the folder of another account. Without it, the usual one. */
   constructor({ command = process.env.CLAUDE_BIN || 'claude', config } = {}) { this.command = command; this.config = config; }
 
-  start(rules, model, effort) {
+  start(rules, model, effort, fast = false) {
     const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
       '--model', model, '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt', rules];
     if (effort) args.push('--effort', effort);
+    if (fast) args.push('--settings', '{"fastMode":true}');
     const child = spawn(this.command, args, { cwd: tmpdir(), env: claudeEnv(this.config), stdio: ['pipe', 'pipe', 'ignore'] });
     const proc = {
       child,
-      for: JSON.stringify([rules, model, effort ?? null]),
+      for: JSON.stringify([rules, model, effort ?? null, Boolean(fast)]),
       alive: true,
       turn: null,
       draining: null,
@@ -56,7 +57,8 @@ export class Claude {
         if (inner?.type === 'content_block_delta' && inner.delta?.type === 'text_delta') proc.turn?.onText(inner.delta.text);
         if (inner?.type === 'message_stop') proc.turn?.onStop();
       } else if (event.type === 'result') {
-        const error = event.is_error || event.subtype !== 'success' ? new Error(reason(event.result ?? event.subtype)) : null;
+        const raw = event.result ?? event.subtype;
+        const error = event.is_error || event.subtype !== 'success' ? Object.assign(new Error(reason(raw)), { fast: Boolean(fast) && /fast[\s_-]*mode|extra[\s_-]*usage/i.test(String(raw ?? '')) }) : null;
         if (proc.turn) proc.turn.onResult(error);
         else if (proc.resolveDrain) { proc.resolveDrain(!error); proc.resolveDrain = null; proc.draining = null; }
       }
@@ -64,13 +66,15 @@ export class Claude {
     return proc;
   }
   /** Pre-warm two processes for the active rules/model while keeping one warm spare for a second device (e.g. Mac <-> iPhone handoff). */
-  warm({ rules, model, effort } = {}) {
+  warm({ rules, model, effort, fast = false } = {}) {
     if (this.closed || !rules || !model) return;
-    const wanted = JSON.stringify([rules, model, effort ?? null]);
-    this.refill(rules, model, effort, wanted);
+    const quick = Boolean(fast);
+    const wanted = JSON.stringify([rules, model, effort ?? null, quick]);
+    this.refill(rules, model, effort, quick, wanted);
   }
-  refill(rules, model, effort, wanted = JSON.stringify([rules, model, effort ?? null])) {
+  refill(rules, model, effort, fast = false, wanted = JSON.stringify([rules, model, effort ?? null, Boolean(fast)])) {
     if (this.closed || !rules || !model) return;
+    const quick = Boolean(fast);
     const active = [];
     const others = [];
     let secondaryKey = null;
@@ -85,11 +89,12 @@ export class Claude {
         p.kill();
       }
     }
-    while (active.length < POOL) active.push(this.start(rules, model, effort));
+    while (active.length < POOL) active.push(this.start(rules, model, effort, quick));
     this.spares = [...active, ...others];
   }
-  takeSpare(rules, model, effort) {
-    const wanted = JSON.stringify([rules, model, effort ?? null]);
+  takeSpare(rules, model, effort, fast = false) {
+    const quick = Boolean(fast);
+    const wanted = JSON.stringify([rules, model, effort ?? null, quick]);
     let chosen = null;
     const kept = [];
     for (const p of this.spares) {
@@ -98,8 +103,8 @@ export class Claude {
       else kept.push(p);
     }
     this.spares = kept;
-    chosen ??= this.start(rules, model, effort);
-    if (!this.closed) this.refill(rules, model, effort, wanted);
+    chosen ??= this.start(rules, model, effort, quick);
+    if (!this.closed) this.refill(rules, model, effort, quick, wanted);
     return chosen;
   }
   pruneSessions() {
@@ -118,7 +123,7 @@ export class Claude {
     if (this._choicesCache && Date.now() - this._choicesCache.at < 60_000) return this._choicesCache.list;
     const found = named(await this.ask());
     const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
-    const list = found.length ? found : [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['fable', 'Fable'], ['haiku', 'Haiku']].map(([id, name]) => ({ id, name, efforts }));
+    const list = found.length ? found : [['opus', 'Opus', false], ['sonnet', 'Sonnet', false], ['fable', 'Fable', true], ['haiku', 'Haiku', false]].map(([id, name, fast]) => ({ id, name, efforts, ...(fast ? { fast: true } : {}) }));
     this._choicesCache = { at: Date.now(), list, fallback: !found.length };
     return list;
   }
@@ -177,9 +182,10 @@ export class Claude {
       proc.turn = null;
     }
   }
-  async *plan({ rules, messages, model, effort, session, harder }, signal) {
+  async *plan({ rules, messages, model, effort, session, harder, fast = false }, signal) {
     if (signal.aborted) return;
-    const wanted = JSON.stringify([rules, model, effort ?? null]);
+    let quick = Boolean(fast);
+    let wanted = JSON.stringify([rules, model, effort ?? null, quick]);
     this.pruneSessions();
 
     const prev = session ? this.sessions.get(session) : null;
@@ -192,17 +198,37 @@ export class Claude {
       });
       if (signal.aborted || this.closed) return;
       if (level !== effort) {
-        const proc = this.start(rules, model, level);
+        let yielded = false;
+        const runHarder = async function*(self, useFast) {
+          const proc = self.start(rules, model, level, useFast);
+          try {
+            const gen = self.runTurn(proc, content(messages), signal, false);
+            let step;
+            while (!(step = await gen.next()).done) { yielded = true; yield step.value; }
+            return step.value.full;
+          } finally { proc.kill(); }
+        };
+        let full;
         try {
-          const { full } = yield* this.runTurn(proc, content(messages), signal, false);
-          if (prev && this.sessions.get(session) === prev && prev.for === wanted &&
-              isContinuation(prev.messages, prev.reply, messages) && full && !signal.aborted) {
-            prev.messages = stripImages(messages);
-            prev.pending = [...(prev.pending ?? []), prev.messages.at(-1), { owner: false, text: full }];
-            prev.reply = full;
-            prev.screen = null;
-          }
-        } finally { proc.kill(); }
+          const gen = runHarder(this, quick);
+          let step;
+          while (!(step = await gen.next()).done) yield step.value;
+          full = step.value;
+        } catch (error) {
+          if (quick && !yielded && !signal.aborted && error.fast) {
+            const gen = runHarder(this, false);
+            let step;
+            while (!(step = await gen.next()).done) yield step.value;
+            full = step.value;
+          } else throw error;
+        }
+        if (prev && this.sessions.get(session) === prev && prev.for === wanted &&
+            isContinuation(prev.messages, prev.reply, messages) && full && !signal.aborted) {
+          prev.messages = stripImages(messages);
+          prev.pending = [...(prev.pending ?? []), prev.messages.at(-1), { owner: false, text: full }];
+          prev.reply = full;
+          prev.screen = null;
+        }
         return;
       }
     }
@@ -225,11 +251,12 @@ export class Claude {
             this.sessions.set(session, { proc: prev.proc, for: wanted, messages: stripImages(messages), reply: full, screen: screen.id, at: Date.now() });
             this.pruneSessions();
           } else prev.proc.kill();
-          this.warm({ rules, model, effort });
+          this.warm({ rules, model, effort, fast: quick });
           return;
         } catch (error) {
           prev.proc.kill();
           if (yielded || signal.aborted) throw error;
+          if (quick && error.fast) { quick = false; wanted = JSON.stringify([rules, model, effort ?? null, false]); }
           // Reused process exited before emitting any token: transparently fall back to a warm spare.
         }
       } else {
@@ -237,21 +264,31 @@ export class Claude {
       }
     }
 
-    const proc = this.takeSpare(rules, model, effort);
-    const keepOpen = Boolean(session);
-    let kept = false;
-    try {
-      const gen = this.runTurn(proc, content(messages), signal, keepOpen);
-      let step;
-      while (!(step = await gen.next()).done) yield step.value;
-      const { full, reusable } = step.value;
-      if (reusable && session && !this.closed) {
-        this.sessions.set(session, { proc, for: wanted, messages: stripImages(messages), reply: full, screen: continuationScreen(messages.at(-1)).id, at: Date.now() });
-        this.pruneSessions();
-        kept = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const proc = this.takeSpare(rules, model, effort, quick);
+      const keepOpen = Boolean(session);
+      let kept = false, yielded = false;
+      try {
+        const gen = this.runTurn(proc, content(messages), signal, keepOpen);
+        let step;
+        while (!(step = await gen.next()).done) { yielded = true; yield step.value; }
+        const { full, reusable } = step.value;
+        if (reusable && session && !this.closed) {
+          this.sessions.set(session, { proc, for: wanted, messages: stripImages(messages), reply: full, screen: continuationScreen(messages.at(-1)).id, at: Date.now() });
+          this.pruneSessions();
+          kept = true;
+        }
+        return;
+      } catch (error) {
+        if (quick && !yielded && !signal.aborted && error.fast) {
+          quick = false;
+          wanted = JSON.stringify([rules, model, effort ?? null, false]);
+          continue;
+        }
+        throw error;
+      } finally {
+        if (!kept) proc.kill();
       }
-    } finally {
-      if (!kept) proc.kill();
     }
   }
   close() {
@@ -267,7 +304,7 @@ export class Claude {
 export function named(models) {
   if (!Array.isArray(models)) return [];
   return models.filter(m => m?.value && m.value !== 'default' && /^[\w.:-]+$/.test(m.value))
-    .map(m => ({ id: m.value, name: String(m.displayName || m.value), efforts: m.supportsEffort ? m.supportedEffortLevels ?? [] : [] }));
+    .map(m => ({ id: m.value, name: String(m.displayName || m.value), efforts: m.supportsEffort ? m.supportedEffortLevels ?? [] : [], ...(m.supportsFastMode ? { fast: true } : {}) }));
 }
 
 export function waitDrain(draining, signal) {

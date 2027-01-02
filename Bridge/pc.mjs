@@ -38,7 +38,7 @@ export function desk(engines, say, memory, sign, skills, peer) {
   const running = new Map();
   const pick = ask => {
     const [name, ...rest] = String(ask.model ?? '').split(':'), model = rest.join(':');
-    if (!Object.hasOwn(engines, name) || !/^[\w.\-\[\]]{1,80}$/.test(model) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort))) throw new Error('model');
+    if (!Object.hasOwn(engines, name) || !/^[\w.\-\[\]]{1,80}$/.test(model) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !(ask.fast == null || typeof ask.fast === 'boolean')) throw new Error('model');
     return { engine: engines[name], model, account: account(ask, name) };
   };
   const account = (ask, name) => {
@@ -86,12 +86,12 @@ export function desk(engines, say, memory, sign, skills, peer) {
     },
     async warm(ask) {
       const { engine, model, account } = pick(ask);
-      (await engine.engine(account)).warm?.({ rules: String(ask.rules ?? ''), model, effort: ask.effort });
+      (await engine.engine(account)).warm?.({ rules: String(ask.rules ?? ''), model, effort: ask.effort, fast: ask.fast === true });
     },
     async plan(ask, tell, signal) {
       const { engine, model, account } = pick(ask);
       if (!Array.isArray(ask.messages) || !ask.messages.length || !/^[\w-]{1,64}$/.test(ask.session ?? 'none')) throw new Error('model');
-      for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model, effort: ask.effort, account, session: ask.session, harder: ask.harder === true }, signal)) {
+      for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model, effort: ask.effort, account, session: ask.session, harder: ask.harder === true, fast: ask.fast === true }, signal)) {
         if (signal.aborted) break;
         tell({ text });
       }
