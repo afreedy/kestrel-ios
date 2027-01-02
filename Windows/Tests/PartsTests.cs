@@ -5,6 +5,39 @@ public class PartsTests
 {
     static ScreenItem Item(string words, double x = 0.5, double y = 0.5, bool control = false, bool? on = null) => new(words, new(x, y, 0.05, 0.03), control, on);
 
+    [Fact] public async Task FinishEvidence()
+    {
+        var open = new FinishProof("please open Notepad");
+        open.Note([(new Step(new Act.Open("Notepad")), Outcome.Sent(""))]);
+        Assert.False(open.NeedsLook("Opened", null));
+        var save = new FinishProof("save it");
+        save.Note([(new Step(new Act.Keys("ctrl+s", 1)), Outcome.Did(""))]);
+        var look = new Look(new(1, 1, []), [], default, "Notepad", "*Draft - Notepad", null);
+        Assert.True(save.NeedsLook("Saved", look));
+        Assert.False(save.NeedsLook("Not confirmed", look));
+        Assert.True(new FinishProof("save").NeedsLook("Saved", null));
+        Assert.False(new FinishProof("turn it on").NeedsLook("Already on", null));
+        Assert.False(await FinishProof.Missing("relative"));
+        if (OperatingSystem.IsWindows())
+            Assert.True(await FinishProof.Missing(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())));
+    }
+
+    [Fact] public void DetectsLoopsButLetsRepeatedWorkThrough()
+    {
+        var h = new Headway(0);
+        foreach (var key in new[] { "A", "B", "A", "B" })
+            h.Observe(key, Enumerable.Repeat((byte)(key == "A" ? 0 : 255), 48 * 96).ToArray(), false);
+        Assert.True(h.TakeHarder()); Assert.False(h.TakeHarder());
+        foreach (var label in new[] { "Next", "7", "+", "Increment", "Previous page" })
+            Assert.Null(Headway.LoopKey(new(new Act.Click(new(label), ClickKind.Left))));
+        Assert.Null(Headway.LoopKey(new(new Act.Wait(null, 1))));
+        Assert.Null(Headway.LoopKey(new(new Act.Keys("left", 1))));
+        Assert.Null(Headway.LoopKey(new(new Act.Scroll(Way.Up, Far.Page, null))));
+        h.Observe(null, [], true); h.Observe(null, [], true);
+        Assert.True(h.TakeHarder());
+        h.Observe(null, [], true); Assert.False(h.TakeHarder());
+    }
+
     [Fact] public void ReadsSteps()
     {
         Assert.Equal(new Act.Open("Notepad"), Step.Read("""{"do":"open","app":"Notepad"}""").Act);

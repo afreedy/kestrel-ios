@@ -48,8 +48,40 @@ public static class Steering
 
 /// <summary>Whether a request still gets anywhere. One that does may take as many steps
 /// as it needs. Only a long time without any change ends it.</summary>
-public sealed class Headway(double now)
+public sealed class Headway(double now, string request = "")
 {
+    readonly bool repeating = Steering.Words(request).Any(w => w is "game" or "games" or "keypad" or "stepper");
+    readonly List<(string Key, byte[] Picture)> recent = [];
+    int misses;
+    bool recovering;
+    public bool Harder { get; private set; }
+    public bool TakeHarder() { bool next = Harder; Harder = false; return next; }
+    public static string? LoopKey(Step? step) => step?.Act switch
+    {
+        Act.Scroll or Act.Wait or Act.Keys or Act.Type or Act.Drag or Act.Draw => null,
+        Act.Click when step.Label is not { Length: > 1 } || step.Label.ToLowerInvariant() is
+            "next" or "previous" or "next page" or "previous page" or "increment" or "decrement"
+            or "increase" or "decrease" or "plus" or "minus" or "jump" or "fire" or "shoot" or "up" or "down" or "left" or "right" or "pageup" or "pagedown" => null,
+        _ => step?.Label ?? step?.Line ?? "look",
+    };
+    public void Observe(string? key, byte[] outline, bool missed)
+    {
+        misses = missed ? misses + 1 : 0;
+        bool loop = false;
+        if (!repeating && key != null && outline.Length > 0)
+        {
+            recent.Add((key, outline));
+            if (recent.Count > 4) recent.RemoveAt(0);
+            bool Same(int a, int b) => !Patch.Differs(recent[a].Picture, recent[b].Picture);
+            int n = recent.Count;
+            loop = n >= 2 && Same(n-1, n-2) && (recent[^2].Key == key || n >= 3 && Same(n-2, n-3))
+                || n == 4 && recent[0].Key == recent[2].Key && recent[1].Key == key && Same(0, 2) && Same(1, 3);
+        }
+        else recent.Clear();
+        bool stuck = loop || misses >= 2 || !repeating && key != null && Stalled;
+        Harder = stuck && !recovering;
+        recovering = stuck;
+    }
     /// <summary>Far beyond any real request. It only keeps a runaway from using up a plan.</summary>
     public const int Most = 400;
     int turns, idle; double since = now;
@@ -196,5 +228,78 @@ public sealed class Echo
         if (words.Count > 3) return false;
         int hits = words.Count(w => reply.Take(6).Any(r => alike(w, r)));
         return hits >= 1 && hits * 2 >= words.Count;
+    }
+}
+
+/// <summary>Only the last physical action can settle an outstanding input.</summary>
+public sealed class FinishProof(string words)
+{
+    readonly string request = string.Join(" ", Steering.Words(words));
+    bool? shown;
+    bool remembered, checkedOnce;
+    string? opened;
+
+    public void Note(IEnumerable<(Step Step, Outcome Outcome)> trace)
+    {
+        foreach (var (step, outcome) in trace)
+        {
+            if (step.Acts)
+            {
+                opened = null;
+                shown = step.Act is Act.Open open
+                    ? outcome.Fine && shown != false && OpenOnly(open.App)
+                    : outcome.Verified;
+            }
+            else if (outcome.Verified && step.Act is Act.Remember or Act.Forget or Act.Learn or Act.Draw or Act.Clear)
+                remembered = true;
+        }
+    }
+
+    bool OpenOnly(string app)
+    {
+        string name = string.Join(" ", Steering.Words(app));
+        string goal = Regex.Replace(request, @"^(please |can you |could you |just )+|( please| instead| for me| app)+$", "");
+        if (!new[] { "open ", "open up ", "launch ", "switch to ", "go to " }.Any(v => goal == v + name)) return false;
+        opened = name;
+        return true;
+    }
+
+    // Only an explicit local drive path. File.Exists would turn access
+    // denied into false evidence. Ignore unavailable or slow locations.
+    public static async Task<bool> Missing(string? path)
+    {
+        if (!OperatingSystem.IsWindows() || path == null || path.Length < 4 || !char.IsAsciiLetter(path[0]) ||
+            path[1] != ':' || path[2] != '\\' || path.Contains('/') || path.Split('\\').Contains("..")) return false;
+        try
+        {
+            await Task.Run(() => File.GetAttributes(path)).WaitAsync(TimeSpan.FromMilliseconds(20));
+        }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException or ArgumentException or NotSupportedException) { }
+        return false;
+    }
+
+    public bool Conflict { get; private set; }
+    public bool NeedsLook(string reply, Look? fresh, bool missing = false)
+    {
+        Conflict = missing || fresh != null && (shown != null || !remembered) && Leftover(fresh);
+        if (checkedOnce) return false;
+        bool satisfied = shown ?? (remembered || fresh != null && OpenOnly(fresh.App) || Steering.Words(reply).Contains("already"));
+        checkedOnce = !satisfied || Conflict;
+        return checkedOnce;
+    }
+
+    bool Leftover(Look look)
+    {
+        string front = string.Join(" ", Steering.Words(look.App));
+        if (opened != null && front.Length > 0 && !front.Contains(opened) && !opened.Contains(front)) return true;
+        bool saving = request.Split(' ').Contains("save");
+        if (saving && look.Window is { } title && (title.EndsWith(" - Unsaved") ||
+            title.StartsWith('*') && title.EndsWith(" - Notepad"))) return true;
+        var buttons = look.Items.Where(i => i.Control).Select(i => i.Words).ToHashSet();
+        return buttons.Contains("Allow") && buttons.Overlaps(["Don’t Allow", "Don't Allow"])
+            || saving && buttons.IsSupersetOf(["Save", "Cancel"]) &&
+                (look.Window == "Save As" || buttons.Overlaps(["Save As", "Save As:", "Don’t Save", "Don't Save"]));
     }
 }

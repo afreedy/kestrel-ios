@@ -300,7 +300,7 @@ export function serve(key, engines, { log = () => {}, used = () => {}, away = ()
         if (!engine || !/^[\w.\-\[\]]{1,80}$/.test(model.join(':')) || !(ask.effort == null || /^[a-z]{2,10}$/.test(ask.effort)) || !Array.isArray(ask.messages) || !ask.messages.length || !(ask.session == null || (typeof ask.session === 'string' && /^[\w-]{1,64}$/.test(ask.session)))) throw new Error('model');
         planned = Date.now(); used();
         if (who.kind !== 'main') handoff?.deviceActive(who.id ?? who.kind);
-        for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model: model.join(':'), effort: ask.effort, account: account(name), session: ask.session }, signal)) {
+        for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model: model.join(':'), effort: ask.effort, account: account(name), session: ask.session, harder: ask.harder === true }, signal)) {
           if (signal.aborted) break;
           first ||= Date.now() - start;
           say({ text });

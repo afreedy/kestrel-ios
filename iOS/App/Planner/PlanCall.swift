@@ -738,6 +738,16 @@ import Foundation
 
     /// How long its owner can watch the app during a task before it goes on.
     private static let look = 6.0
+    private func noteProof(_ trace: Trace, in proof: inout FinishProof) {
+        for (step, outcome) in trace {
+            switch step.act {
+            case .open(let name) where outcome.fine: proof.action(verified: outcome.verified, opening: name)
+            case .remember, .forget, .learn: if outcome.verified { proof.memory() }
+            default: if step.acts { proof.action(verified: outcome.verified) }
+            }
+        }
+    }
+
     private typealias Trace = [(step: PlanStep, outcome: PlanExecutor.Outcome)]
 
     private func saveMemory() {
@@ -829,7 +839,7 @@ import Foundation
         var navigator = NavigationMemory.Cursor()
         var navigationChanged = false
         // What the steps teach is written down however this ends.
-        var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), misses = 0, ending = SkillDesk.End.stopped, app = appName
+        var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), ending = SkillDesk.End.stopped, app = appName
         var looked = [(label: String, verified: Bool, missing: Bool)]()
         let study = during.isEmpty && canActLocally ? await studied(words) : nil
         defer {
@@ -900,7 +910,7 @@ import Foundation
         var opened: String?
         if let ahead, await ahead.done.value { opened = ahead.app; dive.start("Open \(ahead.app)"); dive.end(fine: true) }
         var text = promptOverride ?? PlanPrompt.asked(words, opened: opened, during: during), kept = false, answered = false
-        if !all.isEmpty { text += "\n" + PlanPrompt.report(all) + " Verify the result before trying that action again." }
+        if !all.isEmpty { text += "\n" + PlanPrompt.report(all) + " Check the result. Never repeat sent input." }
         defer {
             // The owner said something else. What was sent before still counts.
             if kept, !answered { history.append(Self.dropped) }
@@ -943,6 +953,9 @@ import Foundation
             if let study { text += SkillDesk.studying(study) }
         }
         defer { notesTask?.cancel() }
+        var proof = FinishProof(words)
+        if let opened { proof.action(verified: true, opening: opened) }
+        noteProof(all, in: &proof)
         if let route {
             guard await outside(after: Self.look), !Task.isCancelled else { return blind() }
             counters["recalled", default: 0] += 1
@@ -951,6 +964,8 @@ import Foundation
             hands.saw(nil)
             for (index, step) in route.enumerated() {
                 if case .done(let said) = step.act {
+                    noteProof(all, in: &proof)
+                    if proof.needsLook(said) { break }
                     keep(text)
                     history.append(.init(owner: false, route.map(\.line).joined(separator: "\n")))
                     answered = true
@@ -977,7 +992,10 @@ import Foundation
                 }
             }
             hands.remembered = false
-            if alive { if let command { skills.ran(command, worked: false) } else { memory.result(words, worked: false); saveMemory() } }
+            if !proof.checked {
+                noteProof(all, in: &proof)
+                if alive { if let command { skills.ran(command, worked: false) } else { memory.result(words, worked: false); saveMemory() } }
+            } else { text += PlanPrompt.unseen }
             text += "\nKestrel started from what worked last time. " + PlanPrompt.report(all) + notes.news(after: history)
             all.append((PlanStep(act: .look), .held("")))
         }
@@ -985,7 +1003,7 @@ import Foundation
         #if DEBUG
         if checkingLocalCommands { return }
         #endif
-        var strikes = 0, steps = 0, headway = Headway(at: now), blanks = Blanks(), screens = Screens()
+        var strikes = 0, steps = 0, headway = Headway(at: now, request: words), blanks = Blanks(), screens = Screens()
         var ready = promptOverride == nil && opened == nil && all.isEmpty ? await takeEarly(words) : nil
         early?.cancel(); early = nil
         while !Task.isCancelled {
@@ -1023,7 +1041,8 @@ import Foundation
             let list = sight?.list ?? ScreenList()
             counters["listed", default: 0] += list.items.count
             hands.saw(sight?.full, list, view: sight?.view)
-            let unseen = (sight?.full).map { screens.new(ScreenPatch.outline($0)) } ?? true
+            let outline = sight.map { ScreenPatch.outline($0.full) } ?? []
+            let unseen = screens.new(outline)
             let asking = now
             // Keep the exact sent prompt text byte-identical in history so automatic
             // prefix caching hits 100% on subsequent turns across all providers.
@@ -1093,7 +1112,7 @@ import Foundation
                     producer = given.producer
                 } else {
                     let turn = ModelTurn(rules: PlanPrompt.rules(folds: capture?.pose?.folds == true, device: DeviceForm.name),
-                                         messages: history + [.init(owner: true, sentPrompt + list.told(), image: sight?.small)], harder: misses > 1)
+                                         messages: history + [.init(owner: true, sentPrompt + list.told(), image: sight?.small)], harder: headway.takeHarder())
                     let answer = line.ask(turn)
                     let q = PlanLineQueue()
                     queue = q
@@ -1155,16 +1174,22 @@ import Foundation
             history.append(.init(owner: false, wrote.joined(separator: "\n")))
             history = ModelTurn.shortened(history, keeping: request)
             blanks.over()
+            noteProof(trace, in: &proof)
             headway.turn(moved: unseen && changedAt >= asking && trace.contains { $0.step.acts && $0.outcome.fine }, at: now)
             all += trace
             if trace.contains(where: { $0.step.acts && $0.outcome.fine }) { onStep?(trace.allSatisfy(\.outcome.fine) ? .success : .failed) }
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
                 case .done(let said):
-                    // "Done" has to follow from something on the screen.
-                    guard proven(trace) else {
-                        text = PlanPrompt.report(Array(trace.dropLast()), still: true, compact: true) + " Check on this picture that it is really done."
+                    let leftover = !trace.contains { $0.step.acts } && proof.leftover(list.items, app: appName)
+                    if proof.needsLook(said, front: appName, leftover: leftover) {
+                        text = PlanPrompt.report(Array(trace.dropLast()), compact: true) + PlanPrompt.unseen
                         continue
+                    }
+                    if leftover {
+                        answered = true
+                        tell("I couldn’t confirm that it’s finished.")
+                        return
                     }
                     answered = true
                     ending = .done
@@ -1213,9 +1238,11 @@ import Foundation
                 default: break
                 }
             }
-            misses = trace.allSatisfy(\.outcome.fine) && !headway.stalled ? 0 : misses + 1
+            let input = trace.last { $0.step.acts || !$0.outcome.fine || $0.step.isWait }
+            let key = input == nil ? "look" : input?.step.loopKey
+            headway.observe(key, outline: outline, missed: trace.contains { !$0.outcome.fine })
             let sent = trace.last { $0.step.acts } != nil, still = sent && changedAt < asking
-            text = PlanPrompt.report(trace, still: still, compact: true) + (headway.stalled ? PlanPrompt.stuck : misses > 1 ? PlanPrompt.careful : "")
+            text = PlanPrompt.report(trace, still: still, compact: true) + (headway.harder ? PlanPrompt.careful : "")
             if learns, let last = trace.last(where: { $0.step.acts }) {
                 text += DeviceHabits.hint(last.step.line, fine: last.outcome.fine, still: still, platform: skills.platform)
                 let more = skills.hints(last.outcome.fine ? words : "\(words) \(last.step.told ?? "")", app: app, leaving: Set(offered), stuck: !last.outcome.fine)
@@ -1275,15 +1302,6 @@ import Foundation
         }
         return result.ok
     }
-    /// The last thing it did was checked, or at least changed the screen.
-    private func proven(_ trace: Trace) -> Bool {
-        guard let last = trace.last(where: { $0.step.acts }) else { return true }
-        if !last.outcome.fine { return false }
-        if last.step.check != nil { return true }
-        switch last.step.act { case .open, .set, .all: return true; default: return changedAt >= actedAt }
-    }
-    private var actedAt = 0.0
-
     static func explain(_ fault: ProviderFault, _ kind: ProviderKind) -> FlightFault {
         switch fault.kind {
         case .key where fault.code == "mac-account": .account("That account is signed out on your computer. Pick another under Your AI.", at: kind.name)
@@ -1399,7 +1417,6 @@ import Foundation
         // Its owner may have spoken up or steered during that.
         guard (!held && epoch == expected) || gesture.navigation else { counters["fenced", default: 0] += 1; return false }
         guard gesture.valid, alive, !Task.isCancelled, let perform else { return false }
-        actedAt = now
         cachedControls = nil
         reading = nil
         fastReading = nil
@@ -1539,5 +1556,17 @@ private actor PlanLineQueue {
             self.waiter = nil
             waiter.resume(throwing: CancellationError())
         }
+    }
+}
+
+private extension PlanStep {
+    var isWait: Bool { if case .wait = act { true } else { false } }
+    var loopKey: String? {
+        switch act {
+        case .move, .wait, .type: return nil
+        case .tap: guard let label, !Headway.repeatable(label) else { return nil }
+        default: break
+        }
+        return label ?? line
     }
 }

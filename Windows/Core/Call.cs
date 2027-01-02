@@ -263,14 +263,14 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         }
     }
     /// <summary>Lines are kept as they come, so a slow step never holds up the reading.</summary>
-    Ready Ask(IReadOnlyList<ModelTurn.Message> messages, Look look, string text, ScreenList list, CancellationTokenSource stop)
+    Ready Ask(IReadOnlyList<ModelTurn.Message> messages, Look look, string text, ScreenList list, CancellationTokenSource stop, bool harder = false)
     {
         var lines = Channel.CreateUnbounded<string>(); var reader = new PlanReader();
         _ = Task.Run(async () =>
         {
             try
             {
-                await foreach (var piece in brain.AskAsync(new(Prompt.Rules, messages), stop.Token)) foreach (var line in reader.Add(piece)) lines.Writer.TryWrite(line);
+                await foreach (var piece in brain.AskAsync(new(Prompt.Rules, messages, Harder: harder), stop.Token)) foreach (var line in reader.Add(piece)) lines.Writer.TryWrite(line);
                 foreach (var line in reader.Finish()) lines.Writer.TryWrite(line);
                 lines.Writer.TryComplete();
             }
@@ -326,12 +326,12 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
 
     async Task Serve(string words, List<string> during, bool wasPaused, CancellationToken stop)
     {
-        var did = new List<SkillDesk.Did>(); var offered = new List<string>(); var guided = new List<Guide>(); var looked = new List<(string Label, bool Verified, bool Missing)>(); int misses = 0; var ending = SkillDesk.End.Stopped; bool whole0 = during.Count == 0; string? study = null;
+        var did = new List<SkillDesk.Did>(); var offered = new List<string>(); var guided = new List<Guide>(); var looked = new List<(string Label, bool Verified, bool Missing)>(); var ending = SkillDesk.End.Stopped; bool whole0 = during.Count == 0; string? study = null;
         var text = Prompt.Asked(words, during); bool kept = false, answered = false; ModelTurn.Message? request = null;
         try
         {
             var drawing = DrawingRequest.From(words);
-            bool marked = false, corrected = false, endChecked = false;
+            bool marked = false, corrected = false;
             if (drawing.Direct is { } direct)
             {
                 early?.Cancel(); early = null;
@@ -343,6 +343,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                 if (result.Fine) { state.Steps++; return; }
                 prewarmed = null; lookEpoch++;
             }
+            var proof = new FinishProof(words);
             var all = new List<(Step Step, Outcome Outcome)>();
             if (whole0 && !drawing.Guidance && drawing.Shape is null)
             {
@@ -364,11 +365,12 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                     bool worked = all.Count == command.Lines.Count && all[^1].Outcome.Fine;
                     // Sent without being seen to work counts neither for nor against it.
                     if (!worked || all.Last(a => a.Step.Acts).Outcome.Verified) skills.Ran(command, worked);
-                    if (worked) { history.Add(new(true, Prompt.Asked(words))); history.Add(new(false, """{"do":"done"}""")); history = ModelTurn.Shortened(history, null); return; }
-                    text += "\nA saved route was tried. " + Prompt.Report(all);
+                    proof.Note(all);
+                    if (worked && !proof.NeedsLook("", null)) { history.Add(new(true, Prompt.Asked(words))); history.Add(new(false, """{"do":"done"}""")); history = ModelTurn.Shortened(history, null); return; }
+                    text += "\nA saved route was tried. " + Prompt.Report(all) + (worked ? Prompt.Unseen : "");
                 }
             }
-            int strikes = 0, blanks = 0; var headway = new Headway(Now); var trail = new Trail(); List<string> lastSteps = [];
+            int strikes = 0, blanks = 0; var headway = new Headway(Now, words); var trail = new Trail(); List<string> lastSteps = [];
             var ready = await TakeEarly(words);
             early?.Cancel(); early = null;
             if (!drawing.Guidance)
@@ -396,13 +398,14 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                     var sentText = text + "\n" + Prompt.Context(look);
                     // The list goes with this picture only, so the history keeps the words without it.
                     var list = new ScreenList(look);
-                    plan = Ask([.. history, new(true, sentText + list.Told(), image)], look, sentText, list, CancellationTokenSource.CreateLinkedTokenSource(live.Token));
+                    plan = Ask([.. history, new(true, sentText + list.Told(), image)], look, sentText, list, CancellationTokenSource.CreateLinkedTokenSource(live.Token), headway.TakeHarder());
                 }
                 else { lookEpoch++; prewarmed = null; }
                 // An early plan goes with the picture it was made from, not with the newest one.
                 body.Use(plan.Look);
                 var picture = plan.Look.Image; front = plan.Look.App;
-                bool newPlace = trail.Leads(plan.Look, await Task.Run(() => Patch.Outline(picture), stop), lastSteps);
+                var outline = await Task.Run(() => Patch.Outline(picture), stop);
+                bool newPlace = trail.Leads(plan.Look, outline, lastSteps);
 
                 double asking = Now; bool first = true, whole = false, over = false;
                 var trace = new List<(Step Step, Outcome Outcome)>(); var wrote = new List<string>();
@@ -498,13 +501,19 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                 history = ModelTurn.Shortened(history, request);
                 lastSteps = [.. trace.Where(t => t.Step.Acts && t.Outcome.Fine).Select(t => t.Step.Line)];
                 headway.Turn(newPlace, Now);
+                proof.Note(trace);
 
-                switch (trace.LastOrDefault().Step?.Act)
+                var end = trace.LastOrDefault().Step;
+                bool missing = end?.Act is Act.Done && end.Line.Contains("\"saved\"") &&
+                    await FinishProof.Missing(SkillSteps.Body(end.Line)?.The("saved"));
+                stop.ThrowIfCancellationRequested();
+                switch (end?.Act)
                 {
-                    // It was written before the last step ran. If nothing shows that step did anything, it has to look first.
-                    case Act.Done when !endChecked && trace.LastOrDefault(t => t.Step.Acts) is { Step: { Check: null }, Outcome.Kind: Ended.Sent } && await Same(plan.Look, stop):
-                        endChecked = true; text = Prompt.Report(trace[..^1], still: true) + Prompt.Unseen;
+                    case Act.Done done when proof.NeedsLook(done.Text, trace.Any(t => t.Step.Acts) ? null : plan.Look, missing):
+                        text = Prompt.Report(trace[..^1]) + (missing ? " The named file is missing." : "") + Prompt.Unseen;
                         continue;
+                    case Act.Done when proof.Conflict:
+                        answered = true; Tell("I couldn’t confirm that it’s finished."); return;
                     case Act.Done done: answered = true; ending = trace.LastOrDefault(t => t.Step.Acts) is { Step: not null, Outcome.Fine: false } ? SkillDesk.End.Stopped : SkillDesk.End.Done; if (done.Text.Length > 0) Tell(done.Text); return;
                     case Act.Answer when trace.Any(t => t.Step.Acts):
                         // An answer is only good from a picture it has seen.
@@ -522,9 +531,10 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                         text = "The owner didn't ask to end the call.";
                         continue;
                 }
-                misses = trace.All(t => t.Outcome.Fine) && !headway.Stalled ? 0 : misses + 1;
+                var lastInput = trace.LastOrDefault(t => t.Step.Acts || t.Step.Act is Act.Wait or Act.Draw || !t.Outcome.Fine);
+                headway.Observe(Headway.LoopKey(lastInput.Step), outline, trace.Any(t => !t.Outcome.Fine));
                 bool sent = trace.Any(t => t.Step.Acts);
-                text = Prompt.Report(trace, sent && lastSteps.Count == 0) + (headway.Stalled ? Prompt.Stuck : misses > 1 ? Prompt.Careful : "");
+                text = Prompt.Report(trace, sent && lastSteps.Count == 0) + (headway.Harder ? Prompt.Careful : "");
                 if (!drawing.Guidance && trace.LastOrDefault(t => t.Step.Acts) is { Step: { } last } act)
                 {
                     var more = skills.Hints(act.Outcome.Fine ? words : $"{words} {last.Told}", front, offered, !act.Outcome.Fine); offered.AddRange(more.Given);
@@ -546,12 +556,6 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         }
     }
 
-    /// <summary>Whether the screen still is what the plan was made from, in the picture and in its list.</summary>
-    async Task<bool> Same(Look was, CancellationToken stop)
-    {
-        Look now; try { now = await body.LookAsync(stop); } catch (Exception e) when (e is not OperationCanceledException) { return false; }
-        return now.App == was.App && now.Window == was.Window && now.Focus == was.Focus && now.Items.SequenceEqual(was.Items) && !await Task.Run(() => Patch.Differs(Patch.Outline(was.Image), Patch.Outline(now.Image)), stop);
-    }
     async Task<Look?> Capture(bool allowPrewarmed, CancellationToken stop)
     {
         lookEpoch++; var had = prewarmed; prewarmed = null;

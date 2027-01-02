@@ -1,6 +1,6 @@
 // Offline. The engines are stand-ins, so nobody's allowance is used.
 import { Antigravity, group } from './antigravity.mjs';
-import { Claude, content, continuationScreen, ending, isContinuation, named, reason } from './claude.mjs';
+import { raised, Claude, content, continuationScreen, ending, isContinuation, named, reason } from './claude.mjs';
 import { brief, Codex, lean, lump, newest, servers } from './codex.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +26,7 @@ const unixOnly = { skip: process.platform === 'win32' && 'the stand-in programs 
 const key = Buffer.alloc(32, 5);
 const question = (more = {}, id = randomUUID()) => ({ kind: 'plan', id, at: Math.floor(Date.now() / 1000), model: 'fake:one', rules: 'r', messages: [{ owner: true, text: 'hi' }], ...more });
 const engines = {
-  fake: { async *plan({ model }) { if (model === 'broke') throw new Error('allowance'); if (model === 'odd') throw new Error('a private sentence'); yield 'a'; yield 'b'; }, choices: async () => [{ id: 'one', name: 'One', efforts: ['low'] }] },
+  fake: { async *plan({ model, harder }) { if (harder) yield "raised"; if (model === 'broke') throw new Error('allowance'); if (model === 'odd') throw new Error('a private sentence'); yield 'a'; yield 'b'; }, choices: async () => [{ id: 'one', name: 'One', efforts: ['low'] }] },
   slow: { async *plan(_, signal) { yield 'x'; await new Promise(go => signal.addEventListener('abort', go)); engines.stopped = true; } },
 };
 async function ask(port, line, id, own = key) {
@@ -45,6 +45,13 @@ function makeFakeBin(dir, name, source) {
   return file;
 }
 
+test('unknown and higher effort settings survive recovery', async () => {
+  for (const effort of [undefined, 'medium', 'high', 'xhigh', 'max'])
+    assert.equal(await raised(effort, async () => ['low', 'medium']), effort);
+  assert.equal(await raised('low', async () => []), 'low');
+  assert.equal(await raised('low', async () => { throw new Error('offline'); }), 'low');
+});
+
 test('only an identical image on a continuing session is omitted', () => {
   const message = { owner: true, text: 'Look at this page.', image: Buffer.from([1, 2, 3]) };
   const first = continuationScreen(message);
@@ -59,6 +66,7 @@ test('the bridge answers its phone and nobody else', { timeout: 10_000 }, async 
   t.after(() => server.close());
   await new Promise(go => server.once('listening', go));
   const { port } = server.address(), send = (body, k = key) => ask(port, close(Buffer.from(JSON.stringify(body)), k, 'ask'), body.id);
+  assert.equal((await send(question({ harder: true })))[0].text, 'raised');
   assert.deepEqual(await send(question()), [{ text: 'a' }, { text: 'b' }, { done: true }]);
   assert.deepEqual(await send(question({ kind: 'models' })), [{ models: ['fake:one'], choices: [{ maker: 'fake', id: 'fake:one', name: 'One', efforts: ['low'] }] }, { done: true }]);
   assert.deepEqual(await send(question({ model: 'fake:broke' })), [{ error: 'allowance' }]);
@@ -236,7 +244,15 @@ test('Codex pre-warms spare threads and reuses threads across continuation turns
   });
   assert.equal(r2, '{"do":"tap","on":"th-1"}', 'reused the exact same Codex thread');
 
-  // Turn 3 with mismatched history (dropped assistant turn) must NOT reuse th-1.
+  codex._choicesCache = { list: [{ id: 'gpt-test', efforts: ['low', 'high'] }] };
+  const messages = [...codex.sessions.get('call-1').messages, { owner: false, text: r2 }];
+  for (const harder of [true, false]) {
+    messages.push({ owner: true, text: 'check' });
+    const reply = await collect({ rules: 'R', model: 'gpt-test', effort: 'low', session: 'call-1', harder, messages });
+    assert.equal(reply, r1);
+    messages.push({ owner: false, text: reply });
+  }
+  // A turn with mismatched history (dropped assistant turn) must NOT reuse th-1.
   const r3 = await collect({
     rules: 'R', model: 'gpt-test', effort: 'low', session: 'call-1',
     messages: [
@@ -252,7 +268,8 @@ test('Codex pre-warms spare threads and reuses threads across continuation turns
   assert.equal(turnStarts[0].params.threadId, 'th-1');
   assert.equal(turnStarts[1].params.threadId, 'th-1');
   assert.equal(turnStarts[1].params.input[0].text, 'What happened: ok. Plan what is left:', 'continuation sends only delta text');
-  assert.match(turnStarts[2].params.input[0].text, /EARLIER IN THIS CALL/, 'fresh thread sends full flattened history');
+  assert.deepEqual(turnStarts.slice(2, 4).map(t => t.params.effort), ['high', 'low']);
+  assert.match(turnStarts[4].params.input[0].text, /EARLIER IN THIS CALL/, 'fresh thread sends full flattened history');
 });
 
 test('Claude keeps a 2-process warm pool, reuses live stream-json process, and falls back if it exits', { ...unixOnly, timeout: 10_000 }, async t => {
@@ -269,7 +286,7 @@ test('Claude keeps a 2-process warm pool, reuses live stream-json process, and f
       const msg = JSON.parse(line);
       count++;
       const text = msg.message.content.find(p => p.type === 'text').text;
-      appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ event: 'turn', pid, count, text }) + '\\n');
+      appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ event: 'turn', pid, count, text, effort: process.argv[process.argv.indexOf('--effort') + 1] }) + '\\n');
       if (text.includes('DIE_ON_REUSE') && count > 1) { process.exit(1); }
       const out = '{"do":"tap","on":"pid-' + pid + '-t' + count + '"}';
       process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: out } } }) + '\\n');
@@ -303,12 +320,22 @@ test('Claude keeps a 2-process warm pool, reuses live stream-json process, and f
   });
   assert.equal(r2, `{"do":"tap","on":"pid-${warmPids[0]}-t2"}`, 'reused live stream-json claude process');
 
-  // Turn 3 simulates the reused process crashing before emitting tokens -> transparently falls back to warm spare #2!
+  claude._choicesCache = { at: Date.now(), list: [{ id: 'sonnet', efforts: ['low', 'medium'] }] };
+  const history = [...claude.sessions.get('c-1').messages, { owner: false, text: r2 }];
+  for (const harder of [true, false]) {
+    history.push({ owner: true, text: harder ? 'recover' : 'continue' });
+    const reply = await collect({ rules: 'R', model: 'sonnet', effort: 'low', session: 'c-1', harder, messages: history });
+    history.push({ owner: false, text: reply });
+  }
+  const turnsSoFar = readFileSync(logFile, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.event === 'turn');
+  assert.deepEqual(turnsSoFar.map(t => t.effort), ['low', 'low', 'medium', 'low']);
+  assert.equal(turnsSoFar[3].pid, warmPids[0]);
+  assert.match(turnsSoFar[3].text, /recover.*?pid-.*?continue/s);
+  // Now simulate the reused process crashing before emitting tokens -> transparently falls back to warm spare #2!
   const r3 = await collect({
     rules: 'R', model: 'sonnet', effort: 'low', session: 'c-1',
     messages: [
-      { owner: true, text: 'first' }, { owner: false, text: r1 },
-      { owner: true, text: 'second' }, { owner: false, text: r2 },
+      ...history,
       { owner: true, text: 'DIE_ON_REUSE' },
     ],
   });
@@ -317,7 +344,7 @@ test('Claude keeps a 2-process warm pool, reuses live stream-json process, and f
   const events = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
   const turns = events.filter(e => e.event === 'turn');
   assert.equal(turns[1].text, 'second', 'reused Claude turn received only delta text');
-  assert.match(turns[3].text, /EARLIER IN THIS CALL[\s\S]*DIE_ON_REUSE/, 'fallback spare received full history');
+  assert.match(turns[5].text, /EARLIER IN THIS CALL[\s\S]*DIE_ON_REUSE/, 'fallback spare received full history');
 });
 
 test('Antigravity pre-warms spare sessions and reuses sessions on continuation turns', { ...unixOnly, timeout: 10_000 }, async t => {
@@ -375,6 +402,17 @@ test('Antigravity pre-warms spare sessions and reuses sessions on continuation t
   const news = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(e => e.method === 'session/new');
   assert.ok(news.every(e => e.params._meta.antigravity.systemPrompt.append === 'R'), 'they come with the session');
   assert.equal(prompts[1].params.prompt[0].text, 'next step', 'continuation sends only delta text');
+  agy.known = [{ modelId: 'g-4-low', name: 'G' }, { modelId: 'g-4-high', name: 'G' }];
+  const history = [...agy.sessions.get('a-1').messages, { owner: false, text: r2 }];
+  for (const harder of [true, false]) {
+    history.push({ owner: true, text: 'check' });
+    const text = await collect({ rules: 'R', model: 'g-4-low', session: 'a-1', harder, messages: history });
+    assert.equal(text, r1);
+    history.push({ owner: false, text });
+  }
+  const switches = readFileSync(logFile, 'utf8').trim().split('\n').map(JSON.parse)
+    .filter(e => e.method === 'session/set_model' && e.params.sessionId === 'ag-1');
+  assert.deepEqual(switches.map(e => e.params.modelId), ['g-4-low', 'g-4-high', 'g-4-low']);
 });
 
 test('the phone and the Mac agree on the announced name', () => assert.equal(tag(Buffer.alloc(32, 7)), '17b2760320b0a43a'));

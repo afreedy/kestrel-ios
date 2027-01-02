@@ -6,6 +6,18 @@ import { createInterface } from 'node:readline';
 import { tmpdir } from 'node:os';
 import { claudeEnv } from './accounts.mjs';
 
+// Raise only an explicit low setting, and only to a level the model advertises.
+// Unknown defaults may already be higher. Metadata mustn't hold up a plan.
+export async function raised(effort, levels) {
+  if (!['none', 'minimal', 'low'].includes(effort)) return effort;
+  let timer;
+  try {
+    const available = await Promise.race([levels(), new Promise(resolve => { timer = setTimeout(resolve, 1500); })]);
+    return ['medium', 'high'].find(level => available?.includes(level)) ?? effort;
+  } catch { return effort; }
+  finally { clearTimeout(timer); }
+}
+
 const POOL = 2, MAX_SESSIONS = 2, SESSION_TTL = 5 * 60_000;
 
 /** Keeps warm processes ready and reuses a live streaming process across turns of one call. */
@@ -107,7 +119,7 @@ export class Claude {
     const found = named(await this.ask());
     const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
     const list = found.length ? found : [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['fable', 'Fable'], ['haiku', 'Haiku']].map(([id, name]) => ({ id, name, efforts }));
-    this._choicesCache = { at: Date.now(), list };
+    this._choicesCache = { at: Date.now(), list, fallback: !found.length };
     return list;
   }
   /** Its answer to a hello, before any question to a model. Nothing if it is too old to say. */
@@ -165,12 +177,35 @@ export class Claude {
       proc.turn = null;
     }
   }
-  async *plan({ rules, messages, model, effort, session }, signal) {
+  async *plan({ rules, messages, model, effort, session, harder }, signal) {
     if (signal.aborted) return;
     const wanted = JSON.stringify([rules, model, effort ?? null]);
     this.pruneSessions();
 
     const prev = session ? this.sessions.get(session) : null;
+    // --effort is process-wide. Leave both the pool and the live conversation
+    // alone. Catch the latter up with the missing exchange on its next turn.
+    if (harder) {
+      const level = await raised(effort, async () => {
+        const list = this._choicesCache?.list ?? await this.choices();
+        if (!this._choicesCache?.fallback) return list.find(m => m.id === model)?.efforts;
+      });
+      if (signal.aborted || this.closed) return;
+      if (level !== effort) {
+        const proc = this.start(rules, model, level);
+        try {
+          const { full } = yield* this.runTurn(proc, content(messages), signal, false);
+          if (prev && this.sessions.get(session) === prev && prev.for === wanted &&
+              isContinuation(prev.messages, prev.reply, messages) && full && !signal.aborted) {
+            prev.messages = stripImages(messages);
+            prev.pending = [...(prev.pending ?? []), prev.messages.at(-1), { owner: false, text: full }];
+            prev.reply = full;
+            prev.screen = null;
+          }
+        } finally { proc.kill(); }
+        return;
+      }
+    }
     if (prev) this.sessions.delete(session);
     if (prev) {
       let usable = prev.proc.alive && prev.for === wanted && isContinuation(prev.messages, prev.reply, messages);
@@ -182,7 +217,7 @@ export class Claude {
         try {
           const last = messages.at(-1);
           const screen = continuationScreen(last, prev.screen);
-          const gen = this.runTurn(prev.proc, deltaContent(screen.message), signal, true);
+          const gen = this.runTurn(prev.proc, prev.pending ? content([...prev.pending, last]) : deltaContent(screen.message), signal, true);
           let step;
           while (!(step = await gen.next()).done) { yielded = true; yield step.value; }
           const { full, reusable } = step.value;
