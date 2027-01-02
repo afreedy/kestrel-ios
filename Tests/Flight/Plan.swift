@@ -27,10 +27,23 @@ private func refused(_ line: String) -> String? {
     var dead = false
     var inputUnconfirmed = false
     var due: (Double, String)?
+    /// Optional local-only frame change on tap without advancing `changedAt`.
+    var localTapFrame: CGImage?
+    /// Read counters to verify normal-path latency budget (zero extra reads).
+    var fastTextReads = 0, accurateTextReads = 0, controlReads = 0
     private static func paint(_ shade: Double) -> CGImage {
         let page = CGContext(data: nil, width: 100, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         page.setFillColor(CGColor(gray: shade, alpha: 1))
         page.fill(CGRect(x: 0, y: 0, width: 100, height: 200))
+        return page.makeImage()!
+    }
+    static func paintSpot(base: Double, spot: CGRect, spotShade: Double) -> CGImage {
+        let page = CGContext(data: nil, width: 100, height: 200, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        page.setFillColor(CGColor(gray: base, alpha: 1))
+        page.fill(CGRect(x: 0, y: 0, width: 100, height: 200))
+        page.setFillColor(CGColor(gray: spotShade, alpha: 1))
+        // CGContext origin is bottom-left; ScreenPatch uses top-left fractions.
+        page.fill(CGRect(x: spot.minX * 100, y: (1 - spot.maxY) * 200, width: spot.width * 100, height: spot.height * 200))
         return page.makeImage()!
     }
     func go(_ page: String) {
@@ -39,8 +52,12 @@ private func refused(_ line: String) -> String? {
         frame = Self.paint(Double(abs(page.unicodeScalars.reduce(7) { $0 &* 31 &+ Int($1.value) }) % 97) / 97)
     }
     private func tick() { if let (time, page) = due, now >= time { due = nil; go(page) } }
-    func text() async -> [ScreenItem] { now += 0.02; tick(); return pages[at]!.items.filter { !$0.control } }
-    func controls() async -> [ScreenItem]? { now += 0.03; tick(); return describes ? pages[at]!.items.filter(\.control) : nil }
+    func text() async -> [ScreenItem] { accurateTextReads += 1; now += 0.02; tick(); return pages[at]!.items.filter { !$0.control } }
+    func text(fast: Bool) async -> [ScreenItem] {
+        if fast { fastTextReads += 1; now += 0.01; tick(); return pages[at]!.items.filter { !$0.control } }
+        return await text()
+    }
+    func controls() async -> [ScreenItem]? { controlReads += 1; now += 0.03; tick(); return describes ? pages[at]!.items.filter(\.control) : nil }
     func pause(_ seconds: Double) async { now += seconds; tick() }
     func say(_ text: String) { spoken.append(text) }
     func perform(_ gesture: Gesture) async -> Bool {
@@ -51,8 +68,12 @@ private func refused(_ line: String) -> String? {
         switch gesture {
         case .open(let app): guard pages[app] != nil else { return false }; view += 1; due = (now + 0.2, app)
         case .tap(let x, let y):
+            if let localTapFrame { frame = localTapFrame; return true }
             guard let index = pages[at]!.items.firstIndex(where: { $0.box.contains(CGPoint(x: x, y: y)) }) else { return true }
             if let on = pages[at]!.items[index].on { pages[at]!.items[index].on = !on; changedAt = now } else if let next = pages[at]!.goes[pages[at]!.items[index].words] { due = (now + 0.1 + pages[next]!.slow, next) }
+        case .enter:
+            if let next = pages[at]!.goes["enter"] { due = (now + 0.05, next) }
+            else if let next = pages[at]!.goes["scroll"] { due = (now + 0.05, next) }
         default: if let next = pages[at]!.goes["scroll"] { due = (now + 0.05, next) }
         }
         return true
@@ -345,6 +366,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         format()
         finder()
         await executor()
+        await honestResults()
         await listed()
         guides()
         await sharedMemory()
@@ -427,7 +449,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(refused(#"{"do":"tap","n":0}"#) != nil && refused(#"{"do":"tap","n":"x"}"#) != nil && refused(#"{"do":"tap"}"#) != nil, "a number is a number")
 
         let p = DrawnPhone()
-        p.pages = ["A": .init(items: [item("Motion", 0.3), item("Sound", 0.4), item("Sound", 0.7), item("Speech", 0.5)], goes: ["Motion": "Moving", "Speech": "Spoken"]),
+        p.pages = ["A": .init(items: [item("Motion", 0.3), item("Sound", 0.4), item("Sound", 0.7), item("Speech", 0.5)], goes: ["Motion": "Moving", "Sound": "Spoken", "Speech": "Spoken"]),
                    "Moving": .init(items: [item("Reduce Motion", 0.3, w: 0.8, on: false), item("Motion Cues", 0.5)], goes: ["scroll": "Moving"]), "Spoken": .init(items: [item("Voices", 0.2)])]
         func fresh() async -> PlanExecutor {
             p.go("A"); p.sent = []
@@ -518,9 +540,9 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         // A wrong memory of a page: no blind scrolling, and what is really there.
         hands = await fresh(); _ = await run(hands, #"{"do":"tap","n":1,"expect":"Motion Cues"}"#); p.view += 1; p.sent = []
         if case .held(let why) = await run(hands, #"{"do":"tap","on":"Vehicle Motion Cues"}"#) { check(p.sent.isEmpty && why.contains(#"Close to it: "Motion Cues""#), "says what is close: \(why) \(p.sent)") } else { check(false, "close label") }
-        // Sent, and nothing came of it.
+        // Sent, and nothing came of it: stops and replans rather than continuing blindly.
         hands = await fresh(); p.dead = true
-        do { let got = await run(hands, #"{"do":"tap","n":1}"#); check(got == .sent("Nothing on the screen changed after it."), "honest about a tap without an effect: \(got)") }
+        do { let got = await run(hands, #"{"do":"tap","n":1}"#); check(got == .unsure("Nothing on the screen changed after it."), "stops and replans on a tap without an effect: \(got)") }
         p.dead = false
     }
 
@@ -565,7 +587,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         func phone() -> DrawnPhone {
             let phone = DrawnPhone()
             phone.pages = ["Home": .init(items: [item("Maps", 0.5)]),
-                           "Settings": .init(items: [item("Display", 0.3), item("Sound", 0.4), item("Sound", 0.7)], goes: ["Display": "Display"]),
+                           "Settings": .init(items: [item("Display", 0.3), item("Sound", 0.4), item("Sound", 0.7)], goes: ["Display": "Display", "Sound": "Display"]),
                            "Display": .init(items: [item("Appearance", 0.2), item("Bold Text", 0.5, w: 0.8, on: false)], slow: 0.6),
                            "Alarms": .init(items: [item("7:30 AM", 0.3, w: 0.8, on: true), item("8:00 AM", 0.4, w: 0.8, on: true), item("9:00 PM", 0.5, w: 0.8, on: true)], goes: ["scroll": "Alarms 2"]),
                            "Alarms 2": .init(items: [item("10:00 AM", 0.3, w: 0.8, on: true), item("11:00 AM", 0.4, w: 0.8, on: false)])]
@@ -630,6 +652,220 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(!staleOk && p.sent.count == before, "stale fencing token rejected")
         let freshOk = await p.perform(.tap(0.2, 0.3), epoch: 5)
         check(freshOk && p.sent.count == before + 1, "current fencing token accepted")
+    }
+
+    /// Items 6-9 on iOS PlanExecutor: honest typing status without extra OCR cost,
+    /// pre-existing expect text, dead taps vs keypads / slow pages / silent taps,
+    /// and normal-path read/gesture counts.
+    @MainActor static func honestResults() async {
+        func run(_ hands: PlanExecutor, _ line: String, next: String? = nil) async -> PlanExecutor.Outcome {
+            await hands.run(try! PlanStep.read(line), next: next.map { try! PlanStep.read($0) })
+        }
+
+        // --- Item 6 & 7: iOS typing stays honest `.sent` with 0 extra OCR reads ---
+        // iOS has no cheap focused-field AX value read (only full-frame Vision OCR), so typing
+        // without a new `expect` stays `.sent` and adds 0 extra OCR reads or pre-Return settles.
+        do {
+            let p = DrawnPhone()
+            p.pages["Note"] = .init(items: [item("milk", 0.2, x: 0.1, w: 0.6)])
+            p.go("Note")
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            p.fastTextReads = 0; p.accurateTextReads = 0; p.controlReads = 0
+            let got = await run(hands, #"{"do":"type","text":"milk"}"#)
+            check(got == .sent("") && !got.verified, "iOS unchecked typing stays .sent: \(got)")
+            check(p.fastTextReads == 0 && p.accurateTextReads == 0 && p.controlReads == 0, "iOS typing adds 0 extra OCR/control reads")
+        }
+
+        // Typing into a named field with a NEW `expect` verifies `.did`; with a pre-existing
+        // `expect`, reuses `placeItem`'s OCR read (0 extra reads) and returns `.sent` with note.
+        do {
+            let p = DrawnPhone()
+            p.pages["Search"] = .init(items: [item("Search", 0.15, x: 0.1, w: 0.8), item("Header", 0.08)], goes: ["enter": "Results"])
+            p.pages["Results"] = .init(items: [item("Header", 0.08), item("MatchFound", 0.3)])
+            p.go("Search")
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            p.fastTextReads = 0; p.accurateTextReads = 0
+            let staleExpect = await run(hands, #"{"do":"type","text":"milk","into":"Search","submit":true,"expect":"Header"}"#)
+            if case .sent(let note) = staleExpect {
+                check(note.lowercased().contains("already"), "pre-existing expect on type stays .sent with note: \(note)")
+            } else {
+                check(false, "pre-existing expect on type must not verify: \(staleExpect)")
+            }
+            check(p.fastTextReads == 1 && p.accurateTextReads == 0, "type with into + pre-existing expect uses only placeItem's single fast read: fast=\(p.fastTextReads) acc=\(p.accurateTextReads)")
+
+            p.go("Search")
+            let hands2 = PlanExecutor(p)
+            hands2.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            p.fastTextReads = 0; p.accurateTextReads = 0
+            let freshExpect = await run(hands2, #"{"do":"type","text":"milk","into":"Search","submit":true,"expect":"MatchFound"}"#)
+            check(freshExpect.verified && p.sent.contains(.enter), "type with new expect verifies .did: \(freshExpect)")
+        }
+
+        // --- Item 8: Pre-existing expect text on iOS ---
+        // 1. Expect text already on screen before a tap is NOT proof (`.sent` with note, not `.did`, not `.unsure`, 0 extra reads).
+        do {
+            let p = DrawnPhone()
+            p.pages["Settings"] = .init(items: [item("General", 0.3), item("Battery", 0.4)], goes: ["General": "GeneralPage"])
+            p.pages["GeneralPage"] = .init(items: [item("General", 0.1), item("About", 0.3)])
+            p.go("Settings")
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            p.fastTextReads = 0; p.accurateTextReads = 0; p.controlReads = 0
+            let got = await run(hands, #"{"do":"tap","n":1,"on":"General","expect":"General"}"#)
+            if case .sent(let note) = got {
+                check(note.lowercased().contains("already"), "pre-existing expect note explains why: \(note)")
+            } else {
+                check(false, "pre-existing expect must not return .did or fail: \(got)")
+            }
+            check(!got.verified && got.fine, "pre-existing expect stays sent and plan continues")
+            check(p.fastTextReads == 0 && p.accurateTextReads == 0 && p.controlReads == 0, "pre-existing expect check uses cached baseline with 0 extra reads")
+        }
+
+        // 2. Legitimate pre-existing cases remain `.did`: `open` already showing text, `{on:}` already right, and `wait for`.
+        do {
+            let p = DrawnPhone()
+            p.pages["Settings"] = .init(items: [
+                item("Display", 0.3),
+                ScreenItem(words: "Dark", box: CGRect(x: 0.1, y: 0.4, width: 0.8, height: 0.05), control: true, on: true, picked: true),
+            ], goes: ["Dark": "Settings"])
+            p.go("Settings")
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: await p.controls(), text: await p.text(), top: 0.055))
+            let opened = await run(hands, #"{"do":"open","app":"Settings","expect":"Display"}"#)
+            check(opened.verified, "open of app already showing expect stays .did: \(opened)")
+            let alreadyOn = await run(hands, #"{"do":"tap","on":"Dark","expect":{"on":"Dark"}}"#)
+            check(alreadyOn.verified, "{on:} already right stays .did: \(alreadyOn)")
+            let waited = await run(hands, #"{"do":"wait","for":"Display","seconds":2}"#)
+            check(waited.verified, "wait for already visible text stays .did: \(waited)")
+        }
+
+        // --- Item 9: iOS dead taps vs keypads, slow pages, and legitimately silent taps ---
+        // 1. Dead tap stops and replans (`.unsure`) and never taps again automatically.
+        do {
+            let p = DrawnPhone()
+            p.pages["Settings"] = .init(items: [item("General", 0.3)], goes: ["General": "General"])
+            p.go("Settings")
+            p.dead = true
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            let got = await run(hands, #"{"do":"tap","n":1,"on":"General"}"#)
+            if case .unsure(let note) = got {
+                check(note.contains("Nothing on the screen changed"), "dead tap explains nothing changed: \(note)")
+            } else {
+                check(false, "dead tap must return .unsure: \(got)")
+            }
+            check(p.sent.count == 1, "dead tap never taps again automatically")
+
+            // Direct single-step dead tap also stops with `.unsure` and never retries.
+            let direct = await hands.tryDirect(try! PlanStep.read(#"{"do":"tap","on":"General"}"#))
+            if case .unsure(let note) = direct {
+                check(note.contains("Nothing on the screen changed"), "direct dead tap stops: \(note)")
+            } else {
+                check(false, "direct dead tap must return .unsure: \(String(describing: direct))")
+            }
+            check(p.sent.count == 2, "direct dead tap never taps twice")
+        }
+
+        // 2. Dead tap with pre-existing expect ALSO stops as `.unsure` instead of false `.did` or silent `.sent`.
+        do {
+            let p = DrawnPhone()
+            p.pages["Settings"] = .init(items: [item("General", 0.3)], goes: ["General": "GeneralPage"])
+            p.go("Settings")
+            p.dead = true
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            let got = await run(hands, #"{"do":"tap","on":"General","expect":"General"}"#)
+            if case .unsure = got { check(p.sent.count == 1, "dead tap with pre-existing expect stops once") }
+            else { check(false, "dead tap with pre-existing expect must stop: \(got)") }
+        }
+
+        // 3. Keypad burst on one picture continues smoothly without dead-tap abort.
+        do {
+            let p = DrawnPhone()
+            p.pages["Calc"] = .init(items: [
+                item("4", 0.6, x: 0.1, w: 0.15),
+                item("7", 0.7, x: 0.1, w: 0.15),
+            ])
+            p.go("Calc")
+            p.dead = true
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            let t0 = p.now
+            let got = await run(hands, #"{"do":"tap","n":1,"on":"4"}"#, next: #"{"do":"tap","n":2,"on":"7"}"#)
+            check(got.fine && (p.now - t0) < 0.15, "keypad burst tap on same picture must not abort or stall: \(got) dt=\(p.now - t0)")
+        }
+
+        // 4. Slow page (~0.6s after tap) still succeeds as `.sent` without false dead-tap `.unsure`.
+        do {
+            let p = DrawnPhone()
+            p.pages["Settings"] = .init(items: [item("Display", 0.3)], goes: ["Display": "Display"])
+            p.pages["Display"] = .init(items: [item("Appearance", 0.2)], slow: 0.6)
+            p.go("Settings")
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            let got = await run(hands, #"{"do":"tap","on":"Display"}"#)
+            check(got.fine && p.at == "Display", "slow page must not trigger false dead-tap unsure: \(got)")
+        }
+
+        // 5. Taps that legitimately change nothing visible: already-selected tab (`picked`), Copy/Mute, and subtle local change.
+        do {
+            let p = DrawnPhone()
+            let pickedTab = ScreenItem(words: "Stopwatch", box: CGRect(x: 0.5, y: 0.9, width: 0.2, height: 0.05), control: true, on: nil, picked: true)
+            let copyBtn = ScreenItem(words: "Copy Link", box: CGRect(x: 0.2, y: 0.5, width: 0.3, height: 0.05), control: true)
+            let heartBtn = ScreenItem(words: "Like", box: CGRect(x: 0.2, y: 0.3, width: 0.1, height: 0.04), control: true)
+            p.pages["App"] = .init(items: [pickedTab, copyBtn, heartBtn])
+            p.go("App")
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: await p.controls(), text: await p.text(), top: 0.055))
+            let t0 = p.now
+            let tabRes = await run(hands, #"{"do":"tap","n":3,"on":"Stopwatch"}"#)
+            check(tabRes.fine && (p.now - t0) < 0.5, "already-selected tab stays fine with no dead-tap wait: \(tabRes) dt=\(p.now - t0)")
+            let t1 = p.now
+            let copyRes = await run(hands, #"{"do":"tap","n":2,"on":"Copy Link"}"#)
+            check(copyRes.fine && (p.now - t1) < 0.5, "Copy button stays fine with no dead-tap wait: \(copyRes) dt=\(p.now - t1)")
+            // Subtle local visual change right at the tapped button (without global changedAt advancing).
+            p.frame = DrawnPhone.paintSpot(base: 0.9, spot: heartBtn.box, spotShade: 0.9)
+            p.localTapFrame = DrawnPhone.paintSpot(base: 0.9, spot: heartBtn.box, spotShade: 0.1)
+            let heartRes = await run(hands, #"{"do":"tap","n":1,"on":"Like"}"#)
+            check(heartRes.fine, "local pixel change at tapped control stays fine: \(heartRes)")
+        }
+
+        // --- Latency budget: normal verified multi-step path adds 0 extra OCR/control reads or dead-tap waits ---
+        do {
+            let p = DrawnPhone()
+            p.pages["Home"] = .init(items: [item("Settings", 0.3)], goes: ["Settings": "Settings"])
+            p.pages["Settings"] = .init(items: [item("Display", 0.3), item("Search", 0.5)], goes: ["Display": "Display"])
+            p.pages["Display"] = .init(items: [item("Appearance", 0.2), item("Bold Text", 0.5, w: 0.8, on: false)])
+            p.go("Home")
+            let hands = PlanExecutor(p)
+            hands.saw(p.frame, ScreenList(controls: [], text: await p.text(), top: 0.055))
+            p.fastTextReads = 0; p.accurateTextReads = 0; p.controlReads = 0
+
+            // Step 1: numbered tap on seen picture with new expect -> 0 pre-tap OCR reads (cached baseline),
+            // only post-tap `met(.shows("Display"))` checks!
+            let s1 = await run(hands, #"{"do":"tap","n":1,"on":"Settings","expect":"Display"}"#)
+            check(s1.verified, "normal step 1 verified: \(s1)")
+            let fastAfterS1 = p.fastTextReads
+            let accAfterS1 = p.accurateTextReads
+            check(p.controlReads == 0, "normal step 1 uses 0 control walks: \(p.controlReads)")
+
+            // Step 2: working unchecked tap on Display -> transitions cleanly with 0 extra dead-tap wait.
+            let t2 = p.now
+            let s2 = await run(hands, #"{"do":"tap","on":"Display"}"#)
+            check(s2 == .sent("") && p.at == "Display", "normal working tap stays .sent: \(s2)")
+            check(p.fastTextReads == fastAfterS1 + 1 && p.accurateTextReads == accAfterS1 && p.controlReads == 0,
+                  "normal step 2 uses only placeItem's single fast read: fast=\(p.fastTextReads - fastAfterS1) acc=\(p.accurateTextReads - accAfterS1) ctrl=\(p.controlReads)")
+            check((p.now - t2) < 0.35, "normal working tap adds 0 dead-tap wait: dt=\(p.now - t2)")
+
+            // Step 3: switch toggle -> 2 control reads (initial check + post-tap verify), 0 extra OCR reads.
+            let fastBeforeS3 = p.fastTextReads
+            let s3 = await run(hands, #"{"do":"tap","on":"Bold Text","set":"on"}"#)
+            check(s3 == .did("Bold Text is on."), "normal switch verified: \(s3)")
+            check(p.fastTextReads == fastBeforeS3 && p.controlReads == 2, "normal switch uses exact 2 control reads and 0 OCR: ctrl=\(p.controlReads)")
+            check(p.sent.count == 3, "normal 3-step plan sends exactly 3 gestures: \(p.sent.count)")
+        }
     }
 
     @MainActor static func directReceipt() async throws {

@@ -9,9 +9,9 @@ import Foundation
     var onPoint: ((CGPoint, MacPointing) -> Void)?
 
     private final class LastLook: @unchecked Sendable {
-        let image: CGImage, display: MacScreen.DisplayInfo, axNodes: [AXNode], scene: MacScene, secureBoxes: [CGRect], capturedAt: Double
-        init(image: CGImage, display: MacScreen.DisplayInfo, axNodes: [AXNode], scene: MacScene, secureBoxes: [CGRect], capturedAt: Double) {
-            (self.image, self.display, self.axNodes, self.scene, self.secureBoxes, self.capturedAt) = (image, display, axNodes, scene, secureBoxes, capturedAt)
+        let image: CGImage, display: MacScreen.DisplayInfo, axNodes: [AXNode], items: [ScreenItem], scene: MacScene, secureBoxes: [CGRect], capturedAt: Double
+        init(image: CGImage, display: MacScreen.DisplayInfo, axNodes: [AXNode], items: [ScreenItem], scene: MacScene, secureBoxes: [CGRect], capturedAt: Double) {
+            (self.image, self.display, self.axNodes, self.items, self.scene, self.secureBoxes, self.capturedAt) = (image, display, axNodes, items, scene, secureBoxes, capturedAt)
         }
     }
 
@@ -24,6 +24,12 @@ import Foundation
     }
 
     private var lastLook: LastLook?
+    /// Latest known screen items for the active scene, reused as a zero-cost baseline for `expect` checks.
+    private var recentScreen: (items: [ScreenItem], scene: MacScene)?
+    /// Screen items read by `resolveTarget` immediately before the current step sent input.
+    private var lastResolvedItems: (items: [ScreenItem], scene: MacScene)?
+    /// Non-secret value of the focused field immediately before typing in the current step.
+    private var lastBeforeTypedValue: String?
     private lazy var drawingOverlay = DrawingOverlay()
     /// Per-stage timing from the most recent look(), in milliseconds.
     var lastLookTiming: (captureMs: Double, axMs: Double, ocrMs: Double) = (0, 0, 0)
@@ -35,7 +41,12 @@ import Foundation
     func look() async throws -> MacLook { try await capture(planning: false) }
     /// A plan may be made ahead while the last one still runs, so this doesn't change what the hands go by.
     func planningLook() async throws -> MacLook { try await capture(planning: true) }
-    func use(_ look: MacLook) { if let source = look.source as? LastLook { lastLook = source } }
+    func use(_ look: MacLook) {
+        if let source = look.source as? LastLook {
+            lastLook = source
+            recentScreen = (source.items, source.scene)
+        }
+    }
 
     private func capture(planning: Bool) async throws -> MacLook {
         let context = frontContext()
@@ -73,8 +84,11 @@ import Foundation
         let nodes = await Self.standing(ax.nodes, from: image, to: after)
         let items = MacFinder.merge(controls: nodes.map(\.item), ocr: ocr)
 
-        let source = LastLook(image: image, display: context.display, axNodes: nodes, scene: context.scene, secureBoxes: ax.secureBoxes, capturedAt: t0)
-        if !planning { lastLook = source }
+        let source = LastLook(image: image, display: context.display, axNodes: nodes, items: items, scene: context.scene, secureBoxes: ax.secureBoxes, capturedAt: t0)
+        if !planning {
+            lastLook = source
+            recentScreen = (items, context.scene)
+        }
         return MacLook(
             image: image,
             items: items,
@@ -165,9 +179,18 @@ import Foundation
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == context.pid else {
                 return .held("There is no unique actionable control named \(label).")
             }
+            let snapshotItems = snapshot.nodes.map(\.item)
+            let preExisting = StepVerify.preExistingExpect(
+                check: step.check, acts: true, opens: false, baseline: snapshotItems, shows: MacFinder.shows
+            )
             onPoint?(MacScreen.toGlobal(node.item.middle, on: context.display.bounds), .press)
             let answer = await MacAX.press(node.ref)
+            recentScreen = nil
             if answer == .success {
+                if let preExisting {
+                    await briefSettle(ms: 45)
+                    return .sent(StepVerify.joinNote("Pressed \(label).", preExisting))
+                }
                 guard let check = step.check else { return .sent("") }
                 guard await waitForCheck(check, limit: 2.5) else {
                     return .unsure("Pressed \(label), but \(describeCheck(check)) was not confirmed.")
@@ -183,6 +206,17 @@ import Foundation
         if Task.isCancelled { return .held("Cancelled.") }
         var acted = false, shown = false
         var actionNote = ""
+        lastResolvedItems = nil
+        lastBeforeTypedValue = nil
+        let isOpen: Bool = { if case .open = step.act { return true }; return false }()
+        var preExistingNote: String?
+        if step.acts, !isOpen, case .shows? = step.check {
+            let baseline = cachedBaseline(for: frontContext())
+            preExistingNote = StepVerify.preExistingExpect(
+                check: step.check, acts: step.acts, opens: isOpen, baseline: baseline, shows: MacFinder.shows
+            )
+        }
+        let willCheck = step.check != nil && preExistingNote == nil
         let checkLimit: Double = {
             switch step.act {
             case .open, .url: return 6.0
@@ -205,11 +239,16 @@ import Foundation
             actionNote = res.note
 
         case .click(let target, let kind):
-            let res = await performClick(target: target, kind: kind, hasCheck: step.check != nil)
+            let res = await performClick(target: target, kind: kind, hasCheck: willCheck)
             if case .held = res { return res }
+            if preExistingNote == nil, let resolved = lastResolvedItems {
+                preExistingNote = StepVerify.preExistingExpect(
+                    check: step.check, acts: true, opens: false, baseline: resolved.items, shows: MacFinder.shows
+                )
+            }
             if case .unsure = res {
-                // AXPress may have acted and changed the screen; let `expect` confirm if present.
-                if let check = step.check, await waitForCheck(check, limit: checkLimit) {
+                // AXPress may have acted and changed the screen; let a non-pre-existing `expect` confirm if present.
+                if preExistingNote == nil, let check = step.check, await waitForCheck(check, limit: checkLimit) {
                     return .did(res.note)
                 }
                 return res
@@ -221,13 +260,27 @@ import Foundation
             let res = await performSet(target: target, on: desired)
             guard res.fine else { return res }
             if case .already = res, step.check == nil { return res }
+            if preExistingNote == nil, let resolved = lastResolvedItems {
+                preExistingNote = StepVerify.preExistingExpect(
+                    check: step.check, acts: true, opens: false, baseline: resolved.items, shows: MacFinder.shows
+                )
+            }
             acted = (res.fine && { if case .already = res { return false }; return true }())
             shown = res.verified
             actionNote = res.note
 
         case .type(let text, let into, let submit, let replace):
-            let res = await performType(text: text, into: into, submit: submit, replace: replace, hasCheck: step.check != nil)
+            let res = await performType(text: text, into: into, submit: submit, replace: replace, hasCheck: willCheck)
             guard res.fine else { return res }
+            if preExistingNote == nil {
+                var extra = lastResolvedItems?.items ?? []
+                if let beforeVal = lastBeforeTypedValue, !beforeVal.isEmpty {
+                    extra.append(ScreenItem(words: beforeVal, box: .zero))
+                }
+                preExistingNote = StepVerify.preExistingExpect(
+                    check: step.check, acts: true, opens: false, baseline: extra, shows: MacFinder.shows
+                )
+            }
             acted = true
             shown = res.verified
             actionNote = res.note
@@ -243,7 +296,7 @@ import Foundation
                 }
                 acted = true
                 actionNote = "Pressed \(chordText)."
-                if step.check == nil { await briefSettle(ms: 60) }
+                if !willCheck { await briefSettle(ms: 60) }
             }
 
         case .menu(let path):
@@ -252,11 +305,11 @@ import Foundation
             case .pressed(let label):
                 acted = true
                 actionNote = "Chose \(label)."
-                if step.check == nil { await briefSettle(ms: 70) }
+                if !willCheck { await briefSettle(ms: 70) }
             case .held(let why):
                 return .held(why)
             case .unsure(let why):
-                if let check = step.check, await waitForCheck(check, limit: checkLimit) {
+                if preExistingNote == nil, let check = step.check, await waitForCheck(check, limit: checkLimit) {
                     return .did("Chose \(path.joined(separator: " > ")).")
                 }
                 return .unsure(why)
@@ -278,7 +331,7 @@ import Foundation
             }
             acted = true
             actionNote = "Scrolled \(way.rawValue)."
-            if step.check == nil { await briefSettle(ms: 70) }
+            if !willCheck { await briefSettle(ms: 70) }
 
         case .drag(let from, let to):
             let fromRes = await resolveTarget(from)
@@ -291,6 +344,11 @@ import Foundation
                 if case .failure(let why) = toRes { return .held("Drag target: \(why.why)") }
                 return .held("Couldn't find drag target.")
             }
+            if preExistingNote == nil, let resolved = lastResolvedItems {
+                preExistingNote = StepVerify.preExistingExpect(
+                    check: step.check, acts: true, opens: false, baseline: resolved.items, shows: MacFinder.shows
+                )
+            }
             onPoint?(start.global, .drag)
             let ok = await MacEvents.drag(from: start.global, to: end.global) { [weak self] pt in
                 self?.onPoint?(pt, .drag)
@@ -298,7 +356,7 @@ import Foundation
             guard ok else { return .unsure("Drag was interrupted before completion.") }
             acted = true
             actionNote = "Dragged."
-            if step.check == nil { await briefSettle(ms: 100) }
+            if preExistingNote != nil || !willCheck { await briefSettle(ms: 100) }
 
         case .wait(let words, let seconds):
             if let words {
@@ -332,6 +390,12 @@ import Foundation
             break
         }
 
+        if acted { recentScreen = nil }
+        if let preExistingNote {
+            if !acted { return .already(actionNote) }
+            if willCheck && !shown { await briefSettle(ms: 55) }
+            return .sent(StepVerify.joinNote(actionNote, preExistingNote))
+        }
         if let check = step.check {
             guard await waitForCheck(check, limit: checkLimit) else {
                 let why = "Sent, but \(describeCheck(check)) didn't come true."
@@ -578,48 +642,57 @@ import Foundation
             onPoint?(pt, .type)
         }
 
-        if replace {
-            let layout = MacKeys.LayoutMap.current()
-            if case .success(let selectAll) = MacKeys.parse("cmd+a", layout: layout) {
-                guard await MacEvents.pressChord(selectAll) else { return .held("Cancelled while selecting text.") }
-                try? await Task.sleep(nanoseconds: 25_000_000)
-            }
-            if text.isEmpty {
-                guard await MacEvents.pressChord(MacKeys.Chord(keyCode: CGKeyCode(kVK_Delete), flags: [])) else {
-                    return .unsure("Selected text, then cancelled before clearing.")
+        var beforeValueForBaseline: String?
+        let result = await StepVerify.finishType(
+            text: text,
+            replace: replace,
+            submit: submit,
+            readBefore: {
+                let snap = await MacAX.focusedValue(pid: context.pid)
+                if !snap.secure { beforeValueForBaseline = snap.value }
+                return .init(value: snap.value, secure: snap.secure)
+            },
+            prepareReplace: {
+                let layout = MacKeys.LayoutMap.current()
+                if case .success(let selectAll) = MacKeys.parse("cmd+a", layout: layout) {
+                    guard await MacEvents.pressChord(selectAll) else { return false }
+                    try? await Task.sleep(nanoseconds: 25_000_000)
                 }
+                return true
+            },
+            clearEmpty: {
+                await MacEvents.pressChord(MacKeys.Chord(keyCode: CGKeyCode(kVK_Delete), flags: []))
+            },
+            sendText: {
+                if pressing, let keys = MacEvents.keys(for: text, layout: MacKeys.LayoutMap.current()) {
+                    return await MacEvents.pressKeys(keys)
+                }
+                return await MacEvents.typeUnicode(text)
+            },
+            readAfter: {
+                let snap = await MacAX.focusedValue(pid: context.pid)
+                return .init(value: snap.value, secure: snap.secure)
+            },
+            pressReturn: {
+                await MacEvents.pressReturn()
+            },
+            sleepMs: { ms in
+                try? await Task.sleep(nanoseconds: ms * 1_000_000)
             }
+        )
+        if let val = beforeValueForBaseline, !val.isEmpty {
+            lastBeforeTypedValue = val
         }
-
-        if !text.isEmpty {
-            let sent: Bool
-            if pressing, let keys = MacEvents.keys(for: text, layout: MacKeys.LayoutMap.current()) {
-                sent = await MacEvents.pressKeys(keys)
-            } else {
-                sent = await MacEvents.typeUnicode(text)
-            }
-            guard sent else {
-                return .unsure("Typing was interrupted; part of the text may have been entered.")
-            }
+        let verified: Bool = { if case .did = result { return true }; return false }()
+        if !hasCheck && (submit || !verified) {
+            await briefSettle(ms: 60)
         }
-
-        if submit {
-            try? await Task.sleep(nanoseconds: 25_000_000)
-            guard await MacEvents.pressReturn() else {
-                return .unsure("Typed text, then cancelled before pressing Return.")
-            }
+        switch result {
+        case .did(let note): return .did(note)
+        case .sent(let note): return .sent(note)
+        case .held(let note): return .held(note)
+        case .unsure(let note): return .unsure(note)
         }
-
-        if !hasCheck { await briefSettle(ms: 60) }
-
-        // Read back the focused field's value where possible (never for secure fields).
-        let after = await MacAX.focusedInfo(pid: context.pid, displayBounds: context.display.bounds)
-        if !after.secure, let val = after.value, !val.isEmpty {
-            let snippet = val.count > 200 ? String(val.prefix(200)) + "…" : val
-            let typed = !text.isEmpty && val.contains(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            return typed ? .did("Typed. Field reads: \(snippet)") : .sent("Typed. Field reads: \(snippet)")
-        }
-        return .sent(text.isEmpty && submit ? "Pressed Return." : "Typed.")
     }
 
     private func waitForFocus(pid: pid_t, displayBounds: CGRect, near spot: CGPoint, limit: Double) async -> (editable: Bool, secure: Bool, matched: Bool, role: String?, label: String?) {
@@ -800,6 +873,11 @@ import Foundation
             displayBounds: context.display.bounds
         )
         let axItems = ax.nodes.map(\.item)
+        if recentScreen?.scene == context.scene, let existing = recentScreen?.items {
+            lastResolvedItems = (existing + axItems, context.scene)
+        } else {
+            lastResolvedItems = (axItems, context.scene)
+        }
         let axFound = MacFinder.find(words, in: axItems, near: target.spot)
         if case .one(let item) = axFound, item.control {
             let node = matchingNode(for: item, in: ax.nodes)
@@ -822,11 +900,13 @@ import Foundation
 
         let fastOCR = await QuickText.shared.read(image)
         var merged = MacFinder.merge(controls: axItems, ocr: fastOCR)
+        lastResolvedItems = (merged, context.scene)
         var found = MacFinder.find(words, in: merged, near: target.spot)
         if case .none = found {
             let nonASCII = !words.allSatisfy(\.isASCII)
             if let accOCR = await PreciseText.shared.read(image, nonASCII: nonASCII) {
                 merged = MacFinder.merge(controls: axItems, ocr: accOCR)
+                lastResolvedItems = (merged, context.scene)
                 found = MacFinder.find(words, in: merged, near: target.spot)
             }
         }
@@ -856,6 +936,13 @@ import Foundation
 
     // MARK: Expect checking & settling
 
+    private func cachedBaseline(for context: FrontContext) -> [ScreenItem]? {
+        if let recent = recentScreen, recent.scene == context.scene, !recent.items.isEmpty {
+            return recent.items
+        }
+        return nil
+    }
+
     private func waitForCheck(_ check: MacStep.Check, limit: Double) async -> Bool {
         let deadline = ProcessInfo.processInfo.systemUptime + limit
         var accurateChecked = false
@@ -869,6 +956,7 @@ import Foundation
                 budget: 0.18
             )
             let axItems = ax.nodes.map(\.item)
+            if !axItems.isEmpty { recentScreen = (axItems, context.scene) }
 
             switch check {
             case .on(let words):
@@ -879,20 +967,24 @@ import Foundation
                 if MacFinder.shows(words, in: axItems) { return true }
                 if let img = try? await MacScreen.capture(display: context.display) {
                     let fast = await QuickText.shared.read(img)
+                    if !fast.isEmpty { recentScreen = (MacFinder.merge(controls: axItems, ocr: fast), context.scene) }
                     if MacFinder.shows(words, in: fast) { return true }
                     // Use accurate OCR once near deadline or for non-Latin scripts.
                     let remaining = deadline - ProcessInfo.processInfo.systemUptime
                     if !accurateChecked && (remaining < 0.8 || !words.allSatisfy(\.isASCII)) {
                         accurateChecked = true
                         let nonASCII = !words.allSatisfy(\.isASCII)
-                        if let acc = await PreciseText.shared.read(img, nonASCII: nonASCII),
-                           MacFinder.shows(words, in: acc) { return true }
+                        if let acc = await PreciseText.shared.read(img, nonASCII: nonASCII) {
+                            if !acc.isEmpty { recentScreen = (MacFinder.merge(controls: axItems, ocr: acc), context.scene) }
+                            if MacFinder.shows(words, in: acc) { return true }
+                        }
                     }
                 }
             case .gone(let words):
                 if !MacFinder.shows(words, in: axItems),
                    let img = try? await MacScreen.capture(display: context.display) {
                     let fast = await QuickText.shared.read(img)
+                    if !fast.isEmpty { recentScreen = (MacFinder.merge(controls: axItems, ocr: fast), context.scene) }
                     if !fast.isEmpty && !MacFinder.shows(words, in: fast) {
                         let nonASCII = !words.allSatisfy(\.isASCII)
                         // The quick read stands in while the precise one isn't ready, but it can't read every script.
@@ -902,6 +994,7 @@ import Foundation
                             try? await Task.sleep(nanoseconds: 80_000_000)
                             if let img2 = try? await MacScreen.capture(display: context.display) {
                                 let again = await QuickText.shared.read(img2)
+                                if !again.isEmpty { recentScreen = (MacFinder.merge(controls: axItems, ocr: again), context.scene) }
                                 if !again.isEmpty && !MacFinder.shows(words, in: again) { return true }
                             }
                         }
