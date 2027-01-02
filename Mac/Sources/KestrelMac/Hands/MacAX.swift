@@ -471,6 +471,60 @@ enum MacAX {
         }
     }
 
+    static func takesText(_ role: String) -> Bool { editableRoles.contains(role) }
+    static func same(_ a: AXElementRef?, _ b: AXElementRef?) -> Bool {
+        guard let a, let b else { return false }
+        return CFEqual(a.raw, b.raw)
+    }
+    /// What has the keys, without reading anything in it.
+    static func focusedElement(pid: pid_t) async -> AXElementRef? {
+        await Task.detached(priority: .userInitiated) {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.15)
+            return copyElement(app, kAXFocusedUIElementAttribute).map(AXElementRef.init)
+        }.value
+    }
+
+    private static let boxes: Set<String> = ["AXSheet", "AXPopover", "AXMenu", "AXDialog", "AXSystemDialog", "AXApplicationDialog", "AXApplicationAlertDialog"]
+    /// Names what lies over `target` at `point`: another app's window, another window, or a dialog it isn't in.
+    /// Nil when it is free or that isn't certain. A page may well put a link over its own text.
+    /// Gives up after `limit`, so a slow app never holds up a click.
+    static func cover(over target: AXElementRef, at point: CGPoint, limit: Double = 0.02) async -> String? {
+        await Task.detached(priority: .userInitiated) { () -> String? in
+            ensureGlobalTimeout()
+            let deadline = ProcessInfo.processInfo.systemUptime + limit
+            var late: Bool { ProcessInfo.processInfo.systemUptime > deadline }
+            var raw: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &raw) == .success,
+                  let hit = raw else { return nil }
+            var chain = [AXUIElement](), at: AXUIElement? = hit, box: AXUIElement?
+            while let one = at, chain.count < 24 {
+                if CFEqual(one, target.raw) { return nil }
+                guard !late else { return nil }
+                chain.append(one)
+                if box == nil, [kAXRoleAttribute, kAXSubroleAttribute].contains(where: { copyString(one, $0).map(boxes.contains) == true }) { box = one }
+                at = copyElement(one, kAXParentAttribute)
+            }
+            if let box, !late {
+                // The target may be in that dialog too.
+                var up: AXUIElement? = target.raw, steps = 0
+                while let one = up, steps < 24 {
+                    if CFEqual(one, box) { return nil }
+                    guard !late else { return nil }
+                    up = copyElement(one, kAXParentAttribute); steps += 1
+                }
+                // Only a walk that reached the top says it isn't.
+                if up == nil { return nonEmpty(copyString(box, kAXTitleAttribute)).map { "\"\($0)\"" } ?? "a dialog" }
+            }
+            guard !late, let over = copyElement(hit, kAXWindowAttribute), let under = copyElement(target.raw, kAXWindowAttribute),
+                  !CFEqual(over, under) else { return nil }
+            var owner: pid_t = 0
+            guard AXUIElementGetPid(over, &owner) == .success, owner != ProcessInfo.processInfo.processIdentifier, !late else { return nil }
+            return nonEmpty(copyString(over, kAXTitleAttribute)).map { "\"\($0)\"" }
+                ?? NSRunningApplication(processIdentifier: owner)?.localizedName ?? "another window"
+        }.value
+    }
+
     /// Checks whether the frontmost app currently has at least one visible window with non-zero size.
     static func hasWindow(pid: pid_t) -> Bool {
         if MacScreen.frontWindowBounds(for: pid) != nil { return true }

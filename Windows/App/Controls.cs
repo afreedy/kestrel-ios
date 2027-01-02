@@ -6,7 +6,7 @@ namespace Kestrel;
 static class Controls
 {
     public sealed record Node(ScreenItem Item, IUIAutomationElement Element, int Type, bool Enabled, bool Secret);
-    public sealed record Focus(bool Known, bool Editable, bool Secret, string? Role, string? Label, Box? Box, string? Value);
+    public sealed record Focus(bool Known, bool Editable, bool Secret, string? Role, string? Label, Box? Box, string? Value, IUIAutomationElement? Element = null);
 
     // UIA_…PropertyId, …PatternId and …ControlTypeId.
     const int Name = 30005, Rect = 30001, Kind = 30003, Enabled = 30010, Offscreen = 30022, Password = 30019, Help = 30013, HasToggle = 30041, ToggleIs = 30086, HasSelect = 30036, SelectedIs = 30079;
@@ -75,25 +75,22 @@ static class Controls
         node.Element.GetCurrentPattern(ToggleId) is IUIAutomationTogglePattern t ? t.CurrentToggleState switch { ToggleState.ToggleState_On => true, ToggleState.ToggleState_Off => false, _ => (bool?)null }
         : node.Element.GetCurrentPattern(SelectId) is IUIAutomationSelectionItemPattern s ? s.CurrentIsSelected != 0 : null);
 
-    /// <summary>Asks the control to change itself. False when it can't.</summary>
-    public static Task<bool> Flip(Node node, bool to) => Task.Run(() => Try(() =>
+    /// <summary>Asks the control to change itself. Only No leaves it to the mouse.</summary>
+    public static Task<Pressed> Flip(Node node, bool to) => Task.Run(() => Aiming.Press(() =>
+        node.Element.GetCurrentPattern(ToggleId) is IUIAutomationTogglePattern t ? t.Toggle
+        : to && node.Element.GetCurrentPattern(SelectId) is IUIAutomationSelectionItemPattern s ? s.Select : null, Gone));
+    /// <summary>Opens or chooses a menu item without the mouse. Only No leaves it to the mouse.</summary>
+    public static async Task<Pressed> Choose(Node node, bool last)
     {
-        if (node.Element.GetCurrentPattern(ToggleId) is IUIAutomationTogglePattern t) { t.Toggle(); return true; }
-        if (to && node.Element.GetCurrentPattern(SelectId) is IUIAutomationSelectionItemPattern s) { s.Select(); return true; }
-        return false;
-    }));
-    /// <summary>Opens or chooses a menu item without the mouse. False when it can't.</summary>
-    public static async Task<bool> Choose(Node node, bool last)
-    {
-        var work = Task.Run(() => Try(() =>
-        {
-            if (!last && node.Element.GetCurrentPattern(ExpandId) is IUIAutomationExpandCollapsePattern x) { x.Expand(); return true; }
-            if (node.Element.GetCurrentPattern(InvokeId) is IUIAutomationInvokePattern i) { i.Invoke(); return true; }
-            return false;
-        }));
+        var work = Task.Run(() => Aiming.Press(() =>
+            !last && node.Element.GetCurrentPattern(ExpandId) is IUIAutomationExpandCollapsePattern x ? x.Expand
+            : node.Element.GetCurrentPattern(InvokeId) is IUIAutomationInvokePattern i ? i.Invoke : null, Gone));
         // An item that opens a dialog may not answer until the dialog closes.
-        return await Task.WhenAny(work, Task.Delay(500)) != work || await work;
+        return await Task.WhenAny(work, Task.Delay(500)) != work ? Pressed.Yes : await work;
     }
+    public static bool Same(IUIAutomationElement? a, IUIAutomationElement? b) => a is not null && b is not null && Try(() => uia.CompareElements(a, b) != 0);
+    /// <summary>What has the keys, without reading anything in it.</summary>
+    public static Task<IUIAutomationElement?> Holder() => Task.Run(() => Try(() => uia.GetFocusedElement()));
 
     public static async Task<Focus> Focused(uint process, Box display)
     {
@@ -105,7 +102,7 @@ static class Controls
             bool editable = !secret && type switch { Edit => !locked, Document => value is null ? e.GetCurrentPattern(TextId) is not null && e.CurrentIsKeyboardFocusable != 0 : !locked, ComboBox or Spinner => value is not null && !locked, _ => value is not null && !locked && e.GetCurrentPattern(TextId) is not null };
             var r = e.CurrentBoundingRectangle; string label = (e.CurrentName ?? "").Trim(), role = e.CurrentLocalizedControlType ?? "control";
             Box? box = new Box(r.left, r.top, r.right - r.left, r.bottom - r.top).Shared(display) is { } b ? new((b.X - display.X) / display.W, (b.Y - display.Y) / display.H, b.W / display.W, b.H / display.H) : null;
-            return new Focus(true, editable, secret, role, label.Length > 0 ? Step.Cut(label, 120) : null, box, secret || value is null ? null : value.CurrentValue);
+            return new Focus(true, editable, secret, role, label.Length > 0 ? Step.Cut(label, 120) : null, box, secret || value is null ? null : value.CurrentValue, e);
         }));
         var none = new Focus(false, false, false, null, null, null, null);
         return await Task.WhenAny(work, Task.Delay(500)) == work ? await work ?? none : none;

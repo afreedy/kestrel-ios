@@ -42,11 +42,10 @@ struct OverlayView: View {
 
     private var phaseLabel: String {
         switch state.phase {
+        case .thinking, .acting: presentation.typing ? "Waiting for you" : state.phase == .acting ? "Working" : "Thinking"
         case .idle: "Ready"
         case .starting: "Starting"
         case .listening: state.muted ? "Muted" : "Listening"
-        case .thinking: "Thinking"
-        case .acting: "Working"
         case .paused: "Paused"
         case .speaking: "Speaking"
         case .failed: "Stopped"

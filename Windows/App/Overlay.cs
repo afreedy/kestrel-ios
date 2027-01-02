@@ -20,6 +20,9 @@ sealed class Overlay : Window
     readonly TextBlock label, hint; readonly ContentControl body = new() { Focusable = false }; readonly Border typingBar; readonly TextBox field; readonly Button mute, pause, keyboard, close, sendButton; readonly TextBlock placeholder;
     (string Kind, string Text) shown; nint before; bool visible, dragged; double corner = 30;
     public bool Typing { get; private set; }
+    /// <summary>Told when the text field opens or closes.</summary>
+    public Action<bool>? OnTyping { get; set; }
+    public bool Empty => this.field.Text.Length == 0;
     public bool TookOver { get; set; }
     public bool Up => visible;
     nint Handle => new WindowInteropHelper(this).Handle;
@@ -95,7 +98,7 @@ sealed class Overlay : Window
     public void Refresh()
     {
         var phase = state.Phase; bool failed = phase == Phase.Failed; var wanted = Wanted(); bool open = wanted.Kind is not null || Typing;
-        label.Text = phase switch { Phase.Idle => "Ready", Phase.Starting => "Starting", Phase.Listening => state.Muted ? "Muted" : "Listening", Phase.Thinking => "Thinking", Phase.Acting => "Working", Phase.Paused => "Paused", Phase.Speaking => "Speaking", _ => "Stopped" };
+        label.Text = phase switch { Phase.Idle => "Ready", Phase.Starting => "Starting", Phase.Listening => state.Muted ? "Muted" : "Listening", Phase.Thinking or Phase.Acting when Typing => "Waiting for you", Phase.Thinking => "Thinking", Phase.Acting => "Working", Phase.Paused => "Paused", Phase.Speaking => "Speaking", _ => "Stopped" };
         hint.Text = phase == Phase.Starting ? "Getting ready" : phase == Phase.Listening && !state.Muted && !open ? "Speak or type" : ""; hint.Visibility = hint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         mute.Content = state.Muted ? "\uEC54" : "\uE720"; Label(mute, state.Muted ? "Unmute microphone" : "Mute microphone"); Paint(mute, state.Muted); mute.IsEnabled = !failed;
         pause.Content = phase == Phase.Paused ? "\uE768" : "\uE769"; Label(pause, phase == Phase.Paused ? "Continue" : "Pause"); Paint(pause, phase == Phase.Paused); pause.IsEnabled = !failed;
@@ -162,6 +165,7 @@ sealed class Overlay : Window
             // The keyboard goes back to where it was.
             if (Native.GetForegroundWindow() == Handle && before != 0 && Native.IsWindow(before)) Apps.Activate(before);
         }
+        OnTyping?.Invoke(on);
     }
     void Submit() { var text = field.Text.Trim(); if (text.Length == 0) return; field.Clear(); send(text); }
 

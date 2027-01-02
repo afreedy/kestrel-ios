@@ -98,8 +98,11 @@ enum MacPointing: Equatable, Sendable { case move, press, drag, type }
     func pause()
     func resume()
     var muted: Bool { get set }
+    /// The owner has the text field open. Nothing is sent meanwhile, or their keys and Kestrel's would mix.
+    var composing: Bool { get set }
 }
 extension MacCallControl {
+    var composing: Bool { get { false } set {} }
     func continueHandoff(_ handoff: TaskHandoff) {
         say(handoff.continuationPrompt())
     }

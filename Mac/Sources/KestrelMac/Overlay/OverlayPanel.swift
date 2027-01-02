@@ -251,7 +251,11 @@ final class OverlayController {
         setTyping(!presentation.typing)
     }
 
+    /// Told when the text field opens or closes.
+    var onTyping: ((Bool) -> Void)?
+
     func setTyping(_ open: Bool) {
+        let changed = presentation.typing != open
         presentation.typing = open
         panel.allowsKeyInput = open
         if open {
@@ -262,6 +266,7 @@ final class OverlayController {
                 panel.resignKey()
             }
         }
+        if changed { onTyping?(open) }
     }
 
     private func resizeKeepingTopPinned(to measured: CGSize) {

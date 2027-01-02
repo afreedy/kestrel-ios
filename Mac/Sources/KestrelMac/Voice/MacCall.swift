@@ -29,7 +29,8 @@ import os
     private var pendingTyped: String?
     private var pendingHandoff: TaskHandoff?
     private var heldUntil = 0.0
-    private var held: Bool { paused || now < heldUntil }
+    private var held: Bool { paused || composing || now < heldUntil }
+    var composing = false { didSet { if oldValue, !composing { wakeUnheldWaiters() } } }
     private var unheldWaiters = [(id: UInt64, cont: CheckedContinuation<Void, Never>)]()
     private var nextWaitID: UInt64 = 1
 
@@ -241,6 +242,7 @@ import os
     func hangUp() {
         active = false
         paused = false
+        composing = false
         earsRefused = false
         callEpoch &+= 1
         pendingTyped = nil
@@ -464,7 +466,7 @@ import os
     private func waited() async -> Bool {
         guard held else { return false }
         while active, held, !Task.isCancelled {
-            let timeout: Double? = paused ? nil : max(0.01, heldUntil - now)
+            let timeout: Double? = paused || composing ? nil : max(0.01, heldUntil - now)
             await waitUnheld(timeout: timeout)
         }
         return true

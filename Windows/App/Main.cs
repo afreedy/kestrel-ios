@@ -110,6 +110,7 @@ sealed class App : Application
         // Made here, because it reports back to this thread.
         models = new(Path.Combine(Kestrel.Settings.Root, "Models")); brain = new(settings, Path.Combine(AppContext.BaseDirectory, "Bridge", "pc.mjs"), Node); skills = new(brain.SkillsAsync, System.IO.Path.Combine(Settings.Root, "skills.json"), _ => Environment.OSVersion.Version.Build.ToString()); phone = new(Path.Combine(AppContext.BaseDirectory, "Bridge", "mac.mjs"), Node); ears = new(models, settings); voice = new(settings, models, ears); body = new();
         overlay = new(state, settings, flags.InCaptures, ToggleMute, TogglePause, EndCall, SendTyped); pointer = new(flags.InCaptures);
+        overlay.OnTyping = Typing; unused.Tick += (_, _) => { if (overlay.Empty && state.Phase is Phase.Thinking or Phase.Acting) overlay.SetTyping(false); };
         body.BeforeClick = overlay.StepAside;
         hooks = new(() => state.Phase, overlay.Covers, body.ClearDrawings, a => { if (a == TakeOver.Action.End) EndCall(); else if (state.Phase == Phase.Acting && call is not null) { overlay.TookOver = true; Note("take-over"); call.Pause(); } });
         hotKey = new(settings, ToggleCall); hotKey.Changed += Titles; state.Changed += Apply;
@@ -176,6 +177,8 @@ sealed class App : Application
 
     void Apply()
     {
+        // They said it instead.
+        if (state.Heard != heardLast) { heardLast = state.Heard; if (heardLast.Length > 0 && overlay.Typing && overlay.Empty) overlay.SetTyping(false); }
         overlay.Refresh(); session?.See(state); if (session is null && log is not null) Watch(); Titles(); if (demo is not null) return;
         switch (state.Phase)
         {
@@ -214,9 +217,19 @@ sealed class App : Application
     }
     async void SendTyped(string text)
     {
-        overlay.SetTyping(false); if (call is null || !state.Live) StartCall();
+        sending = true; overlay.SetTyping(false); sending = false; if (call is null || !state.Live) StartCall();
         // A typed request doesn't wait for the microphone.
         await Dispatcher.Yield(); call?.Say(text);
+        // Opened again for another one by now, perhaps.
+        if (call is not null) call.Composing = overlay.Typing;
+    }
+    /// <summary>An empty text field nobody uses doesn't hold up a task for longer than this.</summary>
+    readonly DispatcherTimer unused = new() { Interval = TimeSpan.FromSeconds(10) }; bool sending; string heardLast = "";
+    void Typing(bool open)
+    {
+        unused.Stop(); if (open) unused.Start();
+        // What was typed comes before the steps that waited for it, so SendTyped lets go after it.
+        if (call is not null && (open || !sending)) call.Composing = open;
     }
     void OpenSettings() { if (settingsWindow is null) { settingsWindow = new(settings, brain, skills, hotKey, models, voice, phone, updates, Renew, () => state.Live, OpenSetup); settingsWindow.Closed += (_, _) => settingsWindow = null; settingsWindow.Show(); } settingsWindow.WindowState = WindowState.Normal; Front(settingsWindow); }
     void OpenSetup() { if (setupWindow is null) { setupWindow = new(settings, brain, models, hotKey.Label, () => settings.SetUp = true); setupWindow.Closed += (_, _) => setupWindow = null; setupWindow.Show(); } setupWindow.WindowState = WindowState.Normal; Front(setupWindow); }

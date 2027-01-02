@@ -28,7 +28,10 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
     (double At, Look Look)? prewarmed; int lookEpoch;
 
     public IReadOnlyList<ModelTurn.Message> History => history;
-    bool Held => paused || Now < heldUntil;
+    bool Held => paused || composing || Now < heldUntil;
+    bool composing;
+    /// <summary>The owner has the text field open. Nothing is sent meanwhile, or their keys and Kestrel's would mix.</summary>
+    public bool Composing { get => composing; set { composing = value; if (!value) Release(); } }
 
     public bool Muted
     {
@@ -98,7 +101,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
     public void HangUp() { Shut(); state.Phase = Phase.Idle; state.Heard = ""; }
     void Shut()
     {
-        active = paused = earsRefused = false; epoch++; pendingTyped = null; heldUntil = 0;
+        active = paused = composing = earsRefused = false; epoch++; pendingTyped = null; heldUntil = 0;
         Release();
         live.Cancel(); early?.Cancel(); early = null; work?.Stop.Cancel(); work = null;
         body.OnPoint = null; ears.OnLevel = null; ears.Close(); voice.OnSpeakingChange = null; voice.Stop(); brain.Close();
@@ -221,7 +224,7 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         while (active && Held)
         {
             var go = released.Task;
-            if (paused) await go.WaitAsync(stop); else await Task.WhenAny(go, Task.Delay(TimeSpan.FromSeconds(Math.Max(0.01, heldUntil - Now)), stop));
+            if (paused || composing) await go.WaitAsync(stop); else await Task.WhenAny(go, Task.Delay(TimeSpan.FromSeconds(Math.Max(0.01, heldUntil - Now)), stop));
             stop.ThrowIfCancellationRequested();
         }
         return true;
