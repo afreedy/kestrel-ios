@@ -8,7 +8,7 @@ using System.Threading.Channels;
 namespace Kestrel;
 
 /// <summary>A question to a model with all that was said before it in this call.</summary>
-public sealed record ModelTurn(string Rules, IReadOnlyList<ModelTurn.Message> Messages, string? Session = null)
+public sealed record ModelTurn(string Rules, IReadOnlyList<ModelTurn.Message> Messages, string? Session = null, bool Harder = false)
 {
     public sealed record Message(bool Owner, string Text, byte[]? Image = null);
 
@@ -178,6 +178,7 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
         var body = About("plan", turn.Rules); string mine;
         lock (gate) mine = turn.Session ?? session;
         body["session"] = mine;
+        if (turn.Harder) body["harder"] = true;
         body["messages"] = new JsonArray([.. turn.Messages.Select(m =>
         {
             var one = new JsonObject { ["owner"] = m.Owner, ["text"] = m.Text };

@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agyEnv, agyRun } from './accounts.mjs';
-import { continuationScreen, ending, flat, imageBase64, isContinuation, reason, stripImages, waitDrain } from './claude.mjs';
+import { raised, continuationScreen, ending, flat, imageBase64, isContinuation, reason, stripImages, waitDrain } from './claude.mjs';
 
 const levels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 // An agent of its own takes the place of the coding one, with its tools, skills, rules and servers.
@@ -162,11 +162,21 @@ export class Antigravity {
       this.sessions.delete(oldest);
     }
   }
-  async *plan({ rules, messages, model, effort, session }, signal) {
+  async *plan({ rules, messages, model, effort, session, harder }, signal) {
     model = await this.resolveModel(model, effort);
     if (signal.aborted) return;
     this.pruneSessions();
 
+    let target = model;
+    const suffix = model.match(/^(.+)-(none|minimal|low)$/);
+    if (harder && suffix) {
+      const [, base, current] = suffix;
+      const level = await raised(current, async () => {
+        const choices = this.known ? group(this.known) : await this.choices();
+        return choices.find(m => m.id === base)?.efforts;
+      });
+      target = base + '-' + level;
+    }
     const key = JSON.stringify([model, rules]);
     const prev = session ? this.sessions.get(session) : null;
     if (prev) this.sessions.delete(session);
@@ -204,6 +214,11 @@ export class Antigravity {
       signal.addEventListener('abort', stop, { once: true });
       let saved = false, retryFresh = false, finished = false;
       try {
+        if (target !== (reuse ? prev.model : model)) {
+          const changed = this.call('session/set_model', { sessionId: id, modelId: target });
+          if (!await waitDrain(changed.then(() => true), signal)) throw new Error('model');
+          if (signal.aborted) return;
+        }
         const { message: last, id: screen } = continuationScreen(messages.at(-1), reuse ? prev.screen : null);
         const prompt = [];
         const imageData = imageBase64(last.image);
@@ -216,7 +231,7 @@ export class Antigravity {
           await new Promise(go => { wake = go; });
         }
         if (session && !cancelled && !failure && full.length > 0 && this.child && !this.closed) {
-          this.sessions.set(session, { sessionId: id, key, messages: stripImages(messages), reply: full, screen, settled, at: Date.now() });
+          this.sessions.set(session, { sessionId: id, key, model: target, messages: stripImages(messages), reply: full, screen, settled, at: Date.now() });
           this.pruneSessions();
           saved = true;
         }

@@ -338,16 +338,47 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         #expect(restored == memory)
     }
 
-    @Test func doneIsOnlySaidAfterSomethingWasSeen() async {
-        for (outcome, asked) in [(MacOutcome.sent(""), 2), (.did("Saved."), 1)] {
-            let state = CallState(), brain = FakeBrain(), body = FakeBody(), voice = FakeVoice()
+    @Test func onlyOneRecoveryTurn() async {
+        let body = FakeBody(), brain = FakeBrain(), state = CallState()
+        body.runHandler = { _ in .held("Missing") }
+        brain.handler = { _, i in FakeBrain.lines(i < 3 ? [#"{"do":"click","on":"Missing"}"#] : [#"{"do":"answer","text":"Not there"}"#]) }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        await call.start()
+        call.say("find it")
+        #expect(await waitUntil { state.reply == "Not there" })
+        #expect(brain.turns.map(\.harder) == [false, false, true, false])
+        call.hangUp()
+    }
+
+    @Test func proofSurvivesLook() async {
+        for (outcome, count) in [(MacOutcome.sent(""), 3), (.did(""), 2)] {
+            let body = FakeBody(), brain = FakeBrain(), state = CallState()
             body.runHandler = { _ in outcome }
+            brain.handler = { _, i in FakeBrain.lines(i == 0 ? [#"{"do":"click","on":"Save"}"#, #"{"do":"look"}"#]
+                : [i == 1 ? #"{"do":"done","text":"Saved"}"# : #"{"do":"done","text":"Couldn’t confirm"}"#]) }
+            let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+            await call.start()
+            call.say("save")
+            #expect(await waitUntil { !state.reply.isEmpty })
+            #expect(brain.turns.count == count)
+            #expect(body.used.count == count && body.ran.count == 1)
+            call.hangUp()
+        }
+    }
+
+    @Test func doneIsOnlySaidAfterSomethingWasSeen() async {
+        for (outcome, changes, asked, looks) in [(MacOutcome.sent(""), false, 2, 3), (.sent(""), true, 1, 2), (.did("Saved."), false, 1, 1)] {
+            let state = CallState(), brain = FakeBrain(), body = FakeBody(), voice = FakeVoice()
+            body.looks = [FakeBody.makeLook()]
+            body.runHandler = { _ in if changes { body.looks = [FakeBody.makeLook(window: "Dock hidden")] }; return outcome }
             brain.handler = { _, index in FakeBrain.lines(index == 0 ? [#"{"do":"keys","keys":"cmd+option+d"}"#, #"{"do":"done","text":"The Dock hides now."}"#] : [#"{"do":"done","text":"I pressed it, but couldn't see a change."}"#]) }
             let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: voice)
             await call.start()
+            #expect(await waitUntil { body.lookCount == 1 })
             call.say("hide the dock")
             #expect(await waitUntil { state.phase == .listening && !state.reply.isEmpty })
-            #expect(brain.turns.count == asked)
+            #expect(brain.turns.count == asked && body.used.count == asked)
+            #expect(body.lookCount == looks)
             #expect(state.reply == (asked == 2 ? "I pressed it, but couldn't see a change." : "The Dock hides now."))
             if asked == 2 { #expect(brain.turns[1].messages.last?.text.contains("Nothing shows that the last step did anything") == true) }
             call.hangUp()
@@ -365,7 +396,8 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice(), recipeFile: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), guides: guides, names: { [] })
         await call.start()
         call.say("save a copy")
-        #expect(await waitUntil { brain.turns.count == 2 })
+        #expect(await waitUntil { brain.turns.count == 3 })
+        #expect(ran.count == 1, "an unconfirmed click isn't replayed")
         let first = brain.turns[0].messages.last!.text, second = brain.turns[1].messages
         #expect(first.contains("1 Save 550,810") && first.contains("cmd+shift+s"))
         #expect(second.first?.text.contains(ScreenList.title) == false && second.last?.text.contains(ScreenList.title) == true)
@@ -793,6 +825,7 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
 
     @Test func theLastStepStaysUpWhileTheNextPlanIsMade() async {
         let state = CallState(), brain = FakeBrain(), body = FakeBody()
+        body.looks = [FakeBody.makeLook(app: "Notes")]
         brain.handler = { _, index in
             switch index {
             case 0: FakeBrain.lines([#"{"do":"open","app":"Notes"}"#, #"{"do":"look"}"#])

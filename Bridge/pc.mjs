@@ -91,7 +91,7 @@ export function desk(engines, say, memory, sign, skills, peer) {
     async plan(ask, tell, signal) {
       const { engine, model, account } = pick(ask);
       if (!Array.isArray(ask.messages) || !ask.messages.length || !/^[\w-]{1,64}$/.test(ask.session ?? 'none')) throw new Error('model');
-      for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model, effort: ask.effort, account, session: ask.session }, signal)) {
+      for await (const text of engine.plan({ rules: String(ask.rules ?? ''), messages: ask.messages, model, effort: ask.effort, account, session: ask.session, harder: ask.harder === true }, signal)) {
         if (signal.aborted) break;
         tell({ text });
       }

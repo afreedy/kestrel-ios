@@ -21,13 +21,106 @@ enum Steer: Equatable {
     }
 }
 
+/// Lives for one request. A look, a spoken update or a memory write cannot
+/// turn an unchecked input into a verified one.
+struct FinishProof {
+    private let request: String
+    private var shown: Bool?
+    private var remembered = false
+    private(set) var checked = false
+    /// The last input was sent and nothing has shown yet whether it worked.
+    private(set) var pending = false
+    private var opened: String?
+    init(_ words: String) {
+        var goal = Steer.words(words).joined(separator: " ")
+        for prefix in ["please ", "can you ", "could you ", "just "] where goal.hasPrefix(prefix) { goal.removeFirst(prefix.count) }
+        for suffix in [" please", " instead", " for me", " app"] where goal.hasSuffix(suffix) { goal.removeLast(suffix.count) }
+        request = goal
+    }
+
+    private func openOnly(_ name: String) -> Bool {
+        !name.isEmpty && ["open ", "open up ", "launch ", "switch to ", "go to "].contains { request == $0 + name }
+    }
+
+    mutating func action(verified: Bool, sent: Bool = false, opening: String? = nil) {
+        pending = sent && opening == nil
+        if let opening {
+            let name = Steer.words(opening).joined(separator: " ")
+            let only = openOnly(name)
+            opened = only ? name : nil
+            shown = only && shown != false
+        } else {
+            opened = nil
+            shown = verified
+        }
+    }
+    /// The screen looks different since that input, which is enough without asking the model again.
+    mutating func changed() { if pending { shown = true; pending = false } }
+    mutating func memory() { remembered = true }
+    mutating func needsLook(_ reply: String, front: String = "", leftover: Bool = false) -> Bool {
+        guard !checked else { return false }
+        let satisfied = shown ?? (remembered || openOnly(Steer.words(front).joined(separator: " ")) || Steer.words(reply).contains("already"))
+        guard !satisfied || leftover else { return false }
+        checked = true
+        return true
+    }
+
+    /// Only use the picture if no input has since made it stale.
+    func leftover(_ controls: [ScreenItem], app: String, window: String? = nil) -> Bool {
+        guard shown != nil || !remembered else { return false }
+        if let opened, !app.isEmpty {
+            let front = Steer.words(app).joined(separator: " ")
+            if !front.contains(opened) && !opened.contains(front) { return true }
+        }
+        let saving = request.split(separator: " ").contains("save")
+        if saving, let window, window.hasSuffix(" — Edited") || window.hasSuffix(" - Unsaved") { return true }
+        let buttons = Set(controls.lazy.filter(\.control).map(\.words))
+        return buttons.contains("Allow") && (buttons.contains("Don’t Allow") || buttons.contains("Don't Allow"))
+            || saving && buttons.isSuperset(of: ["Save", "Cancel"]) && !buttons.isDisjoint(with: ["Save As", "Save As:", "Don’t Save", "Don't Save"])
+    }
+}
+
 /// Whether a request still gets anywhere. One that does may take as many steps
 /// as it needs. Only a long time without any change ends it.
 struct Headway {
     /// Far beyond any real request. It only keeps a runaway from using up a plan.
     static let most = 400
     private var turns = 0, idle = 0, since: Double, blindSince: Double?
-    init(at now: Double) { since = now }
+    private let repeating: Bool
+    init(at now: Double, request: String = "") {
+        since = now
+        repeating = Steer.words(request).contains { ["game", "games", "keypad", "stepper"].contains($0) }
+    }
+    private var recent: [(key: String, picture: [UInt8])] = []
+    private var misses = 0, recovering = false
+    private(set) var harder = false
+
+    mutating func takeHarder() -> Bool {
+        defer { harder = false }
+        return harder
+    }
+
+    static func repeatable(_ label: String) -> Bool {
+        label.count <= 1 || ["next", "previous", "next page", "previous page", "increment", "decrement",
+            "increase", "decrease", "plus", "minus", "jump", "fire", "shoot", "up", "down", "left", "right", "pageup", "pagedown"].contains(label.lowercased())
+    }
+
+    // Compare plans with their own pictures. Repeated input on new pages is progress.
+    mutating func observe(_ key: String?, outline: [UInt8], missed: Bool) {
+        misses = missed ? misses + 1 : 0
+        var loop = false
+        if !repeating, let key, !outline.isEmpty {
+            recent.append((key, outline))
+            if recent.count > 4 { recent.removeFirst() }
+            let n = recent.count
+            func same(_ a: Int, _ b: Int) -> Bool { !ScreenPatch.differs(recent[a].picture, recent[b].picture) }
+            loop = n >= 2 && same(n-1, n-2) && (recent[n-2].key == key || n >= 3 && same(n-2, n-3))
+                || n == 4 && recent[0].key == recent[2].key && recent[1].key == key && same(0, 2) && same(1, 3)
+        } else { recent.removeAll() }
+        let stuck = loop || misses >= 2 || (!repeating && key != nil && stalled)
+        harder = stuck && !recovering
+        recovering = stuck
+    }
     /// Answers in a row that changed nothing.
     var stalled: Bool { idle >= 5 }
     /// After each answer. `moved` when a step worked and the screen changed.
