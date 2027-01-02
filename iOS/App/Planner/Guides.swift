@@ -52,7 +52,8 @@ struct GuidePack: Codable, Sendable {
     /// From the app, or beside this file when a test runs it.
     static func named(_ name: String) -> GuidePack {
         var places = [Bundle.main.url(forResource: "guides-" + name, withExtension: "json")]
-        #if DEBUG || os(macOS)
+        #if DEBUG
+        // Never in a release: it would carry the folders of whoever built it.
         places.append(URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().appending(path: "Guides/guides-\(name).json"))
         #endif
         for place in places.compactMap({ $0 }) { if let data = try? Data(contentsOf: place), let pack = read(data) { return pack } }
