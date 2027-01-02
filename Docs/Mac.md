@@ -77,7 +77,7 @@ On first run Kestrel asks for four permissions:
 - **Move the mouse** or click while Kestrel is working and it pauses. Choose Continue to hand the Mac back.
 - To type instead of talk, use the keyboard button in the overlay or **Type a request** in the menu bar.
 
-Choose the AI model, how hard it thinks, and spoken replies in Settings. With several accounts for one service, you can also pick the one to use there. **AI accounts** adds one.
+Choose the AI model, how hard it thinks, normal or fast mode (when the chosen model supports it), and spoken replies in Settings. With several accounts for one service, you can also pick the one to use there. **AI accounts** adds one.
 
 **Voices.** Replies are read by one of eight voices, the same as on the iPhone. Pick one under **Who speaks** and it says a few words. They are fetched once from Hugging Face (136 MB) when the app opens with **Speak replies** on, and then work on this Mac alone. Until they are here, and for languages they don't have, the Mac's own voice speaks.
 

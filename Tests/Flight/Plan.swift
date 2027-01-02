@@ -1094,7 +1094,24 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         let goChoices = ProviderWire.choices(.openCodeGo, goList)
         check(goChoices.map(\.id) == ["seer"] && goChoices.first?.name == "Seer" && (goChoices.first?.efforts ?? []) == ["low", "high", "max"], "go models see and say how they think")
         check(ProviderWire.models(.openCodeGo, goList).map(\.id) == ["seer"], "go model names")
-        var book = ProviderBook(); book.chosen = .claude; book.backup = .mac; book[.claude].model = "x"
+        check(goChoices.first?.fast == false, "go models do not advertise fast tier by default")
+        // Fast mode vs normal mode across direct API providers and legacy decoding.
+        check(fields["service_tier"] == nil && claude.value(forHTTPHeaderField: "anthropic-beta") == nil, "normal mode omits fast fields")
+        let (_, openAIFast, _) = try body(.openAI) { $0.fast = true }
+        let (_, chatGPTFast, _) = try body(.chatGPT) { $0.fast = true }
+        let (claudeFastReq, claudeFast, _) = try body(.claude) { $0.fast = true }
+        let (_, geminiFast, _) = try body(.gemini) { $0.fast = true }
+        let (_, routerFast, _) = try body(.openRouter) { $0.fast = true }
+        check(openAIFast["service_tier"] as? String == "priority" && chatGPTFast["service_tier"] as? String == "priority", "openai and chatgpt fast tier")
+        check(claudeFast["speed"] as? String == "fast" && claudeFastReq.value(forHTTPHeaderField: "anthropic-beta") == "fast-mode-2026-02-01", "claude fast mode")
+        check(geminiFast["serviceTier"] as? String == "priority" && routerFast["service_tier"] as? String == "priority", "gemini and openrouter fast tier")
+        check(ProviderWire.choices(.chatGPT, Data(#"{"models":[{"slug":"a","visibility":"list","service_tiers":[{"id":"priority"}]},{"slug":"b","visibility":"list","service_tiers":[]}]}"#.utf8)).map(\.fast) == [true, false], "chatgpt fast metadata")
+        check(ProviderWire.choices(.claude, Data(#"{"data":[{"id":"claude-fable-5-2","supports_fast_mode":true},{"id":"claude-haiku-4-5","supports_fast_mode":false},{"id":"claude-opus-5-5"}]}"#.utf8)).map(\.fast) == [true, false, true], "claude fast metadata")
+        check(ProviderWire.choices(.compatible, Data(#"{"data":[{"id":"local"}]}"#.utf8)).first?.fast == false, "compatible omits fast unless advertised")
+        let legacySetup = try JSONDecoder().decode(ProviderSetup.self, from: Data(#"{"model":"m","base":"https://api.openai.com/v1","effort":"low"}"#.utf8))
+        let legacyChoice = try JSONDecoder().decode(ModelChoice.self, from: Data(#"{"id":"m","name":"M"}"#.utf8))
+        check(!legacySetup.fast && !legacyChoice.fast, "legacy saved setup and choices default to normal mode")
+        var book = ProviderBook(); book.chosen = .claude; book.backup = .mac; book[.claude].model = "x"; book[.claude].fast = true
         check(try JSONDecoder().decode(ProviderBook.self, from: JSONEncoder().encode(book)) == book && book.order == [.claude, .mac], "saved whole")
     }
 
@@ -1150,15 +1167,15 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         }
         // Lines from Bridge/seal.mjs, given by the script that runs this.
         if CommandLine.arguments.count > 1 {
-            let list = try MacSeal.close(Data(#"{"models":["a:b"],"choices":[{"id":"a:b","name":"B","maker":"A","efforts":["low"]}]}"#.utf8), key: key, about: "id:0")
-            check(try MacSeal.answer(list, key: key, id: "id", index: 0) == .models([ModelChoice(id: "a:b", name: "B", maker: "A", efforts: ["low"])]), "models with levels")
+            let list = try MacSeal.close(Data(#"{"models":["a:b"],"choices":[{"id":"a:b","name":"B","maker":"A","efforts":["low"],"fast":true}]}"#.utf8), key: key, about: "id:0")
+            check(try MacSeal.answer(list, key: key, id: "id", index: 0) == .models([ModelChoice(id: "a:b", name: "B", maker: "A", efforts: ["low"], fast: true)]), "models with levels and fast")
             let people = try MacSeal.close(Data(#"{"accounts":[{"maker":"codex","service":"Codex","id":"work","name":"Work","email":"w@x.y","plan":"Team"},{"id":"nobody"}]}"#.utf8), key: key, about: "id:0")
             check(try MacSeal.answer(people, key: key, id: "id", index: 0) == .accounts([MacAccount(maker: "codex", service: "Codex", account: "work", name: "Work", email: "w@x.y", plan: "Team")]), "accounts on the Mac")
             let out = try MacSeal.close(Data(#"{"error":"account"}"#.utf8), key: key, about: "id:0")
             do { _ = try MacSeal.answer(out, key: key, id: "id", index: 0); check(false, "signed out") } catch { check(error as? ProviderFault == ProviderFault(kind: .key, code: "mac-account"), "signed out") }
-            let asked = try MacSeal.question("plan", nil, model: "codex:x", effort: nil, accounts: ["codex": "work"], key: key)
+            let asked = try MacSeal.question("plan", nil, model: "codex:x", effort: nil, fast: true, accounts: ["codex": "work"], key: key)
             let sent = try JSONSerialization.jsonObject(with: MacSeal.open(asked.line.trimmingCharacters(in: .newlines), key: key, about: "ask")) as? [String: Any]
-            check(sent?["accounts"] as? [String: String] == ["codex": "work"], "the account goes along")
+            check(sent?["accounts"] as? [String: String] == ["codex": "work"] && sent?["fast"] as? Bool == true, "the account and fast mode go along")
             var accounts = MacAccounts(known: [MacAccount(maker: "codex", service: "Codex", account: "main", name: "Personal"), MacAccount(maker: "codex", service: "Codex", account: "work", name: "Work"), MacAccount(maker: "claude", service: "Claude Code", account: "main", name: "Main")])
             check(accounts.makers == ["codex", "claude"] && accounts.use("codex")?.one.name == "Personal" && accounts.use("claude")?.several == false, "main unless picked")
             accounts.chosen["codex"] = "work"
@@ -1166,7 +1183,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
             accounts.chosen["codex"] = "gone"
             check(accounts.use("codex") == nil, "never quietly another account")
             check(try MacSeal.answer(CommandLine.arguments[1], key: key, id: "node", index: 3) == .text("from node"), "the bridge's seal")
-            print("ASK " + (try MacSeal.question("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo")], harder: true), model: "claude:sonnet", effort: nil, key: key).line), terminator: "")
+            print("ASK " + (try MacSeal.question("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo")], harder: true), model: "claude:sonnet", effort: nil, fast: true, key: key).line), terminator: "")
             if CommandLine.arguments.count > 2 {
                 let hex = CommandLine.arguments[2]
                 var payload = Data()
@@ -1177,7 +1194,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
                     idx = next
                 }
                 check(try MacSeal.binaryAnswer(payload, key: key, streamId: 9, seq: 0) == .text("binary node"), "v2 binary answer from node")
-                let bin = try MacSeal.binaryQuestion("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo", image: Data([0xff, 0xd8, 0xff, 0xe0]))], harder: true), model: "claude:sonnet", effort: nil, key: key, streamId: 7)
+                let bin = try MacSeal.binaryQuestion("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo", image: Data([0xff, 0xd8, 0xff, 0xe0]))], harder: true), model: "claude:sonnet", effort: nil, fast: true, key: key, streamId: 7)
                 print("BINASK " + bin.frame.map { String(format: "%02x", $0) }.joined())
             }
         }

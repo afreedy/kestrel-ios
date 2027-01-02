@@ -44,6 +44,7 @@ enum MacHandoffFault: Error {
 final class MacBrain: MacBrainServing, @unchecked Sendable {
     static let defaultModel = "claude:sonnet"
     static let defaultEffort = "low"
+    static let defaultFast = false
     static let defaultPort: UInt16 = 8765
 
     private static let log = Logger(subsystem: "KestrelMac", category: "brain")
@@ -117,6 +118,10 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         return raw.isEmpty || raw == "default" ? nil : raw
     }
 
+    var fast: Bool {
+        defaults.object(forKey: "fast") as? Bool ?? Self.defaultFast
+    }
+
     /// Exposed for tests/diagnostics: true only when this instance spawned and owns the running bridge child.
     var ownsChildProcess: Bool { lock.withLock { child?.isRunning ?? false } }
 
@@ -136,7 +141,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
     func warm(rules: String) async {
         do {
             let pair = try await ensureBridge()
-            await MacLink.warm(pair, model: model, effort: effort, rules: rules)
+            await MacLink.warm(pair, model: model, effort: effort, fast: fast, rules: rules)
         } catch {
             Self.log.notice("warm skipped: \(self.faultCode(error), privacy: .public)")
         }
@@ -147,12 +152,13 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
         let stamped = ModelTurn(rules: turn.rules, messages: turn.messages, session: session, harder: turn.harder)
         let chosenModel = model
         let chosenEffort = effort
+        let chosenFast = fast
         return AsyncThrowingStream { feed in
             let task = Task { [weak self] in
                 guard let self else { feed.finish(); return }
                 do {
                     let pair = try await self.ensureBridge()
-                    let answers = MacLink.ask(pair, kind: "plan", stamped, model: chosenModel, effort: chosenEffort)
+                    let answers = MacLink.ask(pair, kind: "plan", stamped, model: chosenModel, effort: chosenEffort, fast: chosenFast)
                     var gotText = false
                     for try await answer in answers {
                         if case .text(let text) = answer {

@@ -239,7 +239,7 @@ final class FakeCall: MacCallControl {
 
     nonisolated static let demoModels: [ModelChoice] = [
         ModelChoice(id: "claude:sonnet", name: "Claude Sonnet", maker: "Claude", efforts: ["low", "medium", "high"]),
-        ModelChoice(id: "codex:gpt-5", name: "GPT-5", maker: "Codex", efforts: ["none", "low", "medium", "high"]),
+        ModelChoice(id: "codex:gpt-5", name: "GPT-5", maker: "Codex", efforts: ["none", "low", "medium", "high"], fast: true),
         ModelChoice(id: "gemini-3.6-flash", name: "Gemini Flash", maker: "Google", efforts: ["minimal", "low", "medium"]),
     ]
 }

@@ -23,9 +23,10 @@ public sealed record ModelTurn(string Rules, IReadOnlyList<ModelTurn.Message> Me
     }
 }
 
-public sealed record ModelChoice(string Id, string Name, string Maker, IReadOnlyList<string> Efforts)
+public sealed record ModelChoice(string Id, string Name, string Maker, IReadOnlyList<string> Efforts, bool Fast = false)
 {
     public static string Level(string effort) => effort switch { "" => "Default", "xhigh" => "Extra high", _ => char.ToUpperInvariant(effort[0]) + effort[1..] };
+    public static string Speed(bool fast) => fast ? "Fast" : "Normal";
 }
 public sealed record Account(string Maker, string Service, string Id, string Name, string Email, string Plan);
 
@@ -35,6 +36,8 @@ public interface IChoices
     string Model { get; }
     /// <summary>Empty for the model's own.</summary>
     string Effort { get; }
+    /// <summary>True to request the provider's fast / priority tier when supported.</summary>
+    bool Fast => false;
     IReadOnlyDictionary<string, string> Accounts { get; }
 }
 
@@ -167,6 +170,7 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
     {
         var body = new JsonObject { ["kind"] = kind, ["model"] = choices.Model, ["rules"] = rules };
         if (choices.Effort.Length > 0) body["effort"] = choices.Effort;
+        if (choices.Fast) body["fast"] = true;
         return body;
     }
     public async Task WarmAsync(string rules)
@@ -211,7 +215,7 @@ public sealed class Brain(IChoices choices, string script, Func<string?> node) :
         await foreach (var said in Request(new JsonObject { ["kind"] = "models" }, default))
             if (said.TryGetProperty("choices", out var list))
                 foreach (var one in list.EnumerateArray())
-                    found.Add(new(Text(one, "id"), Text(one, "name"), Text(one, "maker"), one.TryGetProperty("efforts", out var e) ? [.. e.EnumerateArray().Select(x => x.GetString()!)] : []));
+                    found.Add(new(Text(one, "id"), Text(one, "name"), Text(one, "maker"), one.TryGetProperty("efforts", out var e) ? [.. e.EnumerateArray().Select(x => x.GetString()!)] : [], one.TryGetProperty("fast", out var f) && f.ValueKind == JsonValueKind.True));
         return found;
     }
     public async Task<List<Account>> AccountsAsync()

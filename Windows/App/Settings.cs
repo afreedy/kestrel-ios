@@ -10,6 +10,7 @@ sealed class Settings : IChoices
     {
         public string Model { get; set; } = "";
         public string Effort { get; set; } = "low";
+        public bool Fast { get; set; }
         public Dictionary<string, string> Accounts { get; set; } = [];
         public bool Speak { get; set; } = true;
         public string Speaker { get; set; } = "zoey";
@@ -34,6 +35,7 @@ sealed class Settings : IChoices
     public string Model { get => kept.Model.Length > 0 ? kept.Model : UsualModel; set { kept.Model = value; Save(); } }
     public bool ModelPicked => kept.Model.Length > 0;
     public string Effort { get => kept.Effort; set { kept.Effort = value; Save(); } }
+    public bool Fast { get => kept.Fast; set { kept.Fast = value; Save(); } }
     IReadOnlyDictionary<string, string> IChoices.Accounts => kept.Accounts;
     public string? AccountOf(string maker) => kept.Accounts.GetValueOrDefault(maker);
     public void UseAccount(string maker, string id) { kept.Accounts = new(kept.Accounts) { [maker] = id }; Save(); }

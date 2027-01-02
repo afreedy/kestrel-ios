@@ -67,6 +67,13 @@ enum ProviderKind: String, CaseIterable, Codable, Sendable {
         }
     }
     var needsAddress: Bool { self == .compatible }
+    /// Whether this direct provider natively supports a fast / priority tier when its model list omits per-model tier metadata.
+    var supportsFast: Bool {
+        switch self {
+        case .chatGPT, .openAI, .claude, .gemini, .openRouter: true
+        case .mac, .openCodeGo, .compatible: false
+        }
+    }
 }
 
 struct ProviderSetup: Codable, Equatable, Sendable {
@@ -74,10 +81,20 @@ struct ProviderSetup: Codable, Equatable, Sendable {
     var base: String
     /// How long it thinks. Nil leaves the service's own choice.
     var effort: String?
+    /// Whether to request the provider's fast / priority tier when supported.
+    var fast = false
     init(_ kind: ProviderKind) {
         model = kind.model
         base = kind.base
         effort = switch kind { case .openAI, .chatGPT: "none"; case .claude, .openRouter, .openCodeGo, .mac: "low"; case .gemini: "minimal"; case .compatible: nil }
+    }
+    private enum CodingKeys: String, CodingKey { case model, base, effort, fast }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        model = try c.decode(String.self, forKey: .model)
+        base = try c.decode(String.self, forKey: .base)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
+        fast = try c.decodeIfPresent(Bool.self, forKey: .fast) ?? false
     }
 }
 
@@ -88,6 +105,25 @@ struct ModelChoice: Codable, Hashable, Identifiable, Sendable {
     /// Whose subscription answers, when a service offers several.
     var maker = ""
     var efforts = [String]()
+    /// True when the provider or model advertises a native fast / priority tier.
+    var fast = false
+
+    init(id: String, name: String, maker: String = "", efforts: [String] = [], fast: Bool = false) {
+        self.id = id
+        self.name = name
+        self.maker = maker
+        self.efforts = efforts
+        self.fast = fast
+    }
+    private enum CodingKeys: String, CodingKey { case id, name, maker, efforts, fast }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        maker = try c.decodeIfPresent(String.self, forKey: .maker) ?? ""
+        efforts = try c.decodeIfPresent([String].self, forKey: .efforts) ?? []
+        fast = try c.decodeIfPresent(Bool.self, forKey: .fast) ?? false
+    }
 
     /// The last list a service gave, so names are there before it answers again.
     static func known(_ kind: ProviderKind) -> [Self] {
@@ -105,6 +141,8 @@ struct ModelChoice: Codable, Hashable, Identifiable, Sendable {
         case let word?: word.prefix(1).uppercased() + word.dropFirst()
         }
     }
+    /// Speed tier, in words.
+    static func speed(_ fast: Bool) -> String { fast ? "Fast" : "Normal" }
 }
 extension ProviderBook {
     /// What answers now, for a small label.
@@ -226,6 +264,7 @@ enum ProviderWire {
                 return ["type": "message", "role": message.owner ? "user" : "assistant", "content": content]
             }]
             if let effort = setup.effort { fields["reasoning"] = ["effort": effort] }
+            if setup.fast { fields["service_tier"] = "priority" }
             // A plan's requests refuse these fields.
             if kind == .openAI {
                 fields["max_output_tokens"] = 4096
@@ -250,6 +289,7 @@ enum ProviderWire {
                 return ["role": message.owner ? "user" : "assistant", "content": content]
             }]
             if let effort = setup.effort { fields["output_config"] = ["effort": effort] }
+            if setup.fast { fields["speed"] = "fast" }
             body = fields
         case .gemini:
             path = "/models/\(setup.model):streamGenerateContent?alt=sse"
@@ -259,6 +299,7 @@ enum ProviderWire {
                 return ["role": message.owner ? "user" : "model", "parts": parts]
             }]
             if let effort = setup.effort { fields["generationConfig"] = ["thinkingConfig": ["thinkingLevel": effort]] }
+            if setup.fast { fields["serviceTier"] = "priority" }
             body = fields
         case .openRouter, .compatible, .openCodeGo:
             path = "/chat/completions"
@@ -282,12 +323,14 @@ enum ProviderWire {
                 return ["role": role, "content": message.text]
             }]
             if let effort = setup.effort { fields[kind == .openRouter ? "reasoning" : "reasoning_effort"] = kind == .openRouter ? ["effort": effort] as Any : effort }
+            if setup.fast { fields["service_tier"] = "priority" }
             body = fields
         case .mac: throw ProviderFault(kind: .request, code: "no-address")
         }
         var request = try address(kind, setup, key: key, path, session: turn.session)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if kind == .claude, setup.fast { request.setValue("fast-mode-2026-02-01", forHTTPHeaderField: "anthropic-beta") }
         // Deterministic sorted JSON keys preserve byte-identical automatic prefix caching.
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
         return request
@@ -396,13 +439,22 @@ enum ProviderWire {
     static func choices(_ kind: ProviderKind, _ data: Data) -> [ModelChoice] {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
         let plain = ["none", "low", "medium", "high"]
+        func advertisedFast(_ item: [String: Any], fallback: Bool) -> Bool {
+            if let flag = item["supports_fast_mode"] as? Bool { return flag }
+            if let flag = item["supportsFastMode"] as? Bool { return flag }
+            if let tiers = item["service_tiers"] as? [[String: Any]] {
+                return tiers.contains { ($0["id"] as? String) == "priority" || ($0["id"] as? String) == "fast" }
+            }
+            if let speed = item["additional_speed_tiers"] as? [String] { return speed.contains("fast") }
+            return fallback
+        }
         switch kind {
         case .chatGPT:
             return (json["models"] as? [[String: Any]] ?? []).filter { $0["visibility"] as? String == "list" }
-                .compactMap { item in (item["slug"] as? String).map { ModelChoice(id: $0, name: item["display_name"] as? String ?? $0, efforts: plain) } }
+                .compactMap { item in (item["slug"] as? String).map { ModelChoice(id: $0, name: item["display_name"] as? String ?? $0, efforts: plain, fast: advertisedFast(item, fallback: kind.supportsFast)) } }
         case .gemini:
             return (json["models"] as? [[String: Any]] ?? []).filter { ($0["supportedGenerationMethods"] as? [String])?.contains("generateContent") ?? true }
-                .compactMap { item in (item["name"] as? String).map { ModelChoice(id: String($0.trimmingPrefix("models/")), name: item["displayName"] as? String ?? $0, efforts: ["minimal", "low", "medium", "high"]) } }
+                .compactMap { item in (item["name"] as? String).map { ModelChoice(id: String($0.trimmingPrefix("models/")), name: item["displayName"] as? String ?? $0, efforts: ["minimal", "low", "medium", "high"], fast: advertisedFast(item, fallback: kind.supportsFast)) } }
         case .openCodeGo:
             // Kestrel plans from pictures of the screen, so text-only, embedding and decision models don't fit.
             return (json["data"] as? [[String: Any]] ?? []).compactMap { item -> ModelChoice? in
@@ -410,11 +462,11 @@ enum ProviderWire {
                 if let type = item["type"] as? String, type != "chat" { return nil }
                 if let input = (item["modalities"] as? [String: Any])?["input"] as? [String], !input.contains(where: { $0.hasPrefix("image") }) { return nil }
                 let efforts = (((item["capabilities"] as? [String: Any])?["reasoning"] as? [String: Any])?["effort"] as? [String]) ?? []
-                return ModelChoice(id: id, name: item["name"] as? String ?? id, efforts: efforts)
+                return ModelChoice(id: id, name: item["name"] as? String ?? id, efforts: efforts, fast: advertisedFast(item, fallback: kind.supportsFast))
             }
         default:
             return (json["data"] as? [[String: Any]] ?? []).compactMap { item in
-                (item["id"] as? String).map { ModelChoice(id: $0, name: item["display_name"] as? String ?? item["name"] as? String ?? $0, efforts: plain) }
+                (item["id"] as? String).map { ModelChoice(id: $0, name: item["display_name"] as? String ?? item["name"] as? String ?? $0, efforts: plain, fast: advertisedFast(item, fallback: kind.supportsFast)) }
             }
         }
     }
