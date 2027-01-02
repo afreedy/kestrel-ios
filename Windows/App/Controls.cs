@@ -92,6 +92,28 @@ static class Controls
     /// <summary>What has the keys, without reading anything in it.</summary>
     public static Task<IUIAutomationElement?> Holder() => Task.Run(() => Try(() => uia.GetFocusedElement()));
 
+    static (nint Window, IUIAutomationElement Element)? held;
+    /// <summary>Remembers what had the keys, right before Kestrel's own text field takes them.</summary>
+    public static void Hold(nint window)
+    {
+        held = null;
+        var work = Task.Run(() => Try(() => uia.GetFocusedElement() is { } e && e.CurrentProcessId != Environment.ProcessId ? e : null));
+        if (work.Wait(60) && work.Result is { } e) held = (window, e);
+    }
+    /// <summary>What the owner selected there. Never a password, and only the start of something long.</summary>
+    public static async Task<string?> Selected(nint window)
+    {
+        var work = Task.Run(() => Try(() =>
+        {
+            var e = uia.GetFocusedElement();
+            // The owner is typing to Kestrel. What they selected is still in the app behind it.
+            if (e is null || e.CurrentProcessId == Environment.ProcessId) e = held is { } h && h.Window == window ? h.Element : null;
+            if (e is null || e.CurrentIsPassword != 0 || e.GetCurrentPattern(TextId) is not IUIAutomationTextPattern t) return null;
+            return t.GetSelection() is { Length: > 0 } all ? all.GetElement(0).GetText(Prompt.MostSelected + 1)?.Trim() : null;
+        }));
+        return await Task.WhenAny(work, Task.Delay(150)) == work ? await work : null;
+    }
+
     public static async Task<Focus> Focused(uint process, Box display)
     {
         var work = Task.Run(() => Try(() =>

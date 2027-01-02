@@ -367,7 +367,8 @@ public class HonestResultsTests
         var state = new CallState();
         var ears = new FakeEars();
         var brain = new FakeBrain("{\"do\":\"type\",\"into\":\"Search\",\"text\":\"dotnet\",\"submit\":true,\"expect\":\"Results\"}\n{\"do\":\"done\",\"text\":\"Done.\"}");
-        var call = new Call(body, state, brain, ears, new SilentVoice(), _ => [1]);
+        // The look from the start is only good for 0.8 s, and a slow machine can take longer than that to get here.
+        var call = new Call(body, state, brain, ears, new SilentVoice(), _ => [1], clock: () => 1000);
         await call.StartAsync();
         ears.Say("Search for dotnet");
         var deadline = DateTime.UtcNow.AddSeconds(5);

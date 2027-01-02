@@ -3,6 +3,12 @@ import Foundation
 import Testing
 @testable import KestrelMac
 
+/// Rewriting a selection often only takes words away, so nothing in the field is new.
+@Test func aShorterSelectionCountsAsTyped() {
+    #expect(StepVerify.verifyTyping(before: "It was a very good day.", typed: "good", after: "It was a good day.", replace: false) == .verified)
+    #expect(StepVerify.verifyTyping(before: "We met on Friday at noon to talk.", typed: "We met Friday.", after: "We met Friday.", replace: false) == .verified)
+}
+
 @Suite struct HonestResultsTests {
     private func item(_ words: String, x: Double = 0.2, y: Double = 0.3, control: Bool = false, on: Bool? = nil, picked: Bool = false) -> ScreenItem {
         ScreenItem(words: words, box: CGRect(x: x, y: y, width: 0.2, height: 0.04), control: control, on: on, picked: picked)

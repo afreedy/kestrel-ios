@@ -19,6 +19,15 @@ static class Screen
         return new(monitor, info.Monitor.Box, info.Work.Box, Native.GetDpiForMonitor(monitor, 0, out var dpi, out _) == 0 ? dpi / 96.0 : 1);
     }
 
+    /// <summary>Which display this is. Null when there is only one.</summary>
+    public static string? Place(Display display)
+    {
+        int all = Native.GetSystemMetrics(80); if (all < 2) return null;
+        var info = new Native.MONITORINFO { Size = System.Runtime.InteropServices.Marshal.SizeOf<Native.MONITORINFO>() };
+        bool main = Native.GetMonitorInfoW(display.Monitor, ref info) && (info.Flags & 1) != 0;
+        return $"{(main ? "the main one" : "not the main one")} of {all}. The others aren't in the picture";
+    }
+
     public static Frame Capture(Box area)
     {
         int w = (int)area.W, h = (int)area.H; nint screen = Native.GetDC(0), memory = Native.CreateCompatibleDC(screen), bitmap = 0, before = 0;

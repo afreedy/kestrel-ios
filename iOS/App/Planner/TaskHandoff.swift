@@ -349,7 +349,7 @@ struct TaskHandoff: Codable, Equatable, Sendable {
     private static func ownerWords(_ raw: String) -> String? {
         var text = raw
         for inside in ["HANDOFF FROM ", "What happened:", "That wasn't", "The owner didn't ask", "The screen now", "Nothing changed"] where text.hasPrefix(inside) { return nil }
-        for marker in ["\nToday is ", "\nVerified navigation", "\nThe screen now", "\nThat request isn't finished", "\nWhat happened:", "\nKestrel started from", "\nA saved route was tried", "\n("] {
+        for marker in ["\nLocal time: ", "\nToday is ", "\nVerified navigation", "\nThe screen now", "\nThat request isn't finished", "\nWhat happened:", "\nKestrel started from", "\nA saved route was tried", "\n("] {
             if let range = text.range(of: marker) { text = String(text[..<range.lowerBound]) }
         }
         if text.hasPrefix("The owner says: ") {

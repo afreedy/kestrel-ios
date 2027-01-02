@@ -44,6 +44,16 @@ import Testing
 
         let minimal = MacLook(image: img, items: [], display: CGRect(x: 0, y: 0, width: 1440, height: 900), app: "Finder", window: nil, focus: nil)
         #expect(MacPrompt.context(minimal) == "The screen now (App: Finder):")
+        #expect(MacPrompt.context(minimal, first: true) == "The screen now (App: Finder):")
+
+        var long = minimal
+        long.selection = String(repeating: "a", count: 4001)
+        let told = MacPrompt.context(long, first: true)
+        #expect(told.contains("only its start is here") && !told.contains(String(repeating: "a", count: 4001)))
+        #expect(MacPrompt.context(long) == "The screen now (App: Finder):")
+
+        #expect(MacScreen.place(of: 1, among: [(1, "Built-in")], main: 1) == nil)
+        #expect(MacScreen.place(of: 2, among: [(1, "Built-in"), (2, "LG")], main: 1) == "LG, not in the picture: Built-in (main)")
 
         let s1 = try MacStep.read(#"{"do":"open","app":"Safari"}"#)
         let s2 = try MacStep.read(#"{"do":"click","on":"Save"}"#)

@@ -68,7 +68,7 @@ sealed class Body : IBody
     {
         var front = Now(); var d = front.Display.Bounds;
         var bounds = Native.Bounds(front.Window);
-        var nodes = Controls.Walk(Around(front), d, 700, stop); var focus = Controls.Focused(front.Process, d);
+        var nodes = Controls.Walk(Around(front), d, 700, stop); var focus = Controls.Focused(front.Process, d); var selected = Controls.Selected(front.Window);
         var image = await Task.Run(() => Screen.Capture(d), stop);
         // The app describes itself live. Another picture once it has shows what moved meanwhile.
         // Reading the text takes longer than that, so nothing waits for it.
@@ -82,7 +82,7 @@ sealed class Body : IBody
         scenes.Add(image, new(front, bounds, [.. (said ?? []).Where(n => n.Secret).Select(n => n.Item.Box)], seen));
         recentScreen = (baseline, front.Window);
         return new(image, merged, d, front.App, front.Title, at.Known ? at.Label ?? at.Role : null, Apps.Siblings(front.Window),
-            said is null ? Said.None : found.Count < said.Count || said.Count >= Controls.Most ? Said.Some : Said.All);
+            said is null ? Said.None : found.Count < said.Count || said.Count >= Controls.Most ? Said.Some : Said.All) { Selection = await selected, Open = Apps.OpenBesides(front.Window), Place = Screen.Place(front.Display) };
     }
     /// <summary>The controls whose place looks the same on both pictures. The others belong to another moment.</summary>
     static List<Controls.Node> Standing(List<Controls.Node> nodes, Frame old, Frame? now) =>

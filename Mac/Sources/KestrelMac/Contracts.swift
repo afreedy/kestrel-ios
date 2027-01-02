@@ -25,6 +25,11 @@ struct MacLook: @unchecked Sendable {
     var whole = true
     /// What the hands keep with this picture, so a step is aimed by the one its plan was made from.
     var source: AnyObject? = nil
+    /// What the owner selected in the app, unless it is a password.
+    var selection: String? = nil
+    /// The other apps that are open, and which display this is when there are several.
+    var open = [String]()
+    var place: String? = nil
 }
 
 extension MacLook {

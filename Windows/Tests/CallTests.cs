@@ -161,7 +161,7 @@ public class CallTests
         var on = false; var notes = new Notes(_ => Task.FromResult<string?>(on ? """{"on":true,"facts":[]}""" : """{"on":false}"""));
         Assert.Equal(Notes.Off, await notes.RememberAsync("x")); Assert.Contains(Notes.Off, notes.News([]));
         on = true; Assert.Null(await notes.RememberAsync("x")); var news = notes.News([]); Assert.Contains("Nothing is saved yet.", news);
-        Assert.Equal("", notes.News([new(true, "hi" + news + "\nThe screen")])); Assert.Equal("Nothing saved has that id.", await notes.ForgetAsync("zz"));
+        Assert.DoesNotContain("Today is", notes.News([new(true, "hi" + news + "\nThe screen")])); Assert.Equal("Nothing saved has that id.", await notes.ForgetAsync("zz"));
         Assert.NotNull(await new Notes(_ => throw new BrainFault("service")).RememberAsync("x"));
     }
     [Fact] public void DoesWhatWasSaid() => Pump.Run(async () =>
@@ -170,6 +170,28 @@ public class CallTests
         await s.Call.StartAsync(); Assert.Equal(Phase.Listening, s.State.Phase);
         s.Ears.Say("open notepad"); await Until(() => s.State.Reply == "Notepad is open." && s.State.Phase == Phase.Listening);
         Assert.Single(s.Body.Ran); Assert.Equal(2, s.Brain.Turns.Count); Assert.Contains("open notepad", s.Brain.Turns[0].Messages[^1].Text); Assert.NotNull(s.Brain.Turns[0].Messages[^1].Image);
+    });
+    [Fact] public void KnowsTheTimeWhereItsOwnerIs()
+    {
+        Assert.Equal("\nLocal time: 08:05 (Asia/Singapore, UTC+8).", Notes.Clock(new(2026, 12, 28, 8, 5, 0, TimeSpan.FromHours(8)), "Asia/Singapore"));
+        Assert.EndsWith("UTC-3:30).", Notes.Clock(new(2026, 12, 28, 8, 5, 0, TimeSpan.FromMinutes(-210)), "x")); Assert.EndsWith("UTC).", Notes.Clock(new(2026, 12, 28, 8, 5, 0, TimeSpan.Zero), "x"));
+    }
+    [Fact] public void AQuestionMidTaskIsAnsweredAndTheTaskGoesOn() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}", "{\"do\":\"say\",\"text\":\"Typing.\"}\n{\"do\":\"keys\",\"keys\":\"b\"}\n{\"do\":\"done\",\"text\":\"Typed.\"}");
+        s.Body.Do = async (_, _) => { await Task.Delay(80); return Outcome.Did(""); };
+        await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.Body.Ran.Count == 1);
+        s.Ears.Say("what are you doing"); await Until(() => s.State.Reply == "Typed.");
+        Assert.Equal(2, s.Brain.Turns.Count); Assert.Equal(2, s.Body.Ran.Count); Assert.Contains("then plan what is left of that request", s.Brain.Turns[1].Messages[^1].Text);
+    });
+    [Fact] public void AQuestionWhileWaitingDoesNotStartTheTaskAgain() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}", "{\"do\":\"say\",\"text\":\"I typed a.\"}\n{\"do\":\"ignore\"}", "{\"do\":\"keys\",\"keys\":\"b\"}\n{\"do\":\"done\",\"text\":\"Typed.\"}");
+        s.Body.Do = async (_, _) => { await Task.Delay(80); return Outcome.Did(""); };
+        await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.Body.Ran.Count == 1);
+        s.Ears.Say("wait"); await Until(() => s.State.Phase == Phase.Paused); s.Ears.Say("what did you do so far");
+        await Until(() => s.State.Reply == "I typed a." && s.State.Phase == Phase.Paused); await Task.Delay(120); Assert.Single(s.Body.Ran); Assert.Equal(2, s.Brain.Turns.Count);
+        s.Ears.Say("continue"); await Until(() => s.State.Reply == "Typed."); Assert.Contains("You answered that. Carry on with", s.Brain.Turns[2].Messages[^1].Text);
     });
     [Fact] public void StopsAPlanAtTheFirstSurprise() => Pump.Run(async () =>
     {

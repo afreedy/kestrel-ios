@@ -33,7 +33,15 @@ public sealed record ScreenItem(string Words, Box Box, bool Control = false, boo
 public sealed record Frame(int Width, int Height, byte[] Pixels) { public int Stride => Width * 4; }
 
 /// <summary>One look at the display Kestrel is working on. Others are the titles of the app's other windows.</summary>
-public sealed record Look(Frame Image, IReadOnlyList<ScreenItem> Items, Box Display, string App, string? Window, string? Focus, IReadOnlyList<string>? Others = null, Said Described = Said.All);
+public sealed record Look(Frame Image, IReadOnlyList<ScreenItem> Items, Box Display, string App, string? Window, string? Focus, IReadOnlyList<string>? Others = null, Said Described = Said.All)
+{
+    /// <summary>What the owner selected in the app, unless it is a password.</summary>
+    public string? Selection { get; init; }
+    /// <summary>The other apps that are open.</summary>
+    public IReadOnlyList<string> Open { get; init; } = [];
+    /// <summary>Which display this is, when there are several.</summary>
+    public string? Place { get; init; }
+}
 
 /// <summary>How much an app said about its controls at the moment of the picture.</summary>
 public enum Said { All, Some, None }

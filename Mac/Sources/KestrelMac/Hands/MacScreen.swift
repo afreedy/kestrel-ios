@@ -37,6 +37,18 @@ enum MacScreen {
     }
 
     /// Picks the display holding the largest part of `windowRect`, or containing `fallbackPoint`, or the first display.
+    /// Which display a picture is of. Nothing when there is only one.
+    @MainActor static func place(of id: CGDirectDisplayID) -> String? {
+        place(of: id, among: NSScreen.screens.compactMap { screen in
+            (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber).map { ($0.uint32Value, screen.localizedName) }
+        }, main: CGMainDisplayID())
+    }
+    nonisolated static func place(of id: CGDirectDisplayID, among all: [(id: CGDirectDisplayID, name: String)], main: CGDirectDisplayID) -> String? {
+        guard all.count > 1, let here = all.first(where: { $0.id == id }) else { return nil }
+        let others = all.filter { $0.id != id }.map { $0.name + ($0.id == main ? " (main)" : "") }
+        return here.name + (id == main ? " (main)" : "") + ", not in the picture: " + others.joined(separator: ", ")
+    }
+
     static func chooseDisplay(for windowRect: CGRect?, fallbackPoint: CGPoint?, displays: [DisplayInfo]) -> DisplayInfo? {
         guard !displays.isEmpty else { return nil }
         if let rect = windowRect, rect.width > 0, rect.height > 0 {

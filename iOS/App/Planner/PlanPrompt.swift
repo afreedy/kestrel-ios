@@ -23,7 +23,7 @@ enum PlanPrompt {
         {"do":"press","key":"back"}  key: back|home|search|app_switcher|return|delete (delete takes "times").
         {"do":"wait","for":"Results","seconds":5}  Wait for text.
         {"do":"look"}  Stop for a new picture when next step is unknown.
-        {"do":"say","text":"…"}  Brief update during long work (rare).
+        {"do":"say","text":"…"}  Brief update during long work (rare), or the answer to a question asked while you work.
         {"do":"ask","text":"…"}  Ask owner what only they know. Ends plan.
         {"do":"answer","text":"…"}  Answer read off picture. Ends plan.
         {"do":"done","text":"…"}  Finished, brief result. Ends plan.
@@ -68,11 +68,18 @@ enum PlanPrompt {
         The owner is watching the phone and waiting. Do not think before you answer: write the first line at once. Each line is checked as it runs and you get a new picture after any surprise, so a sensible first step now beats a perfect plan later. After it, keep writing every step you can already name.\(extra.isEmpty ? "" : "\n\nThe owner added: " + extra)
         """
     }
-    static func asked(_ words: String, opened: String? = nil, during: [String] = []) -> String {
-        (during.isEmpty ? "The owner says: " + words : "Heard while you were still busy with \(quoted(during)): " + words + "\nThat request isn't finished. If this is a remark, half a sentence or somebody else talking, answer only {\"do\":\"ignore\"} and you can carry on. Don't reply to it or ask about it. If it changes the request or stops it, do that. If it is another request, do what is left of the first and then this one, all in one plan.") + (opened.map { "\n(\($0) is already open. That happened while they were talking.)" } ?? "")
+    static func asked(_ words: String, opened: String? = nil, during: [String] = [], waiting: Bool = false) -> String {
+        (during.isEmpty ? "The owner says: " + words : interrupted(words, during: during, waiting: waiting)) + (opened.map { "\n(\($0) is already open. That happened while they were talking.)" } ?? "")
     }
-    static func carryOn(_ requests: [String]) -> String {
-        "That wasn't for you. Carry on with \(quoted(requests)). Some of it may be done already, so go by the picture. The screen now. Plan what is left:"
+    /// Something said during a task. A question is answered with "say", which doesn't end the plan, so the task goes on in the same answer.
+    static func interrupted(_ words: String, during: [String], waiting: Bool) -> String {
+        "Heard while you were still busy with \(quoted(during)): " + words
+            + "\nThat request isn't finished. If this is a remark, half a sentence or somebody else talking, answer only {\"do\":\"ignore\"} and you can carry on. Don't reply to it or ask about it. If it is a question you can answer now, such as what you are doing, answer it first with \"say\", "
+            + (waiting ? "then {\"do\":\"ignore\"}, because the owner told you to wait." : "then plan what is left of that request in the same plan. \"answer\" would end it.")
+            + " If it changes the request or stops it, do that. If it is another request, do what is left of the first and then this one, all in one plan."
+    }
+    static func carryOn(_ requests: [String], answered: Bool = false) -> String {
+        (answered ? "You answered that." : "That wasn't for you.") + " Carry on with \(quoted(requests)). Some of it may be done already, so go by the picture. The screen now. Plan what is left:"
     }
     private static func quoted(_ requests: [String]) -> String { requests.map { "\"\($0)\"" }.joined(separator: ", then ") }
     static let unseen = " Nothing shows that the last step did anything for certain. Check this picture once. Never repeat sent input. If unsure, finish with what you did and couldn't confirm."

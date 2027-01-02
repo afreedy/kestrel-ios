@@ -51,6 +51,8 @@ The bridge can omit an identical JPEG on the next turn of the same live session.
 - A switch is read first and left alone if it is already right. If its state can't be read, the plan stops.
 - A step that was sent is never sent again. If its check fails, the model is told it was sent but not confirmed.
 - A request has no fixed number of steps. It ends when at least twelve answers in a row and a minute changed nothing, when there is no picture for 20 seconds, or after 400 answers.
+- Ask something while it works, such as “what are you doing?”, and it answers and carries on. If you told it to wait, it answers and keeps waiting.
+- On Mac and Windows, select text and say “shorten this” or “what does this mean?”. The selection goes along with that request, up to 4,000 characters and never from a password field.
 - “Done” needs a check that came true or a screen that changed. An answer needs a picture from after the last step.
 - iPhone, iPad and Mac each remember up to 100 completed workflows, including workflows in third-party apps. When the request matches, Kestrel can replay a verified route that starts by opening a named app and uses checked navigation or explicit switch states. For anything else, the planner gets [learned skills](#learned-skills) as hints. Saved steps omit coordinates, typed text, URLs and final replies. Two consecutive replay failures retire the automatic route and retain the steps as planner context.
 
@@ -135,7 +137,7 @@ Tell Kestrel something on one device and ask about it on another, in your own wo
 
 How it works:
 
-- The AI you chose gets the saved facts and today’s date with your requests, and has two steps of its own, `remember` and `forget`. No fixed phrases are needed. It also saves lasting things you mention about yourself without being asked to.
+- The AI you chose gets the saved facts, today’s date, your local time and your time zone with your requests, and has two steps of its own, `remember` and `forget`. No fixed phrases are needed. It also saves lasting things you mention about yourself without being asked to.
 - The list is one file on the computer, up to 300 facts. When it is full the oldest go first.
 - Each iPhone and iPad keeps a copy. If the Mac is asleep it still knows what it knew, and delivers anything new when the Mac is back. The Mac has to be reachable for another device to hear about it.
 - Turning it off on the computer stops every device from reading or saving. The file stays, so turning it on again brings everything back.
