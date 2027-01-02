@@ -89,7 +89,15 @@ export function claudeEnv(config) {
   return config ? { ...env, CLAUDE_CONFIG_DIR: config } : env;
 }
 /** With a home of its own, Antigravity keeps the sign-in in a file there. */
-export const agyEnv = home => ({ ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: '1', ...(home ? { HOME: home, ...(process.platform === 'win32' ? { USERPROFILE: home } : {}) } : {}) });
+export function agyEnv(home) {
+  const env = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: '1' };
+  if (!home) return env;
+  // Inherited SSH session markers make `agy` look in its SSH token slot instead of the file under `home`.
+  delete env.SSH_CONNECTION; delete env.SSH_CLIENT; delete env.SSH_TTY;
+  env.HOME = home;
+  if (process.platform === 'win32') env.USERPROFILE = home;
+  return env;
+}
 /**
  * macOS looks for the Keychain in that home too, finds none, and asks the owner to reset theirs.
  * Without Apple's `security` program Antigravity goes straight to its file.
