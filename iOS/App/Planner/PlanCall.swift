@@ -743,7 +743,7 @@ import Foundation
             switch step.act {
             case .open(let name) where outcome.fine: proof.action(verified: outcome.verified, opening: name)
             case .remember, .forget, .learn: if outcome.verified { proof.memory() }
-            default: if step.acts { proof.action(verified: outcome.verified) }
+            default: if step.acts { proof.action(verified: outcome.verified, sent: outcome.fine && !outcome.verified) }
             }
         }
     }
@@ -963,9 +963,8 @@ import Foundation
             dive = DiveLog(asked: words)
             hands.saw(nil)
             for (index, step) in route.enumerated() {
+                // Only what was seen to work became a route, so it ends without the model.
                 if case .done(let said) = step.act {
-                    noteProof(all, in: &proof)
-                    if proof.needsLook(said) { break }
                     keep(text)
                     history.append(.init(owner: false, route.map(\.line).joined(separator: "\n")))
                     answered = true
@@ -992,10 +991,8 @@ import Foundation
                 }
             }
             hands.remembered = false
-            if !proof.checked {
-                noteProof(all, in: &proof)
-                if alive { if let command { skills.ran(command, worked: false) } else { memory.result(words, worked: false); saveMemory() } }
-            } else { text += PlanPrompt.unseen }
+            noteProof(all, in: &proof)
+            if alive { if let command { skills.ran(command, worked: false) } else { memory.result(words, worked: false); saveMemory() } }
             text += "\nKestrel started from what worked last time. " + PlanPrompt.report(all) + notes.news(after: history)
             all.append((PlanStep(act: .look), .held("")))
         }
@@ -1181,6 +1178,7 @@ import Foundation
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
                 case .done(let said):
+                    if changedAt >= actedAt { proof.changed() }
                     let leftover = !trace.contains { $0.step.acts } && proof.leftover(list.items, app: appName)
                     if proof.needsLook(said, front: appName, leftover: leftover) {
                         text = PlanPrompt.report(Array(trace.dropLast()), compact: true) + PlanPrompt.unseen
@@ -1302,6 +1300,8 @@ import Foundation
         }
         return result.ok
     }
+    private var actedAt = 0.0
+
     static func explain(_ fault: ProviderFault, _ kind: ProviderKind) -> FlightFault {
         switch fault.kind {
         case .key where fault.code == "mac-account": .account("That account is signed out on your computer. Pick another under Your AI.", at: kind.name)
@@ -1417,6 +1417,7 @@ import Foundation
         // Its owner may have spoken up or steered during that.
         guard (!held && epoch == expected) || gesture.navigation else { counters["fenced", default: 0] += 1; return false }
         guard gesture.valid, alive, !Task.isCancelled, let perform else { return false }
+        actedAt = now
         cachedControls = nil
         reading = nil
         fastReading = nil

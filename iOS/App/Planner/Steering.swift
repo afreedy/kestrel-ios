@@ -28,6 +28,8 @@ struct FinishProof {
     private var shown: Bool?
     private var remembered = false
     private(set) var checked = false
+    /// The last input was sent and nothing has shown yet whether it worked.
+    private(set) var pending = false
     private var opened: String?
     init(_ words: String) {
         var goal = Steer.words(words).joined(separator: " ")
@@ -40,7 +42,8 @@ struct FinishProof {
         !name.isEmpty && ["open ", "open up ", "launch ", "switch to ", "go to "].contains { request == $0 + name }
     }
 
-    mutating func action(verified: Bool, opening: String? = nil) {
+    mutating func action(verified: Bool, sent: Bool = false, opening: String? = nil) {
+        pending = sent && opening == nil
         if let opening {
             let name = Steer.words(opening).joined(separator: " ")
             let only = openOnly(name)
@@ -51,6 +54,8 @@ struct FinishProof {
             shown = verified
         }
     }
+    /// The screen looks different since that input, which is enough without asking the model again.
+    mutating func changed() { if pending { shown = true; pending = false } }
     mutating func memory() { remembered = true }
     mutating func needsLook(_ reply: String, front: String = "", leftover: Bool = false) -> Bool {
         guard !checked else { return false }

@@ -365,11 +365,12 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                     bool worked = all.Count == command.Lines.Count && all[^1].Outcome.Fine;
                     // Sent without being seen to work counts neither for nor against it.
                     if (!worked || all.Last(a => a.Step.Acts).Outcome.Verified) skills.Ran(command, worked);
-                    proof.Note(all);
-                    if (worked && !proof.NeedsLook("", null)) { history.Add(new(true, Prompt.Asked(words))); history.Add(new(false, """{"do":"done"}""")); history = ModelTurn.Shortened(history, null); return; }
-                    text += "\nA saved route was tried. " + Prompt.Report(all) + (worked ? Prompt.Unseen : "");
+                    // Only what was seen to work became a route, so it ends without the model.
+                    if (worked) { history.Add(new(true, Prompt.Asked(words))); history.Add(new(false, """{"do":"done"}""")); history = ModelTurn.Shortened(history, null); return; }
+                    text += "\nA saved route was tried. " + Prompt.Report(all); proof.Note(all);
                 }
             }
+            (Look Look, byte[] Outline)? before = null;
             int strikes = 0, blanks = 0; var headway = new Headway(Now, words); var trail = new Trail(); List<string> lastSteps = [];
             var ready = await TakeEarly(words);
             early?.Cancel(); early = null;
@@ -502,14 +503,17 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
                 lastSteps = [.. trace.Where(t => t.Step.Acts && t.Outcome.Fine).Select(t => t.Step.Line)];
                 headway.Turn(newPlace, Now);
                 proof.Note(trace);
+                bool input = trace.Any(t => t.Step.Acts);
+                if (input) before = (plan.Look, outline);
 
                 var end = trace.LastOrDefault().Step;
                 bool missing = end?.Act is Act.Done && end.Line.Contains("\"saved\"") &&
                     await FinishProof.Missing(SkillSteps.Body(end.Line)?.The("saved"));
+                if (end?.Act is Act.Done && proof.Pending && before is { } was && !await Same(was, input ? null : plan.Look, stop)) proof.Changed();
                 stop.ThrowIfCancellationRequested();
                 switch (end?.Act)
                 {
-                    case Act.Done done when proof.NeedsLook(done.Text, trace.Any(t => t.Step.Acts) ? null : plan.Look, missing):
+                    case Act.Done done when proof.NeedsLook(done.Text, input ? null : plan.Look, missing):
                         text = Prompt.Report(trace[..^1]) + (missing ? " The named file is missing." : "") + Prompt.Unseen;
                         continue;
                     case Act.Done when proof.Conflict:
@@ -556,6 +560,12 @@ public sealed class Call(IBody body, CallState state, IBrain brain, IEars ears, 
         }
     }
 
+    /// <summary>Whether the screen still is what it was, in the picture and in its list.</summary>
+    async Task<bool> Same((Look Look, byte[] Outline) was, Look? now, CancellationToken stop)
+    {
+        try { now ??= await body.LookAsync(stop); } catch (Exception e) when (e is not OperationCanceledException) { return true; }
+        return now.App == was.Look.App && now.Window == was.Look.Window && now.Focus == was.Look.Focus && now.Items.SequenceEqual(was.Look.Items) && !await Task.Run(() => Patch.Differs(was.Outline, Patch.Outline(now.Image)), stop);
+    }
     async Task<Look?> Capture(bool allowPrewarmed, CancellationToken stop)
     {
         lookEpoch++; var had = prewarmed; prewarmed = null;

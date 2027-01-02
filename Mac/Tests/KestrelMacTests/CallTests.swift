@@ -367,9 +367,10 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
     }
 
     @Test func doneIsOnlySaidAfterSomethingWasSeen() async {
-        for (outcome, asked) in [(MacOutcome.sent(""), 2), (.did("Saved."), 1)] {
+        for (outcome, changes, asked, looks) in [(MacOutcome.sent(""), false, 2, 3), (.sent(""), true, 1, 2), (.did("Saved."), false, 1, 1)] {
             let state = CallState(), brain = FakeBrain(), body = FakeBody(), voice = FakeVoice()
-            body.runHandler = { _ in outcome }
+            body.looks = [FakeBody.makeLook()]
+            body.runHandler = { _ in if changes { body.looks = [FakeBody.makeLook(window: "Dock hidden")] }; return outcome }
             brain.handler = { _, index in FakeBrain.lines(index == 0 ? [#"{"do":"keys","keys":"cmd+option+d"}"#, #"{"do":"done","text":"The Dock hides now."}"#] : [#"{"do":"done","text":"I pressed it, but couldn't see a change."}"#]) }
             let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: voice)
             await call.start()
@@ -377,7 +378,7 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
             call.say("hide the dock")
             #expect(await waitUntil { state.phase == .listening && !state.reply.isEmpty })
             #expect(brain.turns.count == asked && body.used.count == asked)
-            #expect(body.lookCount == asked)
+            #expect(body.lookCount == looks)
             #expect(state.reply == (asked == 2 ? "I pressed it, but couldn't see a change." : "The Dock hides now."))
             if asked == 2 { #expect(brain.turns[1].messages.last?.text.contains("Nothing shows that the last step did anything") == true) }
             call.hangUp()

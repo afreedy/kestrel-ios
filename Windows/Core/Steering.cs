@@ -236,7 +236,11 @@ public sealed class FinishProof(string words)
 {
     readonly string request = string.Join(" ", Steering.Words(words));
     bool? shown;
-    bool remembered, checkedOnce;
+    bool remembered, checkedOnce, pending;
+    /// <summary>The last input was sent, and nothing has shown yet whether it worked.</summary>
+    public bool Pending => pending && !checkedOnce;
+    /// <summary>The screen looks different since that input, which is enough without asking the model again.</summary>
+    public void Changed() { if (pending) { shown = true; pending = false; } }
     string? opened;
 
     public void Note(IEnumerable<(Step Step, Outcome Outcome)> trace)
@@ -245,7 +249,7 @@ public sealed class FinishProof(string words)
         {
             if (step.Acts)
             {
-                opened = null;
+                opened = null; pending = step.Act is not Act.Open && outcome.Fine && !outcome.Verified;
                 shown = step.Act is Act.Open open
                     ? outcome.Fine && shown != false && OpenOnly(open.App)
                     : outcome.Verified;

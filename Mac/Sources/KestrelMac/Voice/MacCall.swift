@@ -618,12 +618,20 @@ import os
     // MARK: Request execution loop
 
     private static let dropped = ModelTurn.Message(owner: false, #"{"do":"say","text":"I stopped there, because the owner said something new."}"#)
+    /// Whether the screen still is what it was, in the picture and in its list.
+    private func sameAs(_ was: (look: MacLook, outline: [UInt8]), _ now: MacLook?) async -> Bool {
+        var now = now
+        if now == nil { now = try? await body.planningLook() }
+        guard let now else { return true }
+        return now.app == was.look.app && now.window == was.look.window && now.focus == was.look.focus && now.items == was.look.items
+            && !ScreenPatch.differs(was.outline, now.outline ?? ScreenPatch.outline(now.image))
+    }
     private func noteProof(_ trace: Trace, in proof: inout FinishProof) {
         for (step, outcome) in trace {
             switch step.act {
             case .open(let name) where outcome.fine: proof.action(verified: outcome.verified, opening: name)
             case .remember, .forget, .learn, .draw, .clearDrawings: if outcome.verified { proof.memory() }
-            default: if step.acts { proof.action(verified: outcome.verified) }
+            default: if step.acts { proof.action(verified: outcome.verified, sent: outcome.fine && !outcome.verified) }
             }
         }
     }
@@ -801,9 +809,8 @@ import os
             early?.cancel(); early = nil
             var foreground: String?
             for (index, step) in route.enumerated() {
-                if case .done(let said) = step.act {
-                    noteProof(completed, in: &proof)
-                    if proof.needsLook(said) { break }
+                // Only what was seen to work became a route, so it ends without the model.
+                if case .done = step.act {
                     // Sent without being seen to work counts neither for nor against it.
                     if completed.last(where: { $0.step.acts })?.outcome.verified == true {
                         if let command { skills.ran(command, worked: true) } else { recipes.result(words, worked: true); recipes.save(to: recipeFile) }
@@ -837,7 +844,7 @@ import os
                 noteProof(completed, in: &proof)
                 if let command { skills.ran(command, worked: false) } else { recipes.result(words, worked: false); recipes.save(to: recipeFile) }
             }
-            text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false) + (proof.checked ? PlanPrompt.unseen : "")
+            text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
         }
         if !guidance {
             skills.sync()
@@ -858,7 +865,7 @@ import os
             if request == nil { request = history.last }
         }
 
-        var visualRetries = 0
+        var visualRetries = 0, before: (look: MacLook, outline: [UInt8])?
         var marked = false
         var strikes = 0, blanks = Blanks()
         var headway = Headway(at: now, request: words), trail = Trail(), lastSteps = [String]()
@@ -1129,12 +1136,15 @@ import os
             let actedOK = trace.contains { $0.step.acts && $0.outcome.fine }
             lastSteps = trace.filter { $0.step.acts && $0.outcome.fine }.map(\.step.line)
             noteProof(trace, in: &proof)
+            let input = trace.contains { $0.step.acts }
+            if input { before = (look, outline) }
             headway.turn(moved: somewhereNew, at: now)
 
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
                 case .done(let said):
-                    let leftover = !trace.contains { $0.step.acts } && proof.leftover(look.items, app: look.app, window: look.window)
+                    if proof.pending, !proof.checked, let before, !(await sameAs(before, input ? nil : look)) { proof.changed() }
+                    let leftover = !input && proof.leftover(look.items, app: look.app, window: look.window)
                     let missing = await FinishProof.missing(last.step.line)
                     guard active, !Task.isCancelled else { return }
                     if proof.needsLook(said, front: look.app, leftover: leftover || missing) {
@@ -1201,8 +1211,8 @@ import os
                 }
             }
 
-            let input = trace.last { $0.step.acts || !$0.outcome.fine || $0.step.isWait }
-            let key = input == nil ? "look" : input?.step.loopKey
+            let latest = trace.last { $0.step.acts || !$0.outcome.fine || $0.step.isWait }
+            let key = latest == nil ? "look" : latest?.step.loopKey
             headway.observe(key, outline: outline, missed: trace.contains { !$0.outcome.fine })
             let sent = !guidance && trace.contains { $0.step.acts }
             text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.harder ? PlanPrompt.careful : "")
