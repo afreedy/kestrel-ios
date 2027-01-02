@@ -185,6 +185,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
 
     private var activeCall: (any MacCallControl)?
     private var startTask: Task<Void, Never>?
+    private var heardLast = ""
     private var overlay: OverlayController!
     private var pointerOverlay: PointerOverlayController!
     private var hotKeyManager: HotKeyManager!
@@ -204,6 +205,8 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private var openSettingsOnLaunch = false
     private var askPrompt: String?
     private var askSession: AskSession?
+    private var unusedField: Task<Void, Never>?
+    private var sendingDraft = false
 
     /// Primary composition point for the lead to wire `MacCall` and model discovery in one line.
     init(
@@ -348,6 +351,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             onEnd: { [weak self] in self?.endCall() },
             onSendDraft: { [weak self] text in self?.sendTyped(text) }
         )
+        overlay.onTyping = { [weak self] in self?.typing($0) }
         pointerOverlay = PointerOverlayController(defaults: defaults, showInCapturesOverride: showInCapturesOverride)
 
         hotKeyManager = HotKeyManager(defaults: defaults)
@@ -442,6 +446,7 @@ public final class AppCore: NSObject, NSApplicationDelegate {
             _ = state.pointing
             _ = state.muted
             _ = state.live
+            _ = state.heard
             _ = Updates.shared.state
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -456,6 +461,11 @@ public final class AppCore: NSObject, NSApplicationDelegate {
     private func applyObservedState() {
         refreshMenuTitles()
         askSession?.observe(phase: state.phase, step: state.step, reply: state.reply)
+        // They said it instead.
+        if state.heard != heardLast {
+            heardLast = state.heard
+            if !heardLast.isEmpty, overlay.presentation.typing, overlay.presentation.draft.isEmpty { overlay.setTyping(false) }
+        }
 
         switch state.phase {
         case .idle:
@@ -590,18 +600,42 @@ public final class AppCore: NSObject, NSApplicationDelegate {
         call.pause()
     }
 
+    /// An empty text field nobody uses doesn't hold up a task for longer than this.
+    static let unused = Duration.seconds(10)
+    private func typing(_ open: Bool) {
+        unusedField?.cancel()
+        unusedField = nil
+        // What was typed comes before the steps that waited for it, so `sendTyped` lets go after it.
+        guard open else { if !sendingDraft { activeCall?.composing = false }; return }
+        activeCall?.composing = true
+        unusedField = Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: Self.unused)
+                guard !Task.isCancelled, let self else { return }
+                switch state.phase {
+                case .thinking, .acting: if overlay.presentation.draft.isEmpty { return overlay.setTyping(false) }
+                default: break
+                }
+            }
+        }
+    }
+
     func sendTyped(_ text: String) {
+        sendingDraft = true
         overlay.setTyping(false)
+        sendingDraft = false
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { activeCall?.composing = false; return }
         if activeCall == nil || !state.live {
             startCall()
         }
         let pendingStart = startTask
         Task { @MainActor [weak self] in
             await pendingStart?.value
-            guard let self, self.state.live else { return }
-            self.activeCall?.say(trimmed)
+            guard let self else { return }
+            if self.state.live { self.activeCall?.say(trimmed) }
+            // Opened again for another one by now, perhaps.
+            self.activeCall?.composing = self.overlay.presentation.typing
         }
     }
 

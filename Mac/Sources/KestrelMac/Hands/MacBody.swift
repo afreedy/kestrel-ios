@@ -3,6 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
 import Foundation
+import os
 
 /// Eyes and hands of Kestrel for Mac.
 @MainActor final class MacBody: MacBodyControl {
@@ -151,7 +152,11 @@ import Foundation
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
                 return .held("The foreground app changed.")
             }
-            return await MacEvents.pressChord(keys, times: 1) ? .sent("") : .unsure("The shortcut may have been sent.")
+            return switch await MacEvents.pressChord(keys, times: 1) {
+            case .all: .sent("")
+            case .some: .unsure("The shortcut may have been sent.")
+            case .none: .held("Cancelled.")
+            }
         case .step(let step):
             guard case .click(let target, .left) = step.act, let label = target.words else {
                 return await run(step)
@@ -238,8 +243,10 @@ import Foundation
             case .failure(let err):
                 return .held(err.why)
             case .success(let chord):
-                guard await MacEvents.pressChord(chord, times: times) else {
-                    return .held("Cancelled before sending \"\(chordText)\".")
+                switch await MacEvents.pressChord(chord, times: times) {
+                case .all: break
+                case .some: return .unsure("Cancelled while sending \"\(chordText)\". It may have been sent.")
+                case .none: return .held("Cancelled before sending \"\(chordText)\".")
                 }
                 acted = true
                 actionNote = "Pressed \(chordText)."
@@ -473,11 +480,25 @@ import Foundation
         }
 
         onPoint?(found.global, .press)
-        guard await MacEvents.click(at: found.global, kind: kind) else {
-            return .held("Cancelled before clicking.")
-        }
+        if let stopped = await click(found, kind) { return stopped }
         if !hasCheck { await briefSettle(ms: 55) }
         return .sent("Clicked \(found.label ?? "spot").")
+    }
+
+    /// Nil when all of it was sent. Something that certainly lies over the target stops it.
+    private func click(_ found: ResolvedTarget, _ kind: MacStep.Click) async -> MacOutcome? {
+        let cover = OSAllocatedUnfairLock<String?>(initialState: nil), ref = found.node?.ref, point = found.global
+        let posted = await MacEvents.click(at: point, kind: kind) {
+            guard let ref, let name = await MacAX.cover(over: ref, at: point) else { return true }
+            cover.withLock { $0 = name }
+            return false
+        }
+        if let name = cover.withLock({ $0 }) { return .held("\"\(found.label ?? "That")\" is covered by \(name). Nothing was clicked.") }
+        return switch posted {
+        case .all: nil
+        case .some: .unsure("Cancelled while clicking \"\(found.label ?? "spot")\". The click may have gone through.")
+        case .none: .held("Cancelled before clicking.")
+        }
     }
 
     private func performSet(target: MacStep.Target, on desired: Bool) async -> MacOutcome {
@@ -512,10 +533,10 @@ import Foundation
                 return .unsure("AXPress on \"\(label)\" returned error \(err.rawValue) and state didn't confirm.")
             }
             if err == .actionUnsupported {
-                guard await MacEvents.click(at: found.global, kind: .left) else { return .held("Cancelled.") }
+                if let stopped = await click(found, .left) { return stopped }
             }
         } else {
-            guard await MacEvents.click(at: found.global, kind: .left) else { return .held("Cancelled.") }
+            if let stopped = await click(found, .left) { return stopped }
         }
 
         if await waitForToggle(node.ref, equals: desired, limit: 2.0) {
@@ -543,6 +564,8 @@ import Foundation
         let context = frontContext()
         var pressing = false
         if let into {
+            // Read while the target is being found, so it costs no time of its own.
+            async let had = MacAX.focusedElement(pid: context.pid)
             let resolved = await resolveTarget(into)
             guard case .success(let found) = resolved else {
                 if case .failure(let why) = resolved { return .held(why.why) }
@@ -551,14 +574,16 @@ import Foundation
             if found.node?.secure == true {
                 return .held("Won't type into a password field.")
             }
+            let before = await had
             onPoint?(found.global, .type)
-            guard await MacEvents.click(at: found.global, kind: .left) else {
-                return .held("Cancelled before focusing field.")
-            }
-            // Verify focus moved to a non-password field.
-            let focus = await waitForFocus(pid: context.pid, displayBounds: context.display.bounds, near: found.fraction, limit: 0.4)
+            if let stopped = await click(found, .left) { return stopped }
+            // Verify focus moved to a non-password field, and to this one.
+            let focus = await waitForFocus(pid: context.pid, displayBounds: context.display.bounds, on: found, before: before, limit: 0.4)
             if focus.secure {
                 return .held("Won't type into a password field.")
+            }
+            if focus.elsewhere {
+                return .held("Clicked \"\(found.label ?? "field")\", but the keys still go to \(focus.label.map { "\"\($0)\"" } ?? "another field"). Nothing was typed.")
             }
             if !focus.matched && focus.role != nil && !focus.editable {
                 return .held("Clicked \"\(found.label ?? "field")\", but focus is on \(focus.label ?? focus.role ?? "another control") instead of a text field.")
@@ -581,11 +606,11 @@ import Foundation
         if replace {
             let layout = MacKeys.LayoutMap.current()
             if case .success(let selectAll) = MacKeys.parse("cmd+a", layout: layout) {
-                guard await MacEvents.pressChord(selectAll) else { return .held("Cancelled while selecting text.") }
+                guard await MacEvents.pressChord(selectAll) == .all else { return .unsure("Cancelled while selecting text. Nothing was typed.") }
                 try? await Task.sleep(nanoseconds: 25_000_000)
             }
             if text.isEmpty {
-                guard await MacEvents.pressChord(MacKeys.Chord(keyCode: CGKeyCode(kVK_Delete), flags: [])) else {
+                guard await MacEvents.pressChord(MacKeys.Chord(keyCode: CGKeyCode(kVK_Delete), flags: [])) == .all else {
                     return .unsure("Selected text, then cancelled before clearing.")
                 }
             }
@@ -605,7 +630,7 @@ import Foundation
 
         if submit {
             try? await Task.sleep(nanoseconds: 25_000_000)
-            guard await MacEvents.pressReturn() else {
+            guard await MacEvents.pressReturn() == .all else {
                 return .unsure("Typed text, then cancelled before pressing Return.")
             }
         }
@@ -622,20 +647,21 @@ import Foundation
         return .sent(text.isEmpty && submit ? "Pressed Return." : "Typed.")
     }
 
-    private func waitForFocus(pid: pid_t, displayBounds: CGRect, near spot: CGPoint, limit: Double) async -> (editable: Bool, secure: Bool, matched: Bool, role: String?, label: String?) {
+    private func waitForFocus(pid: pid_t, displayBounds: CGRect, on found: ResolvedTarget, before: AXElementRef?, limit: Double) async -> (editable: Bool, secure: Bool, matched: Bool, elsewhere: Bool, role: String?, label: String?) {
         let deadline = ProcessInfo.processInfo.systemUptime + limit
-        var last = await MacAX.focusedInfo(pid: pid, displayBounds: displayBounds)
-        while ProcessInfo.processInfo.systemUptime < deadline && !Task.isCancelled {
-            if last.secure { return (false, true, false, last.role, last.label) }
-            let matchedBox = last.box.map { $0.insetBy(dx: -0.04, dy: -0.04).contains(spot) } ?? false
-            if last.editable || matchedBox {
-                return (last.editable, false, matchedBox, last.role, last.label)
+        let spot = found.fraction, field = found.node.map { MacAX.takesText($0.role) } ?? false
+        while true {
+            let info = await MacAX.focusedInfo(pid: pid, displayBounds: displayBounds)
+            if info.secure { return (false, true, false, false, info.role, info.label) }
+            let focus = MacAim.Focus(editable: info.editable, box: info.box,
+                                     target: MacAX.same(info.ref, found.node?.ref), moved: info.ref != nil && !MacAX.same(info.ref, before))
+            let landed = MacAim.lands(focus, at: spot, field: field)
+            if landed || ProcessInfo.processInfo.systemUptime >= deadline || Task.isCancelled {
+                let near = info.box.map { MacAim.near($0, spot) } ?? false
+                return (info.editable, false, landed || near, !landed && MacAim.elsewhere(focus, from: spot, field: field), info.role, info.label)
             }
             try? await Task.sleep(nanoseconds: 35_000_000)
-            last = await MacAX.focusedInfo(pid: pid, displayBounds: displayBounds)
         }
-        let matchedBox = last.box.map { $0.insetBy(dx: -0.04, dy: -0.04).contains(spot) } ?? false
-        return (last.editable, last.secure, matchedBox, last.role, last.label)
     }
 
     // MARK: Drawings

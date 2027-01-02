@@ -67,16 +67,20 @@ enum MacEvents {
         markAndPost(ev)
     }
 
-    static func click(at point: CGPoint, kind: MacStep.Click) async -> Bool {
-        guard !Task.isCancelled, let src = makeSource() else { return false }
+    /// `free` is asked while the pointer settles, so it costs no time of its own. Nothing is pressed when it says no.
+    static func click(at point: CGPoint, kind: MacStep.Click, free: @escaping @Sendable () async -> Bool = { true }) async -> MacAim.Posted {
+        guard !Task.isCancelled, let src = makeSource() else { return .none }
         move(to: point)
-        guard await sleepMs(10) else { return false }
+        async let clear = free()
+        guard await sleepMs(10), await clear, !Task.isCancelled else { return .none }
 
         let button: CGMouseButton = (kind == .right) ? .right : .left
         let downType: CGEventType = (kind == .right) ? .rightMouseDown : .leftMouseDown
         let upType: CGEventType = (kind == .right) ? .rightMouseUp : .leftMouseUp
         let taps = (kind == .double) ? 2 : 1
 
+        // Once the button is down it is always let go, so a click that is cancelled then still happens.
+        var posted = MacAim.Posted.none
         var held = false
         var lastClickState: Int64 = 1
         defer {
@@ -87,29 +91,31 @@ enum MacEvents {
         }
 
         for tap in 1...taps {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return posted }
             lastClickState = Int64(tap)
             guard let down = CGEvent(mouseEventSource: src, mouseType: downType, mouseCursorPosition: point, mouseButton: button),
                   let up = CGEvent(mouseEventSource: src, mouseType: upType, mouseCursorPosition: point, mouseButton: button) else {
-                return false
+                return posted
             }
             down.setIntegerValueField(.mouseEventClickState, value: lastClickState)
             up.setIntegerValueField(.mouseEventClickState, value: lastClickState)
             held = true
+            posted = .some
             markAndPost(down)
             let ok = await sleepMs(14)
             held = false
             markAndPost(up)
-            guard ok else { return false }
+            guard ok else { return posted }
             if tap < taps {
-                guard await sleepMs(28) else { return false }
+                guard await sleepMs(28) else { return posted }
             }
         }
-        return true
+        return .all
     }
 
-    static func pressChord(_ chord: MacKeys.Chord, times: Int = 1) async -> Bool {
-        guard !Task.isCancelled, let src = makeSource() else { return false }
+    static func pressChord(_ chord: MacKeys.Chord, times: Int = 1) async -> MacAim.Posted {
+        guard !Task.isCancelled, let src = makeSource() else { return .none }
+        var posted = MacAim.Posted.none
         var keyHeld = false
         defer {
             if keyHeld, let up = CGEvent(keyboardEventSource: src, virtualKey: chord.keyCode, keyDown: false) {
@@ -118,27 +124,28 @@ enum MacEvents {
             }
         }
         for i in 0..<max(1, times) {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return posted }
             guard let down = CGEvent(keyboardEventSource: src, virtualKey: chord.keyCode, keyDown: true),
                   let up = CGEvent(keyboardEventSource: src, virtualKey: chord.keyCode, keyDown: false) else {
-                return false
+                return posted
             }
             down.flags = chord.flags
             up.flags = chord.flags
             keyHeld = true
+            posted = .some
             markAndPost(down)
             let ok = await sleepMs(14)
             keyHeld = false
             markAndPost(up)
-            guard ok else { return false }
+            guard ok else { return posted }
             if i + 1 < times {
-                guard await sleepMs(22) else { return false }
+                guard await sleepMs(22) else { return posted }
             }
         }
-        return true
+        return .all
     }
 
-    static func pressReturn() async -> Bool {
+    static func pressReturn() async -> MacAim.Posted {
         await pressChord(MacKeys.Chord(keyCode: CGKeyCode(kVK_Return), flags: []))
     }
 
@@ -189,7 +196,7 @@ enum MacEvents {
         }
         for (lineIndex, lineSub) in lines.enumerated() {
             if lineIndex > 0 {
-                guard await pressReturn() else { return false }
+                guard await pressReturn() == .all else { return false }
                 guard await sleepMs(12) else { return false }
             }
             let chunks = unicodeChunks(String(lineSub), maxUTF16: 8)

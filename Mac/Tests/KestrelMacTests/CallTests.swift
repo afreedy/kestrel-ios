@@ -816,6 +816,47 @@ private final class FakeEars: MacEarsListening, @unchecked Sendable {
         call.hangUp()
     }
 
+    @Test func nothingIsSentWhileTheTextFieldIsOpen() async {
+        let body = FakeBody(), state = CallState(), brain = FakeBrain()
+        brain.handler = { _, index in
+            FakeBrain.lines(index == 0
+                ? [#"{"do":"keys","keys":"a"}"#, #"{"do":"keys","keys":"b"}"#, #"{"do":"done","text":"Typed."}"#]
+                : [#"{"do":"done","text":"The other one."}"#])
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        body.runHandler = { _ in if body.ran.count == 1 { call.composing = true }; return .did("ok") }
+        await call.start()
+        call.say("type")
+        #expect(await waitUntil { body.ran.count == 1 })
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(body.ran.count == 1, "the second step waits")
+        let looks = body.lookCount
+        call.composing = false
+        #expect(await waitUntil { state.reply == "Typed." })
+        #expect(body.ran.count == 2)
+        #expect(body.lookCount == looks && brain.turns.count == 1, "waiting costs no look and no turn")
+        call.hangUp()
+    }
+
+    @Test func whatWasTypedReplacesTheStepThatWaitedForIt() async {
+        let body = FakeBody(), state = CallState(), brain = FakeBrain()
+        brain.handler = { _, index in
+            FakeBrain.lines(index == 0
+                ? [#"{"do":"keys","keys":"a"}"#, #"{"do":"keys","keys":"b"}"#, #"{"do":"done","text":"Typed."}"#]
+                : [#"{"do":"done","text":"The other one."}"#])
+        }
+        let call = MacCall(body: body, state: state, brain: brain, ears: FakeEars(), voice: FakeVoice())
+        body.runHandler = { _ in if body.ran.count == 1 { call.composing = true }; return .did("ok") }
+        await call.start()
+        call.say("type")
+        #expect(await waitUntil { body.ran.count == 1 })
+        call.say("no, the other one")
+        call.composing = false
+        #expect(await waitUntil { state.reply == "The other one." })
+        #expect(body.ran.count == 1, "the old second step never ran")
+        call.hangUp()
+    }
+
     @Test func brainFaultEndsInReadableFailedState() async {
         let body = FakeBody()
         let state = CallState()

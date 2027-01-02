@@ -189,6 +189,18 @@ public class CallTests
         s.Call.Pause(); go.SetResult(); await Task.Delay(120); Assert.Single(s.Body.Ran); Assert.Equal(Phase.Paused, s.State.Phase);
         s.Call.Resume(); await Until(() => s.State.Reply == "Typed."); Assert.Equal(2, s.Body.Ran.Count);
     });
+    [Fact] public void NothingIsSentWhileTheTextFieldIsOpen() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}\n{\"do\":\"done\",\"text\":\"Typed.\"}"); s.Body.Do = (_, _) => { if (s.Body.Ran.Count == 1) s.Call.Composing = true; return Task.FromResult(Outcome.Did("")); };
+        await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.Body.Ran.Count == 1); await Task.Delay(120); Assert.Single(s.Body.Ran);
+        s.Call.Composing = false; await Until(() => s.State.Reply == "Typed."); Assert.Equal(2, s.Body.Ran.Count); Assert.Single(s.Brain.Turns);
+    });
+    [Fact] public void WhatWasTypedReplacesTheStepThatWaitedForIt() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}", "{\"do\":\"answer\",\"text\":\"The other one.\"}"); s.Body.Do = (_, _) => { if (s.Body.Ran.Count == 1) s.Call.Composing = true; return Task.FromResult(Outcome.Did("")); };
+        await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.Body.Ran.Count == 1);
+        s.Call.Say("no, the other one"); s.Call.Composing = false; await Until(() => s.State.Reply == "The other one."); Assert.Single(s.Body.Ran);
+    });
     [Fact] public void TypedCallsWorkWithoutAMicrophone() => Pump.Run(async () =>
     {
         var s = new Set("{\"do\":\"answer\",\"text\":\"It says Untitled.\"}") { Ears = { Refuse = "There is no microphone." } };

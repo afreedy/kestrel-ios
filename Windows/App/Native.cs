@@ -38,6 +38,10 @@ static partial class Native
     /// <summary>Since the keyboard or mouse was last touched.</summary>
     public static TimeSpan Untouched { get { var i = new LASTINPUT { Size = 8 }; return GetLastInputInfo(ref i) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - i.Time)) : TimeSpan.Zero; } }
     [DllImport("user32")] public static extern nint GetWindow(nint window, uint which);
+    [DllImport("user32")] static extern nint WindowFromPoint(POINT point);
+    [DllImport("user32")] static extern nint GetAncestor(nint window, uint which);
+    /// <summary>The window a click there would reach, and the one that owns it.</summary>
+    public static (nint Window, nint Owner) At(Spot p) { nint w = WindowFromPoint(new() { X = (int)p.X, Y = (int)p.Y }); return (GetAncestor(w, 2), GetAncestor(w, 3)); }
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint window, int what, out int value, int size);
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(nint window, int what, out RECT value, int size);
     [DllImport("user32", EntryPoint = "GetWindowLongPtrW")] public static extern nint GetWindowLong(nint window, int what);

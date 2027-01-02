@@ -134,6 +134,7 @@ sealed class Body : IBody
         var aim = await Find(a.On, stop);
         if (aim.Node is { Enabled: false } off) return Outcome.Held($"\"{off.Item.Words}\" is disabled.");
         OnPoint?.Invoke(aim.Global, Pointing.Press); BeforeClick?.Invoke(aim.Global);
+        if (Cover(aim) is { } cover) return Covered(aim, cover);
         await Input.Click(aim.Global, a.Kind, stop);
         if (!check) await Task.Delay(60, stop);
         return Outcome.Sent($"Clicked {aim.Label ?? "there"}.");
@@ -145,7 +146,7 @@ sealed class Body : IBody
         if (now == a.To) return Outcome.Already($"\"{label}\" was already {word}.");
         if (!node.Enabled) return Outcome.Held($"\"{label}\" is disabled.");
         OnPoint?.Invoke(aim.Global, Pointing.Press);
-        if (!await Controls.Flip(node, a.To)) { BeforeClick?.Invoke(aim.Global); await Input.Click(aim.Global, ClickKind.Left, stop); }
+        if (await Controls.Flip(node, a.To) == Pressed.No) { BeforeClick?.Invoke(aim.Global); if (Cover(aim) is { } cover) return Covered(aim, cover); await Input.Click(aim.Global, ClickKind.Left, stop); }
         // Never twice: a second one would undo the first.
         for (var time = Stopwatch.StartNew(); time.ElapsedMilliseconds < 2000; await Task.Delay(40, stop)) if (Controls.State(node) == a.To) return Outcome.Did($"\"{label}\" is now {word}.");
         if (a.On.Words is { } words && await Holds(new(a.To ? Shown.On : Shown.Off, words), 0.8, stop)) return Outcome.Did($"\"{label}\" is now {word}.");
@@ -157,18 +158,24 @@ sealed class Body : IBody
         var front = Now(); var d = front.Display.Bounds; bool asKeys = false;
         if (a.Into is { } into)
         {
-            var aim = await Find(into, stop, fields: true);
+            // Read while the field is being found, so it costs no time of its own.
+            var had = Controls.Holder(); var aim = await Find(into, stop, fields: true); var before = await Task.WhenAny(had, Task.Delay(100, stop)) == had ? await had : null;
             if (aim.Node?.Secret == true) return Outcome.Held("Won't type into a password field.");
             OnPoint?.Invoke(aim.Global, Pointing.Type); BeforeClick?.Invoke(aim.Global);
+            if (Cover(aim) is { } cover) return Covered(aim, cover);
             await Input.Click(aim.Global, ClickKind.Left, stop);
-            Controls.Focus focus; bool near = false;
+            Controls.Focus focus; bool near = false, lands = false, elsewhere = false, field = aim.Node?.Type is Controls.Edit or Controls.ComboBox or Controls.Document;
             var time = Stopwatch.StartNew();
             do
             {
                 await Task.Delay(30, stop);
                 focus = await Controls.Focused(front.Process, d); near = focus.Box?.Grow(0.04).Has(aim.Fraction) == true;
-            } while (!focus.Secret && !focus.Editable && !near && time.ElapsedMilliseconds < 450);
+                var now = new Aiming.Focus(focus.Editable, focus.Box, Controls.Same(focus.Element, aim.Node?.Element), before is not null && focus.Element is not null && !Controls.Same(focus.Element, before));
+                // Without knowing what had the keys before, a field elsewhere proves nothing.
+                lands = Aiming.Lands(now, aim.Fraction, field) || before is null && focus.Editable; elsewhere = !lands && Aiming.Elsewhere(now, aim.Fraction, field);
+            } while (!focus.Secret && !lands && time.ElapsedMilliseconds < 450);
             if (focus.Secret) return Outcome.Held("Won't type into a password field.");
+            if (elsewhere) return Outcome.Held($"Clicked \"{aim.Label ?? "field"}\", but the keys still go to {(focus.Label is { } other ? $"\"{other}\"" : "another field")}. Nothing was typed.");
             if (focus.Known && !near && !focus.Editable) return Outcome.Held($"Clicked \"{aim.Label ?? "field"}\", but focus is on {focus.Label ?? focus.Role} instead of a text field.");
         }
         else
@@ -215,7 +222,9 @@ sealed class Body : IBody
             }
             var at = Global(found.Item.Middle, front.Display.Bounds);
             OnPoint?.Invoke(at, Pointing.Press);
-            if (!await Controls.Choose(found, i == path.Count - 1)) { BeforeClick?.Invoke(at); await Input.Click(at, ClickKind.Left, stop); }
+            var chosen = await Controls.Choose(found, i == path.Count - 1);
+            if (chosen == Pressed.No) { BeforeClick?.Invoke(at); await Input.Click(at, ClickKind.Left, stop); }
+            else if (chosen == Pressed.Maybe && i == path.Count - 1) return Outcome.Unsure($"\"{path[i]}\" gave an error when it was chosen. It may have worked.");
             await Task.Delay(80, stop);
         }
         return Outcome.Sent($"Chose {path[^1]}.");
@@ -254,6 +263,16 @@ sealed class Body : IBody
             return overlay.Add(ink, front.Display, front.Window) ? Outcome.Did("Drawn.") : Outcome.Held("Couldn't display ink.");
         });
     }
+
+    /// <summary>The window that would take the click instead. Null unless that is certain.</summary>
+    static string? Cover(Aim aim)
+    {
+        if (aim.Node is null || Native.At(aim.Global) is not { Window: not 0 } at || at.Window == aim.Front.Window || at.Owner == aim.Front.Window) return null;
+        uint process = Native.ProcessOf(at.Window);
+        if (process == 0 || process == aim.Front.Process || process == Environment.ProcessId || Around(aim.Front).Contains(at.Window)) return null;
+        return Native.Title(at.Window) is { Length: > 0 } title ? $"\"{Step.Cut(title, 80)}\"" : Apps.NameOf(at.Window) is { Length: > 0 } app ? app : "another window";
+    }
+    static Outcome Covered(Aim aim, string cover) => Outcome.Held($"\"{aim.Label ?? "That"}\" is covered by {cover}. Nothing was clicked.");
 
     // MARK: Finding
 
