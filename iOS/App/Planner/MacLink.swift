@@ -115,6 +115,7 @@ enum MacSeal {
         if let rules { body["rules"] = rules }
         var attachments = [Data]()
         if let turn {
+            if turn.harder { body["harder"] = true }
             body["rules"] = turn.rules
             if let session = turn.session, !session.isEmpty { body["session"] = session }
             body["messages"] = turn.messages.map { message -> [String: Any] in
@@ -152,6 +153,7 @@ enum MacSeal {
         if keep { body["keep"] = true }
         if let rules { body["rules"] = rules }
         if let turn {
+            if turn.harder { body["harder"] = true }
             body["rules"] = turn.rules
             if let session = turn.session, !session.isEmpty { body["session"] = session }
             body["messages"] = turn.messages.map { message -> [String: Any] in

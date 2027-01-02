@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import KestrelMac
 
@@ -14,6 +15,23 @@ import Testing
         var picture = gray(0)
         for cell in 0..<8 { picture[number * 8 + cell] = 255 }
         return picture
+    }
+
+    @Test func leftoverEvidence() async {
+        var proof = FinishProof("save this")
+        proof.action(verified: true)
+        #expect(proof.leftover([], app: "Notes", window: "Draft — Edited"))
+        #expect(!proof.leftover([], app: "Notes", window: "Draft"))
+        let buttons = ["Allow", "Don’t Allow"].map { ScreenItem(words: $0, box: .zero, control: true) }
+        #expect(proof.leftover(buttons, app: "Notes"))
+        #expect(!proof.leftover([buttons[0]], app: "Notes"))
+        var opened = FinishProof("open Notes")
+        opened.action(verified: true, opening: "Notes")
+        #expect(opened.leftover([], app: "Safari"))
+        let missing = "/tmp/" + UUID().uuidString
+        #expect(await FinishProof.missing(#"{"do":"done","saved":"\#(missing)"}"#))
+        #expect(!(await FinishProof.missing(#"{"do":"done","saved":"relative"}"#)))
+        #expect(!(await FinishProof.missing(#"{"do":"done","text":"\#(missing)"}"#)))
     }
 
     @Test func onlySomethingUnseenCounts() {

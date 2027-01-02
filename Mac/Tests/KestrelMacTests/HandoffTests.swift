@@ -43,6 +43,7 @@ private final class HandoffFakeBrain: MacBrainServing, @unchecked Sendable {
         if let fn { return fn(turn, index) }
         return AsyncThrowingStream { feed in
             feed.yield(#"{"do":"open","app":"Safari"}"# + "\n")
+            feed.yield(#"{"do":"click","on":"Search","expect":"Flights"}"# + "\n")
             feed.yield(#"{"do":"done","text":"Opened Safari and continued your flight search."}"# + "\n")
             feed.finish()
         }
@@ -718,6 +719,7 @@ private func unusedLocalPort() throws -> UInt16 {
             AsyncThrowingStream { feed in
                 // The first is still thinking when the owner speaks.
                 guard index > 0 else { return }
+                feed.yield(#"{"do":"keys","keys":"cmd+s","expect":"Saved"}"# + "\n")
                 feed.yield(#"{"do":"done","text":"Report finished."}"# + "\n")
                 feed.finish()
             }

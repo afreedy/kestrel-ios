@@ -75,10 +75,8 @@ enum PlanPrompt {
         "That wasn't for you. Carry on with \(quoted(requests)). Some of it may be done already, so go by the picture. The screen now. Plan what is left:"
     }
     private static func quoted(_ requests: [String]) -> String { requests.map { "\"\($0)\"" }.joined(separator: ", then ") }
-    static let stuck = " The last few plans changed nothing. If you aren't waiting for something, try another way: search, another page or another app."
-    /// After two plans in a row that went wrong.
-    static let unseen = " You haven't told the owner that it is done. Nothing shows that the last step did anything. Check on this picture, and if it can't be seen here, look where it can. If it never shows anywhere, say what you did and that you couldn't see it."
-    static let careful = " Two plans in a row went wrong, so compare the picture and its list of controls with what is left to do before the first line."
+    static let unseen = " Nothing shows that the last step did anything for certain. Check this picture once. Never repeat sent input. If unsure, finish with what you did and couldn't confirm."
+    static let careful = " Stuck? Think through a short new plan and try another way. Never repeat sent input."
     /// What became of a plan, for the next one.
     static func report(_ steps: [(step: PlanStep, outcome: PlanExecutor.Outcome)], unread: [String] = [], still: Bool = false, compact: Bool = false) -> String {
         var lines = steps.enumerated().map { index, pair -> String in

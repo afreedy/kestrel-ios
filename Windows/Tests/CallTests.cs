@@ -27,15 +27,17 @@ sealed class FakeBody : IBody
     public Action<Spot, Pointing>? OnPoint { get; set; }
     public readonly List<Look> Used = []; public void Use(Look look) => Used.Add(look);
     public readonly List<string> Ran = []; public Func<Step, CancellationToken, Task<Outcome>> Do = (_, _) => Task.FromResult(Outcome.Did("ok")); int looks;
-    public Task<Look> LookAsync(CancellationToken stop) { looks++; return Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {looks}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null)); }
+    /// <summary>Otherwise every look shows another page.</summary>
+    public bool Still;
+    public Task<Look> LookAsync(CancellationToken stop) { if (!Still) looks++; return Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {looks}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null)); }
     public Task<Outcome> RunAsync(Step step, CancellationToken stop) { Ran.Add(step.Line); return Do(step, stop); }
 }
 /// <summary>A screen that only changes when a step changes it.</summary>
 sealed class StillBody(Outcome outcome, bool changes) : IBody
 {
-    int page; public void ClearDrawings() { }
+    public int Looks; int page; public void ClearDrawings() { }
     public Action<Spot, Pointing>? OnPoint { get; set; }
-    public Task<Look> LookAsync(CancellationToken stop) => Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {page}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null));
+    public Task<Look> LookAsync(CancellationToken stop) { Looks++; return Task.FromResult(new Look(new(96, 48, new byte[96 * 48 * 4]), [new($"Page {page}", new(0.1, 0.1, 0.1, 0.05))], new(0, 0, 96, 48), "Notepad", "Untitled", null)); }
     public Task<Outcome> RunAsync(Step step, CancellationToken stop) { if (changes) page++; return Task.FromResult(outcome); }
 }
 sealed class FakeBrain(params object[] plans) : IBrain
@@ -171,7 +173,7 @@ public class CallTests
     });
     [Fact] public void StopsAPlanAtTheFirstSurprise() => Pump.Run(async () =>
     {
-        var s = new Set("{\"do\":\"click\",\"on\":\"Send\"}\n{\"do\":\"keys\",\"keys\":\"enter\"}", "{\"do\":\"done\",\"text\":\"No such button.\"}") { Body = { Do = (_, _) => Task.FromResult(Outcome.Held("\"Send\" wasn't found on the screen.")) } };
+        var s = new Set("{\"do\":\"click\",\"on\":\"Send\"}\n{\"do\":\"keys\",\"keys\":\"enter\"}", """{"do":"answer","text":"No such button."}""") { Body = { Do = (_, _) => Task.FromResult(Outcome.Held("\"Send\" wasn't found on the screen.")) } };
         await s.Call.StartAsync(); s.Call.Say("send it"); await Until(() => s.State.Reply == "No such button.");
         Assert.Single(s.Body.Ran); Assert.Contains("wasn't found", s.Brain.Turns[1].Messages[^1].Text);
     });
@@ -189,6 +191,18 @@ public class CallTests
         s.Call.Pause(); go.SetResult(); await Task.Delay(120); Assert.Single(s.Body.Ran); Assert.Equal(Phase.Paused, s.State.Phase);
         s.Call.Resume(); await Until(() => s.State.Reply == "Typed."); Assert.Equal(2, s.Body.Ran.Count);
     });
+    [Fact] public void NothingIsSentWhileTheTextFieldIsOpen() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}\n{\"do\":\"done\",\"text\":\"Typed.\"}"); s.Body.Do = (_, _) => { if (s.Body.Ran.Count == 1) s.Call.Composing = true; return Task.FromResult(Outcome.Did("")); };
+        await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.Body.Ran.Count == 1); await Task.Delay(120); Assert.Single(s.Body.Ran);
+        s.Call.Composing = false; await Until(() => s.State.Reply == "Typed."); Assert.Equal(2, s.Body.Ran.Count); Assert.Single(s.Brain.Turns);
+    });
+    [Fact] public void WhatWasTypedReplacesTheStepThatWaitedForIt() => Pump.Run(async () =>
+    {
+        var s = new Set("{\"do\":\"keys\",\"keys\":\"a\"}\n{\"do\":\"keys\",\"keys\":\"b\"}", "{\"do\":\"answer\",\"text\":\"The other one.\"}"); s.Body.Do = (_, _) => { if (s.Body.Ran.Count == 1) s.Call.Composing = true; return Task.FromResult(Outcome.Did("")); };
+        await s.Call.StartAsync(); s.Call.Say("type"); await Until(() => s.Body.Ran.Count == 1);
+        s.Call.Say("no, the other one"); s.Call.Composing = false; await Until(() => s.State.Reply == "The other one."); Assert.Single(s.Body.Ran);
+    });
     [Fact] public void TypedCallsWorkWithoutAMicrophone() => Pump.Run(async () =>
     {
         var s = new Set("{\"do\":\"answer\",\"text\":\"It says Untitled.\"}") { Ears = { Refuse = "There is no microphone." } };
@@ -196,7 +210,7 @@ public class CallTests
     });
     [Fact] public void ALateVoiceIsStillItsOwn() => Pump.Run(async () =>
     {
-        double now = 0; var state = new CallState(); var ears = new FakeEars(); var voice = new LateVoice(); var brain = new FakeBrain("{\"do\":\"ask\",\"text\":\"Twelve times what number?\"}");
+        double now = 0; var state = new CallState(); var ears = new FakeEars(); var voice = new LateVoice(); var brain = new FakeBrain("{\"do\":\"ask\",\"text\":\"Twelve times what number?\"}", """{"do":"answer","text":"108"}""");
         var call = new Call(new FakeBody(), state, brain, ears, voice, _ => [1], () => now);
         await call.StartAsync(); call.Say("work it out"); await Until(() => state.Phase == Phase.Speaking);
         // It took six seconds to begin, then the microphone hears it.
@@ -208,14 +222,35 @@ public class CallTests
     {
         var s = new Set(new BrainFault("allowance")); await s.Call.StartAsync(); s.Call.Say("hi"); await Until(() => s.State.Phase == Phase.Failed); Assert.Equal(Brain.Told(new BrainFault("allowance")), s.State.Trouble);
     });
+    [Fact] public void OnlyOneRecoveryTurn() => Pump.Run(async () =>
+    {
+        const string click = """{"do":"click","on":"Missing"}""";
+        var s = new Set(click, click, click, """{"do":"answer","text":"Not there"}""");
+        s.Body.Do = (_, _) => Task.FromResult(Outcome.Held("Missing"));
+        await s.Call.StartAsync(); s.Call.Say("find it"); await Until(() => s.State.Reply == "Not there");
+        Assert.Equal(new[] { false, false, true, false }, s.Brain.Turns.Select(t => t.Harder));
+        s.Call.HangUp();
+    });
+    [Fact] public void ProofSurvivesLook() => Pump.Run(async () =>
+    {
+        foreach (var (result, count) in new[] { (Outcome.Sent(""), 3), (Outcome.Did(""), 2) })
+        {
+            var s = new Set("{\"do\":\"click\",\"on\":\"Save\"}\n{\"do\":\"look\"}", """{"do":"done","text":"Saved"}""", """{"do":"done","text":"Couldn’t confirm"}""");
+            s.Body.Still = true; s.Body.Do = (_, _) => Task.FromResult(result);
+            await s.Call.StartAsync(); s.Call.Say("save"); await Until(() => s.State.Reply.Length > 0);
+            Assert.Equal(count, s.Brain.Turns.Count); Assert.Equal(count, s.Body.Used.Count); Assert.Single(s.Body.Ran);
+            s.Call.HangUp();
+        }
+    });
     [Fact] public void DoneIsOnlySaidAfterSomethingWasSeen() => Pump.Run(async () =>
     {
-        foreach (var (outcome, changes, asked) in new[] { (Outcome.Sent(""), false, 2), (Outcome.Sent(""), true, 1), (Outcome.Did("Saved."), false, 1) })
+        foreach (var (outcome, changes, asked, looks) in new[] { (Outcome.Sent(""), false, 2, 3), (Outcome.Sent(""), true, 1, 2), (Outcome.Did("Saved."), false, 1, 1) })
         {
             var state = new CallState(); var brain = new FakeBrain("{\"do\":\"keys\",\"keys\":\"ctrl+s\"}\n{\"do\":\"done\",\"text\":\"It is saved.\"}", "{\"do\":\"done\",\"text\":\"I couldn't see a change.\"}");
-            var call = new Call(new StillBody(outcome, changes), state, brain, new FakeEars(), new LateVoice(), _ => [1]);
+            var body = new StillBody(outcome, changes);
+            var call = new Call(body, state, brain, new FakeEars(), new LateVoice(), _ => [1]);
             await call.StartAsync(); call.Say("save it"); await Until(() => state.Reply.Length > 0);
-            Assert.Equal(asked, brain.Turns.Count); Assert.Equal(asked == 2 ? "I couldn't see a change." : "It is saved.", state.Reply);
+            Assert.Equal(looks, body.Looks); Assert.Equal(asked, brain.Turns.Count); Assert.Equal(asked == 2 ? "I couldn't see a change." : "It is saved.", state.Reply);
             if (asked == 2) Assert.Contains("Nothing shows that the last step did anything", brain.Turns[1].Messages[^1].Text);
             call.HangUp();
         }

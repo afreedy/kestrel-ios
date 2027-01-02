@@ -21,6 +21,8 @@ Give it a new code in `FlightFault.swift`, a title of at most 38 characters, one
 
 ## Checks
 
+Changes to the planner or the hands also have to fit the [latency budget](LatencyBudget.md).
+
 - `make test` runs isolated input format, session continuity, control response, route and startup tests on macOS in about 20 seconds. Run it before every release.
 - `node --test Bridge/*.test.mjs` runs the offline Node.js bridge tests on macOS, Linux, or Windows.
 - `dotnet test Windows/Tests/Kestrel.Tests.csproj` and `dotnet build Windows/App/Kestrel.csproj -c Release` test and compile Kestrel for Windows with the .NET 10 SDK.

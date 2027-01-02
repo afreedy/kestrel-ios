@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { continuationScreen, ending, flat, imageBase64, isContinuation, stripImages, waitDrain } from './claude.mjs';
+import { raised, continuationScreen, ending, flat, imageBase64, isContinuation, stripImages, waitDrain } from './claude.mjs';
 
 const off = ['shell_tool', 'unified_exec', 'apps', 'plugins', 'hooks', 'multi_agent', 'browser_use', 'browser_use_external', 'computer_use', 'in_app_browser',
   'image_generation', 'memories', 'goals', 'tool_suggest', 'workspace_dependencies', 'skill_mcp_dependency_install', 'code_mode_host', 'shell_snapshot', 'view_image', 'sleep_tool', 'model_catalog_in_context'];
@@ -237,12 +237,20 @@ export class Codex {
     this._choicesCache = { key: cacheKey, at: Date.now(), list };
     return list;
   }
-  async *plan({ rules, messages, model, effort, session }, signal) {
+  async *plan({ rules, messages, model, effort, session, harder }, signal) {
     await this.start();
     if (signal.aborted) return;
     this.pruneSessions();
 
     const key = JSON.stringify([model, rules]), eff = effort ?? null;
+    // turn/start persists the override. Key reuse on the owner's setting,
+    // and explicitly send that setting again on the next ordinary turn.
+    if (harder) effort = await raised(effort, async () => {
+      const cached = this._choicesCache?.list.find(m => m.id === model);
+      if (cached) return cached.efforts;
+      const { data } = await this.call('model/list', {});
+      return data.find(m => m.model === model)?.supportedReasoningEfforts?.map(e => e.reasoningEffort);
+    });
     const prev = session ? this.sessions.get(session) : null;
     if (prev) this.sessions.delete(session);
     let reuse = Boolean(prev && prev.key === key && prev.effort === eff && isContinuation(prev.messages, prev.reply, messages));

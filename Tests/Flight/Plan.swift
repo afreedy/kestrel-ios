@@ -52,6 +52,7 @@ private func refused(_ line: String) -> String? {
         frame = Self.paint(Double(abs(page.unicodeScalars.reduce(7) { $0 &* 31 &+ Int($1.value) }) % 97) / 97)
     }
     private func tick() { if let (time, page) = due, now >= time { due = nil; go(page) } }
+    var reads: Int { accurateTextReads + fastTextReads + controlReads }
     func text() async -> [ScreenItem] { accurateTextReads += 1; now += 0.02; tick(); return pages[at]!.items.filter { !$0.control } }
     func text(fast: Bool) async -> [ScreenItem] {
         if fast { fastTextReads += 1; now += 0.01; tick(); return pages[at]!.items.filter { !$0.control } }
@@ -531,7 +532,15 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         hands = await fresh()
         do { let got = await run(hands, #"{"do":"tap","n":1}"#); check(got == .sent("") && got.fine && !got.verified, "sent: \(got)") }
         hands = await fresh()
-        do { let got = await run(hands, #"{"do":"tap","n":1,"expect":"Motion Cues"}"#); check(got == .did("") && got.verified, "verified: \(got)") }
+        do {
+            let got = await run(hands, #"{"do":"tap","n":1,"expect":"Motion Cues"}"#)
+            check(got == .did("") && got.verified, "verified: \(got)")
+            let before = p.reads
+            var proof = FinishProof("show Motion Cues")
+            proof.action(verified: got.verified)
+            let extraTurns = proof.needsLook("Done") ? 1 : 0
+            check(extraTurns == 0 && p.reads == before, "no extra plan or control read after verification")
+        }
         hands = await fresh()
         do { let got = await run(hands, #"{"do":"tap","n":1,"expect":"Nowhere"}"#); if case .unsure = got { check(!got.fine && !got.verified, "unverified") } else { check(false, "unverified: \(got)") } }
         let words = PlanPrompt.report([(step, .sent("")), (step, .did("")), (step, .unsure("x")), (step, .held("y"))])
@@ -1152,7 +1161,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
             accounts.chosen["codex"] = "gone"
             check(accounts.use("codex") == nil, "never quietly another account")
             check(try MacSeal.answer(CommandLine.arguments[1], key: key, id: "node", index: 3) == .text("from node"), "the bridge's seal")
-            print("ASK " + (try MacSeal.question("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo")]), model: "claude:sonnet", effort: nil, key: key).line), terminator: "")
+            print("ASK " + (try MacSeal.question("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo")], harder: true), model: "claude:sonnet", effort: nil, key: key).line), terminator: "")
             if CommandLine.arguments.count > 2 {
                 let hex = CommandLine.arguments[2]
                 var payload = Data()
@@ -1163,7 +1172,7 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
                     idx = next
                 }
                 check(try MacSeal.binaryAnswer(payload, key: key, streamId: 9, seq: 0) == .text("binary node"), "v2 binary answer from node")
-                let bin = try MacSeal.binaryQuestion("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo", image: Data([0xff, 0xd8, 0xff, 0xe0]))]), model: "claude:sonnet", effort: nil, key: key, streamId: 7)
+                let bin = try MacSeal.binaryQuestion("plan", ModelTurn(rules: "r", messages: [.init(owner: true, "héllo", image: Data([0xff, 0xd8, 0xff, 0xe0]))], harder: true), model: "claude:sonnet", effort: nil, key: key, streamId: 7)
                 print("BINASK " + bin.frame.map { String(format: "%02x", $0) }.joined())
             }
         }
@@ -1228,6 +1237,55 @@ private func item(_ words: String, _ y: Double, x: Double = 0.1, w: Double = 0.4
         check(EarsEnd.hanging("open settings and tell me") && !EarsEnd.hanging("text me"), "tell me what")
         check(EarsEnd.hanging("turn on") && !EarsEnd.hanging("turn it on") && !EarsEnd.hanging("which version of iOS am I on") && !EarsEnd.hanging("which version of iOS I am on"), "on")
         check(EarsEnd.hanging("open settings and") && !EarsEnd.hanging("open settings"), "open ends")
+        var proof = FinishProof("open Notes and save")
+        proof.action(verified: true, opening: "Notes")
+        check(proof.needsLook("Saved") && !proof.needsLook("Couldn't confirm"), "opening alone needs just one check")
+        var simple = FinishProof("Please open Notes")
+        simple.action(verified: false, opening: "Notes")
+        check(!simple.needsLook("Opened"), "open only")
+        var empty = FinishProof("save")
+        check(empty.needsLook("Done"), "no action is no proof")
+        var already = FinishProof("enable wifi")
+        check(!already.needsLook("Already on"), "already satisfied")
+        var pending = FinishProof("send")
+        pending.action(verified: false)
+        pending.memory()
+        check(pending.needsLook("Sent") && !pending.needsLook("Not confirmed"), "earlier input survives memory")
+        var moved = FinishProof("save")
+        moved.action(verified: false, sent: true)
+        moved.changed()
+        check(!moved.needsLook("Saved"), "a changed screen needs no model turn")
+        var opening = FinishProof("open Notes and save")
+        opening.action(verified: false, sent: true, opening: "Notes")
+        opening.changed()
+        check(opening.needsLook("Saved"), "opening alone still isn't proof")
+        var unsure = FinishProof("save")
+        unsure.action(verified: false)
+        unsure.changed()
+        check(unsure.needsLook("Saved"), "nor is a change after a step that wasn't confirmed")
+        var memory = FinishProof("remember this")
+        memory.memory()
+        check(!memory.needsLook("Remembered"), "memory alone")
+        var checked = FinishProof("save")
+        checked.action(verified: false)
+        checked.action(verified: true)
+        check(!checked.needsLook("Saved"), "verified last action needs zero more pictures or plans")
+        var loop = Headway(at: 0)
+        for i in 0..<4 {
+            loop.observe(i % 2 == 0 ? "A" : "B", outline: Array(repeating: UInt8(i % 2 == 0 ? 0 : 255), count: 4608), missed: false)
+        }
+        check(loop.harder, "A B A B")
+        loop.observe("A", outline: Array(repeating: UInt8(0), count: 4608), missed: false)
+        check(!loop.harder, "one harder turn")
+        let still = Array(repeating: UInt8(0), count: 4608)
+        var repeats = Headway(at: 0)
+        repeats.observe("Save", outline: still, missed: false)
+        repeats.observe("Save", outline: still, missed: false)
+        check(repeats.takeHarder() && !repeats.takeHarder(), "one difficult turn on a repeated action")
+        for key in ["Next", "7", "+", "Increment", "Previous page"] { check(Headway.repeatable(key), "legitimate repeat") }
+        var idle = Headway(at: 0)
+        for key in ["Save", "File", "Menu"] { idle.observe(key, outline: still, missed: false) }
+        check(idle.takeHarder(), "same picture across plans")
         var long = Headway(at: 0)
         for turn in 1...200 { long.turn(moved: turn % 6 == 0, at: Double(turn) * 3) }
         check(long.verdict(at: 600) == nil, "a long request that gets somewhere goes on")

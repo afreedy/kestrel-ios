@@ -10,17 +10,18 @@ import { Accounts } from './accounts.mjs';
 const fake = {
   accounts: async () => [{ id: 'main', name: 'Main', email: 'a@example.com', plan: 'Plus', home: '/private' }],
   choices: async () => [{ id: 'one', name: 'One', efforts: ['low'] }],
-  async *plan({ model, account }, signal) {
+  async *plan({ model, account, harder }, signal) {
     if (model === 'broke') throw new Error('allowance');
     if (model === 'odd') throw new Error('a private sentence');
     if (model === 'slow') { yield 'x'; await new Promise(go => signal.addEventListener('abort', go)); yield 'late'; return; }
-    yield account ?? 'usual'; yield 'b';
+    yield harder ? 'raised' : account ?? 'usual'; yield 'b';
   },
 };
 const asked = async ask => { const said = []; await desk({ fake, out: { accounts: async () => [], choices: async () => { throw new Error('asked'); } } }, body => said.push(body))(JSON.stringify(ask)); return said; };
 const plan = more => ({ id: 1, kind: 'plan', model: 'fake:one', messages: [{ owner: true, text: 'hi' }], ...more });
 
 test('a plan comes back in pieces', async () => {
+  assert.equal((await asked(plan({ harder: true })))[0].text, 'raised');
   assert.deepEqual(await asked(plan()), [{ id: 1, text: 'usual' }, { id: 1, text: 'b' }, { id: 1, done: true }]);
   assert.equal((await asked(plan({ accounts: { fake: 'work' } })))[0].text, 'work');
 });

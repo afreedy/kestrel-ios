@@ -144,7 +144,7 @@ final class MacBrain: MacBrainServing, @unchecked Sendable {
 
     func ask(_ turn: ModelTurn) -> AsyncThrowingStream<String, Error> {
         let session = turn.session ?? lock.withLock { sessionID }
-        let stamped = ModelTurn(rules: turn.rules, messages: turn.messages, session: session)
+        let stamped = ModelTurn(rules: turn.rules, messages: turn.messages, session: session, harder: turn.harder)
         let chosenModel = model
         let chosenEffort = effort
         return AsyncThrowingStream { feed in

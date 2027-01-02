@@ -29,7 +29,8 @@ import os
     private var pendingTyped: String?
     private var pendingHandoff: TaskHandoff?
     private var heldUntil = 0.0
-    private var held: Bool { paused || now < heldUntil }
+    private var held: Bool { paused || composing || now < heldUntil }
+    var composing = false { didSet { if oldValue, !composing { wakeUnheldWaiters() } } }
     private var unheldWaiters = [(id: UInt64, cont: CheckedContinuation<Void, Never>)]()
     private var nextWaitID: UInt64 = 1
 
@@ -241,6 +242,7 @@ import os
     func hangUp() {
         active = false
         paused = false
+        composing = false
         earsRefused = false
         callEpoch &+= 1
         pendingTyped = nil
@@ -464,7 +466,7 @@ import os
     private func waited() async -> Bool {
         guard held else { return false }
         while active, held, !Task.isCancelled {
-            let timeout: Double? = paused ? nil : max(0.01, heldUntil - now)
+            let timeout: Double? = paused || composing ? nil : max(0.01, heldUntil - now)
             await waitUnheld(timeout: timeout)
         }
         return true
@@ -533,12 +535,6 @@ import os
         let learned = skills.hints(words, app: app)
         let guide = guides.desk.hints(words, app: app, known: skills.proven(learned.given, for: words))
         return (learned.text + guide.text, learned.given, guide.given)
-    }
-    /// Whether the screen still is what the plan was made from, in the picture and in its list.
-    private func sameAs(_ look: MacLook, _ outline: [UInt8]) async -> Bool {
-        guard let now = try? await body.planningLook() else { return false }
-        return now.app == look.app && now.window == look.window && now.focus == look.focus && now.items == look.items
-            && !ScreenPatch.differs(outline, now.outline ?? ScreenPatch.outline(now.image))
     }
     /// Menus are read beside the call, so a request never waits for them.
     private func readFront() {
@@ -624,6 +620,24 @@ import os
     // MARK: Request execution loop
 
     private static let dropped = ModelTurn.Message(owner: false, #"{"do":"say","text":"I stopped there, because the owner said something new."}"#)
+    /// Whether the screen still is what it was, in the picture and in its list.
+    private func sameAs(_ was: (look: MacLook, outline: [UInt8]), _ now: MacLook?) async -> Bool {
+        var now = now
+        if now == nil { now = try? await body.planningLook() }
+        guard let now else { return true }
+        return now.app == was.look.app && now.window == was.look.window && now.focus == was.look.focus && now.items == was.look.items
+            && !ScreenPatch.differs(was.outline, now.outline ?? ScreenPatch.outline(now.image))
+    }
+    private func noteProof(_ trace: Trace, in proof: inout FinishProof) {
+        for (step, outcome) in trace {
+            switch step.act {
+            case .open(let name) where outcome.fine: proof.action(verified: outcome.verified, opening: name)
+            case .remember, .forget, .learn, .draw, .clearDrawings: if outcome.verified { proof.memory() }
+            default: if step.acts { proof.action(verified: outcome.verified, sent: outcome.fine && !outcome.verified) }
+            }
+        }
+    }
+
     private typealias Trace = [(step: MacStep, outcome: MacOutcome)]
 
     private func begin(_ words: String, promptOverride: String? = nil, canActLocally: Bool) {
@@ -764,7 +778,7 @@ import os
         var navigator = NavigationMemory.Cursor()
         let standalone = !guidance && canActLocally && unfinished.isEmpty && body.acceptsLocalCommands
         // What the steps teach is written down however this ends.
-        var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), misses = 0, ending = SkillDesk.End.stopped, app = appName
+        var did = [SkillDesk.Did](), offered = [String](), guided = [Guide](), ending = SkillDesk.End.stopped, app = appName
         var looked = [(label: String, verified: Bool, missing: Bool)]()
         let study = standalone ? await studied(words) : nil
         defer {
@@ -791,11 +805,13 @@ import os
             }
         }
         lastScroll = nil
+        var proof = FinishProof(words)
         if standalone, route == nil { text += navigationHints(words) }
         if let route {
             early?.cancel(); early = nil
             var foreground: String?
             for (index, step) in route.enumerated() {
+                // Only what was seen to work became a route, so it ends without the model.
                 if case .done = step.act {
                     // Sent without being seen to work counts neither for nor against it.
                     if completed.last(where: { $0.step.acts })?.outcome.verified == true {
@@ -826,7 +842,10 @@ import os
                 if !outcome.fine { break }
                 state.steps += 1
             }
-            if let command { skills.ran(command, worked: false) } else { recipes.result(words, worked: false); recipes.save(to: recipeFile) }
+            if completed.last?.outcome.fine == false {
+                noteProof(completed, in: &proof)
+                if let command { skills.ran(command, worked: false) } else { recipes.result(words, worked: false); recipes.save(to: recipeFile) }
+            }
             text += "\nA saved route was tried. " + MacPrompt.report(completed, still: false)
         }
         if !guidance {
@@ -848,11 +867,10 @@ import os
             if request == nil { request = history.last }
         }
 
-        var visualRetries = 0
-        var endChecked = false
+        var visualRetries = 0, before: (look: MacLook, outline: [UInt8])?
         var marked = false
         var strikes = 0, blanks = Blanks()
-        var headway = Headway(at: now), trail = Trail(), lastSteps = [String]()
+        var headway = Headway(at: now, request: words), trail = Trail(), lastSteps = [String]()
         var ready = await takeEarly(words)
         early?.cancel(); early = nil
         // Overlap shared memory refresh with the first screen capture so handoffs and fresh turns don't wait serially.
@@ -1027,7 +1045,7 @@ import os
                 } else {
                     let turn = ModelTurn(
                         rules: rulesProvider(),
-                        messages: history + [.init(owner: true, sentPrompt + list.told(), image: jpegData)]
+                        messages: history + [.init(owner: true, sentPrompt + list.told(), image: jpegData)], harder: headway.takeHarder()
                     )
                     let stream = brain.ask(turn)
                     let q = PlanLineQueue()
@@ -1119,17 +1137,26 @@ import os
             completed += trace.filter { if case .look = $0.step.act { return false }; return true }
             let actedOK = trace.contains { $0.step.acts && $0.outcome.fine }
             lastSteps = trace.filter { $0.step.acts && $0.outcome.fine }.map(\.step.line)
+            noteProof(trace, in: &proof)
+            let input = trace.contains { $0.step.acts }
+            if input { before = (look, outline) }
             headway.turn(moved: somewhereNew, at: now)
 
             if let last = trace.last, last.step.ends {
                 switch last.step.act {
                 case .done(let said):
-                    // It was written before the last step ran. If nothing shows that step did anything, it has to look first.
-                    if !endChecked, let end = trace.last(where: { $0.step.acts }), case .sent = end.outcome, end.step.check == nil, await sameAs(look, outline) {
-                        guard !Task.isCancelled, active else { return }
-                        endChecked = true
-                        text = MacPrompt.report(Array(trace.dropLast()), still: true, compact: true) + PlanPrompt.unseen
+                    if proof.pending, !proof.checked, let before, !(await sameAs(before, input ? nil : look)) { proof.changed() }
+                    let leftover = !input && proof.leftover(look.items, app: look.app, window: look.window)
+                    let missing = await FinishProof.missing(last.step.line)
+                    guard active, !Task.isCancelled else { return }
+                    if proof.needsLook(said, front: look.app, leftover: leftover || missing) {
+                        text = MacPrompt.report(Array(trace.dropLast()), compact: true) + (missing ? " The named file is missing." : "") + PlanPrompt.unseen
                         continue
+                    }
+                    if leftover || missing {
+                        answered = true
+                        tell("I couldn’t confirm that it’s finished.")
+                        return
                     }
                     if standalone, completed.contains(where: { $0.step.acts && $0.outcome.fine }) {
                         let confirmed = completed.filter { $0.outcome.fine }.map(\.step.line)
@@ -1186,9 +1213,11 @@ import os
                 }
             }
 
-            misses = trace.allSatisfy(\.outcome.fine) && !headway.stalled ? 0 : misses + 1
+            let latest = trace.last { $0.step.acts || !$0.outcome.fine || $0.step.isWait }
+            let key = latest == nil ? "look" : latest?.step.loopKey
+            headway.observe(key, outline: outline, missed: trace.contains { !$0.outcome.fine })
             let sent = !guidance && trace.contains { $0.step.acts }
-            text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.stalled ? MacPrompt.stuck : misses > 1 ? PlanPrompt.careful : "")
+            text = MacPrompt.report(trace, still: sent && !actedOK, compact: true) + (headway.harder ? PlanPrompt.careful : "")
             if !guidance, let last = trace.last(where: { $0.step.acts }) {
                 text += DeviceHabits.hint(last.step.line, fine: last.outcome.fine, still: !actedOK, platform: "mac")
                 let more = skills.hints(last.outcome.fine ? words : "\(words) \(last.step.told ?? "")", app: app, leaving: Set(offered), stuck: !last.outcome.fine)
@@ -1463,5 +1492,36 @@ private actor PlanLineQueue {
             self.waiter = nil
             waiter.resume(throwing: CancellationError())
         }
+    }
+}
+
+private extension MacStep {
+    var isWait: Bool { if case .wait = act { true } else { false } }
+    var loopKey: String? {
+        switch act {
+        case .scroll, .drag, .keys, .wait, .type: return nil
+        case .click: guard let label, !Headway.repeatable(label) else { return nil }
+        default: break
+        }
+        return label ?? line
+    }
+}
+
+extension FinishProof {
+    /// One existence query for an explicitly claimed output. No search, reads
+    /// or guesses from prose. Permission errors and slow volumes are unknown.
+    static func missing(_ line: String) async -> Bool {
+        guard line.contains("\"saved\""), let path = SkillSteps.object(line)?["saved"] as? String,
+              path.hasPrefix("/"), !path.hasPrefix("//"), !path.hasPrefix("/Volumes/"),
+              !path.hasPrefix("/Network/"), !path.contains("\0"), !path.split(separator: "/").contains("..") else { return false }
+        let result = AsyncStream<Bool> { result in
+            DispatchQueue.global().async {
+                result.yield(access(path, F_OK) != 0 && errno == ENOENT)
+                result.finish()
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.02) { result.finish() }
+        }
+        for await missing in result { return missing }
+        return false
     }
 }

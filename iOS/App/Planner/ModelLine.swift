@@ -112,7 +112,6 @@ import Foundation
                 feed.onTermination = { _ in work.cancel() }
             }
         }
-        // The computer keeps a session ready for one effort, so there the prompt alone asks for more.
         if turn.harder, let effort = setup.effort { setup.effort = ["none": "low", "minimal": "low", "low": "medium"][effort] ?? effort }
         if setup.model.isEmpty {
             if let cached = resolvedModels[kind], !cached.isEmpty {
